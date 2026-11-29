@@ -129,24 +129,31 @@ local_link() {
 
 # Before a deploy's first transfer (after `dev bootstrap`): the directories the
 # transfers and the steps write into, and the links to the store and the
-# releases on the instance's own disk. Experiments pin only the store's manifest
-# digest and a release's generation id, containers bind the store link's target,
-# and the worker opens a release through data/research_releases (no container
-# mounts one), so nothing else knows where they are. Then the last deploy's
-# commit record goes, so that one exists only for a deploy that completed: the
-# deploy records its commit as its last transfer, and run and resume take a
-# recorded commit for a complete deploy of it.
+# releases on the instance's own disk. Experiments pin only a store generation's
+# manifest digest and a release's generation id, containers bind the pinned
+# generation's directory under the store link's target, and the worker opens a
+# release through data/research_releases (no container mounts one), so nothing
+# else knows where they are. A store laid out as before generations (its
+# MANIFEST.sha256 at the top) that has not been linked into its generation
+# directory is refused: the mirror would delete it and send every model again.
+# Then the last deploy's commit record goes, so that one exists only for a
+# deploy that completed: the deploy records its commit as its last transfer,
+# and run and resume take a recorded commit for a complete deploy of it.
 dirs() {
     mkdir -p "$ROOT/data" "$ROOT/experiments" "$ROOT/logs/workers" \
         "$ROOT/logs/webui" "$ROOT/logs/zgca" "$ROOT/.runtime/zgca"
     local_link pretrained "the store lives in $LOCAL/pretrained on the instance's own disk: move its models there (ops/zgca/README.md, 存储布局), remove it, and deploy again"
+    local flat="$LOCAL/pretrained/MANIFEST.sha256"
+    [ ! -e "$flat" ] || [ -d "$LOCAL/pretrained/$(sha256sum < "$flat" | cut -d' ' -f1)" ] \
+        || die "the store in $LOCAL/pretrained is laid out as before generations and is not linked into its generation directory: link it (ops/zgca/README.md, 存储布局) and deploy again"
     local_link research_releases "research releases live in $LOCAL/research_releases on the instance's own disk: move the generations an experiment there still pins into it or remove it (ops/zgca/README.md, 存储布局), and deploy again"
     rm -f "$ROOT/.runtime/zgca/deployed_commit"
 }
 
 # The bytes of the regular files find lists under its arguments (a directory,
-# then any pruning), printed as a float: mawk's %d stops at 2^31 - 1.
-tree_bytes() { find "$@" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%.0f", s }'; }
+# then any pruning), each inode once (the store's generations share their
+# unchanged files by hard link), printed as a float: mawk's %d stops at 2^31 - 1.
+tree_bytes() { find "$@" -type f -printf '%D:%i %s\n' | sort -u | awk '{ s += $2 } END { printf "%.0f", s }'; }
 
 # local_disk <generation> [dataset...]: bytes of the files already in the
 # store's directory, bytes of those in the release generation's directory that

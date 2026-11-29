@@ -20,7 +20,7 @@ python ops/zgca/zgca.py --instance <平台实例 id> status
 
 `up` 就是 `instance start`：已是 RUNNING 就只确认 SSH，否则发出一次启动请求（平台暂时拒绝时由 `instance` 退避重试），等到实例显示 RUNNING 且 SSH 能登录，最后打印本周卡时。
 
-`deploy <种子目录>` 先在本机核对：预构建视图目录在 `data/` 下且预构建已完成（没有 `prebuild_unfinished.json`），它的 `provider.json` 指向的 research release 已经发布在 `data/research_releases/` 下、并记着种子的快照配置，`.env` 存在且设了模型档案点名的键，预训练模型库 `data/pretrained/` 带着它的 `MANIFEST.sha256`（开发机上新建的实验钉住并挂载这份库），工作树就是它的提交（`git status --porcelain` 为空，否则要求先提交：受管文件按工作树里的内容传过去，开发机上记下的是这个提交），每个带载荷清单 `PAYLOAD.sha256` 的受管研究包，它在 `data/pack_payloads/<包>/` 下的载荷都与清单一致（与实验预检同一个检查，缺文件、多文件或摘要不符即拒绝；载荷由 `scripts/experiments/fetch_pack_payload.py` 取得）。镜像构建要装的两个文件开发机都取不到：GitHub 上的 DuckDB CLI 发布包，和 NVIDIA 的 CUDA 前向兼容包（见下文 [GPU 驱动](#gpu-驱动)）。所以由本机下载一次、缓存在 `.runtime/zgca/`：设了 `ZGCA_GITHUB_PROXY` 时 GitHub 的发布包先经代理、再直连，只有与钉住的 SHA-256 相符的下载才进缓存，缓存里摘要不符的文件直接拒绝；DuckDB CLI 的版本与摘要只钉在 Dockerfile 里，`zgca.py` 从那里读（causal-conv1d 在镜像里从 PyPI 源码编译，开发机经清华镜像取得，不必带过去）。核对都通过、实例在运行，才开始动开发机：有实验在跑时直接拒绝、什么也不改，因为部署会改写和清理它们导入的代码，以 `--delete` 镜像它们读的种子、研究包载荷、release 与模型库，还可能重建它们的镜像；tmux 会话 `autotrade-round` 或 `autotrade-fill` 里还有启动器时同样拒绝，因为它可能在部署中途建出实验；否则先 `dev bootstrap`（新实例的镜像不带 rsync 和 tmux），建好运行时目录，并让 `data/pretrained` 和 `data/research_releases` 成为指向实例盘上同名目录的链接（那里是真实目录或指向别处时拒绝），核对实例盘放得下这次要写上去的内容（见下），再依次传输，每一次都由 `dev copy` 传完后以同样参数 dry-run 比对，有差异就停下：
+`deploy <种子目录>` 先在本机核对：预构建视图目录在 `data/` 下且预构建已完成（没有 `prebuild_unfinished.json`），它的 `provider.json` 指向的 research release 已经发布在 `data/research_releases/` 下、并记着种子的快照配置，`.env` 存在且设了模型档案点名的键，预训练模型库 `data/pretrained/` 的 `current` 链接指向一个完整的代次（代次目录在、目录里的 `MANIFEST.sha256` 的摘要就是目录名；开发机上新建的实验钉住并挂载这一代），工作树就是它的提交（`git status --porcelain` 为空，否则要求先提交：受管文件按工作树里的内容传过去，开发机上记下的是这个提交），每个带载荷清单 `PAYLOAD.sha256` 的受管研究包，它在 `data/pack_payloads/<包>/` 下的载荷都与清单一致（与实验预检同一个检查，缺文件、多文件或摘要不符即拒绝；载荷由 `scripts/experiments/fetch_pack_payload.py` 取得）。镜像构建要装的两个文件开发机都取不到：GitHub 上的 DuckDB CLI 发布包，和 NVIDIA 的 CUDA 前向兼容包（见下文 [GPU 驱动](#gpu-驱动)）。所以由本机下载一次、缓存在 `.runtime/zgca/`：设了 `ZGCA_GITHUB_PROXY` 时 GitHub 的发布包先经代理、再直连，只有与钉住的 SHA-256 相符的下载才进缓存，缓存里摘要不符的文件直接拒绝；DuckDB CLI 的版本与摘要只钉在 Dockerfile 里，`zgca.py` 从那里读（causal-conv1d 在镜像里从 PyPI 源码编译，开发机经清华镜像取得，不必带过去）。核对都通过、实例在运行，才开始动开发机：有实验在跑时直接拒绝、什么也不改，因为部署会改写和清理它们导入的代码，以 `--delete` 镜像它们读的种子、研究包载荷、release 与模型库，还可能重建它们的镜像；tmux 会话 `autotrade-round` 或 `autotrade-fill` 里还有启动器时同样拒绝，因为它可能在部署中途建出实验；否则先 `dev bootstrap`（新实例的镜像不带 rsync 和 tmux），建好运行时目录，并让 `data/pretrained` 和 `data/research_releases` 成为指向实例盘上同名目录的链接（那里是真实目录或指向别处时拒绝；实例盘上的模型库还是分代次之前的平铺布局、又没有链进它的代次目录时也拒绝，见[存储布局](#存储布局)），核对实例盘放得下这次要写上去的内容（见下），再依次传输，每一次都由 `dev copy` 传完后以同样参数 dry-run 比对，有差异就停下：
 
 | 内容 | 方式 |
 | --- | --- |
@@ -30,12 +30,12 @@ python ops/zgca/zgca.py --instance <平台实例 id> status
 | 预构建视图目录 | 精确镜像（`--delete`，硬链接保留） |
 | 研究包载荷 `data/pack_payloads/` | 整个目录精确镜像（`--delete`）：本机删掉的载荷（它的包已离开仓库）在开发机上也删掉 |
 | 该 release 目录 | 同上，镜像到实例自己的盘 `/ebs/auto-trade/research_releases/<generation>`，但不带种子快照配置不读的文本数据集、分钟线与由分钟线派生的日内 K 线（`intraday_bars_*`）（新闻与分钟线是 release 的大头：b50c220f 的 51.75 GB 里 38.5 GB）；跳过的目录在开发机上保留不删（`--delete` 不带 `--delete-excluded`），同一 release 的另一份预构建视图可能要读 |
-| 预训练模型库 | 精确镜像到实例自己的盘 `/ebs/auto-trade/pretrained`，在准备步骤之后 |
+| 预训练模型库 | 整个库，即每个代次的目录和 `current` 链接，精确镜像到实例自己的盘 `/ebs/auto-trade/pretrained`（`--delete`，硬链接保留：各代次共有的文件只传一次，在实例盘上仍是硬链接；本机删掉的代次在那里也删掉），在准备步骤之后 |
 | 这次部署的提交号 | 最后一步，复制成开发机的 `.runtime/zgca/deployed_commit`，`status` 会显示 |
 
 TuShare 令牌、`HF_TOKEN` 等其余变量不离开本机。种子、release 和模型库都原样复制、不改写元数据：其中记下的宿主路径只是记录而不是契约（release 由 generation id 标识，manifest 的来源按相对仓库的位置比较）。清单到位后、传种子之前，开发机按清单清理代码：在含受管文件的顶层目录里删除清单上没有的文件，运行时目录（`data/`、`experiments/`、`logs/`、`results/`、`.runtime/`）从不进入，符号链接、`__pycache__` 和 `*.egg-info` 保留，这样退役的轮次文件不会留在开发机上被启动器或测试读到。然后是准备步骤：装 ripgrep（worker 在会话开始前就拒绝没有 `rg` 的宿主）；venv 不存在时用开发机的 miniconda 建 `/personal_fast_storage/envs/quant`，每次部署都以可编辑方式把本仓库连同控制台与测试工具两组附加依赖（`webui`、`dev`，版本都钉在 `pyproject.toml` 里）装进这个 venv：钉住的版本都已满足时只重做本仓库自身的安装，改过的钉住版本也就由此生效；确认 Docker 可达，再用执行器自己的指纹检查判断沙箱镜像。镜像不存在、或者它烤入的策略契约与这份检出不一致，就按平台的构建办法（旧构建器、默认网桥、`--force-rm`）重建，DuckDB CLI 与兼容包由开发机在网桥网关上临时提供，构建下载后再按同样的摘要各核对一次；有实验在跑时拒绝重建，因为实例盘容不下第二个镜像；构建因磁盘用尽失败时清掉不用的镜像和已停止的容器，冷构建一次。重建后再检查一次，仍不一致即失败。准备步骤最后在镜像里跑一次 GPU 检查，参数与策略容器相同（只读、断网、agent 用户、tmpfs 的 `/tmp`、一张卡）：torch 在卡上算一次矩阵乘、导入 vLLM，跑不起来就失败。
 
-实例盘上的余量在第一次传输之前核对一次：模型库还缺的字节，加上 release 要传的部分（不算跳过的数据集）还缺的字节，再另留 20 GiB 给镜像重建的新层和容器的临时文件。容不下就什么也不传，打印 `dev report` 后以非零退出，分别写明库和 release 还缺多少、盘上空多少。这样放不下的内容不会把实例盘写满，它同时是根盘和 Docker 的镜像存储。开发机上的提交号只属于完成了的部署：建运行时目录那一步先删掉上一次部署记下的提交号，这次的提交号只在前面各步都完成后才记下，所以中途停下的部署（任何一步失败，或实例盘放不下）之后开发机上没有提交号，`run` 和 `resume` 在下一次部署完成之前都拒绝；有实验在跑而拒绝的部署什么也没改，记录照旧。`deploy` 以 `dev report` 收尾。
+实例盘上的余量在第一次传输之前核对一次：模型库还缺的字节（各代次以硬链接共有的文件只算一次），加上 release 要传的部分（不算跳过的数据集）还缺的字节，再另留 20 GiB 给镜像重建的新层和容器的临时文件。容不下就什么也不传，打印 `dev report` 后以非零退出，分别写明库和 release 还缺多少、盘上空多少。这样放不下的内容不会把实例盘写满，它同时是根盘和 Docker 的镜像存储。开发机上的提交号只属于完成了的部署：建运行时目录那一步先删掉上一次部署记下的提交号，这次的提交号只在前面各步都完成后才记下，所以中途停下的部署（任何一步失败，或实例盘放不下）之后开发机上没有提交号，`run` 和 `resume` 在下一次部署完成之前都拒绝；有实验在跑而拒绝的部署什么也没改，记录照旧。`deploy` 以 `dev report` 收尾。
 
 `run <轮次文件> [启动器参数...]` 要求轮次文件是仓库里的受管文件（否则 `deploy` 不会把它带过去），并且开发机上次部署记下的提交（`deployed_commit`）就是本机的 HEAD：开发机跑的是部署过去的那棵树，不一致或从未部署时拒绝，什么也不启动，先部署这个提交。核对通过后，它先确保控制台在 tmux 会话 `autotrade-console` 里以 `AUTOTRADE_GPU_NAME=A100` 运行并回答 `/api/health`：控制台只用它启动时的代码，所以没有实验在跑时，已有的控制台先被结束、在当前检出上重启，`deploy` 之后建实验就按新代码校验；有实验在跑时保留它，直到实验都结束（等待中的填充循环每一遍都重新连控制台，正赶上重启那几秒的一遍以非零退出、结束循环，`status` 里看得到）。然后把启动器放进 tmux 会话 `autotrade-round`，同样带着 `AUTOTRADE_GPU_NAME=A100`，端口由脚本补上，其余参数（`--dry-run`、`--fill`、实验 id）原样传给轮次文件；输出写到开发机的 `logs/zgca/<轮次文件名>_<UTC 时间>.log`，结束时追加一行 `round-exit <退出码>`。上一轮启动器还在跑时拒绝再启动。启动器创建实验之前要先做起步策略的冒烟回放，在 A100 上实测约两小时；通过的记录在开发机的 `logs/research/smoke/` 下按种子、几何与起步策略字节保存，下次直接复用。
 
@@ -69,9 +69,17 @@ TuShare 令牌、`HF_TOKEN` 等其余变量不离开本机。种子、release �
 
 个人存储 `/personal_fast_storage` 是 GPFS 上有 100 GiB 硬配额的一块（工具包的平台记录；`zgca.py` 的 `STORAGE_QUOTA`）。`df` 和 `statvfs` 在那里看到的是整个 3.8 PB 的共享文件系统，所以 `dev report`、控制台建实验时的余量检查和 Agent 工具的余量下限都看不到配额；容器里也没有任何配额工具，`remote.sh` 只能用 `du` 量整棵树，硬链接只算一次，与配额的算法一致，2026-11-20 量一次约一秒；GPFS 上也有过一个小时不返回的 `du`，所以每次最多等 300 秒，超时按量不出来处理。量的结果由 `status` 显示；填充循环和 `resume` 在配额下的余量不足 40 GiB（`STORAGE_FLOOR`）或量不出来时不起新实验，因为一次会话的沙箱工作区长到过 20 GiB，worker 在每次尝试结束时又把工作区（单个超过 64 MiB 的文件和 `refs/` 除外）归档进实验的 `artifacts/run_*/workspace`。2026-11-20 配额写满：一条跑了 18 小时的会话以 `Disk quota exceeded` 失败，随后的填充又建了同轮的两条实验，都当场失败。已完成的实验同步回本机之后由 `sync` 释放它在开发机上的大件（见上文），其余的配额由种子、研究包载荷、venv、日志和还可能续跑的实验占着；载荷每包至多 512 MiB，每次尝试开局另复制一份进会话工作区的 `refs/`；这份能从研究包和载荷库重建，所以不随工作区归档，只在归档旁的省略清单 `workspace.omitted.json` 里记下它和它的字节数。
 
-预训练模型库和 research release 放在实例自己的盘上，即 `/ebs/auto-trade/pretrained` 和 `/ebs/auto-trade/research_releases`，仓库根的 `data/pretrained` 和 `data/research_releases` 是指向它们的链接。两者放在个人存储上都会和种子与实验抢这份配额，又都能放到别处：它们只被原地读取，从不硬链接进实验，本机也各有一份，丢了可以重传。实验只钉住库清单的摘要和 release 的 generation id；容器启动时解析库的链接、挂载它指向的目录，release 只由宿主侧的 worker 经链接读，钉住时实验里只写下清单和质量文件的副本，所以除了这两条链接没有别处知道它们在哪。种子不能这样搬，每个实验都硬链接它。2026-11-27 之前部署的开发机上，`data/research_releases` 还是个人存储上的真实目录，部署建目录那一步拒绝它、什么也不动：开发机上没有实验还要续跑时直接删掉它（`~/compute/zgca-zenith/dev rm -rf /personal_fast_storage/auto-trade/data/research_releases`），否则先把它们钉着的 generation 搬进实例盘（`~/compute/zgca-zenith/dev bash -lc 'mkdir -p /ebs/auto-trade/research_releases && mv /personal_fast_storage/auto-trade/data/research_releases/<generation> /ebs/auto-trade/research_releases/ && rm -rf /personal_fast_storage/auto-trade/data/research_releases'`），再部署。
+预训练模型库和 research release 放在实例自己的盘上，即 `/ebs/auto-trade/pretrained` 和 `/ebs/auto-trade/research_releases`，仓库根的 `data/pretrained` 和 `data/research_releases` 是指向它们的链接。两者放在个人存储上都会和种子与实验抢这份配额，又都能放到别处：它们只被原地读取，从不硬链接进实验，本机也各有一份，丢了可以重传。实验只钉住库的一个代次（那一代清单的摘要）和 release 的 generation id；容器启动时解析库的链接、挂载它下面所钉代次的目录，release 只由宿主侧的 worker 经链接读，钉住时实验里只写下清单和质量文件的副本，所以除了这两条链接没有别处知道它们在哪。种子不能这样搬，每个实验都硬链接它。2026-11-27 之前部署的开发机上，`data/research_releases` 还是个人存储上的真实目录，部署建目录那一步拒绝它、什么也不动：开发机上没有实验还要续跑时直接删掉它（`~/compute/zgca-zenith/dev rm -rf /personal_fast_storage/auto-trade/data/research_releases`），否则先把它们钉着的 generation 搬进实例盘（`~/compute/zgca-zenith/dev bash -lc 'mkdir -p /ebs/auto-trade/research_releases && mv /personal_fast_storage/auto-trade/data/research_releases/<generation> /ebs/auto-trade/research_releases/ && rm -rf /personal_fast_storage/auto-trade/data/research_releases'`），再部署。
 
-实例盘同时是实例的根和 Docker 的镜像存储。缺省实例原先 100 GiB 的数据盘放不下本机原先十个模型的库（133.6 GiB）再加一个约 15 GiB 的镜像，所以两台主机用同一份精简的库：现在是十二个模型目录（Kronos 的三个检查点与两个分词器另占 0.5 GiB，Chronos-2 另占 0.45 GiB）、约 51.0 GiB。2026-11-27 数据盘扩到 197 GiB，库、release、镜像连同 20 GiB 余量都放得下。
+模型库按代次存放：`/ebs/auto-trade/pretrained` 下每个代次一个目录，目录名是那一代 `MANIFEST.sha256` 的 SHA-256，里面是这一代的模型目录和清单；新代次里没有改动的文件是上一代的硬链接，不另占空间；`current` 链接指向新实验钉住的那一代。钉着某一代的实验只挂载那一代的目录，库里后来新增或替换的模型不会出现在更早的实验里；旧代次留着，钉着它的实验就还能续跑。分代次之前部署的开发机上，模型库还是平铺布局（模型目录和 `MANIFEST.sha256` 直接放在 `/ebs/auto-trade/pretrained` 下）：它没有链进自己的代次目录时，部署建目录那一步拒绝、什么也不动，因为镜像会删掉平铺的模型，再把整个库重传一遍（约 51 GiB，四到五小时）。没有实验在跑时先把它链进代次目录，再部署：
+
+```bash
+~/compute/zgca-zenith/dev bash -lc 'set -eu; cd /ebs/auto-trade/pretrained; X=$(sha256sum < MANIFEST.sha256 | cut -d" " -f1); set -- */; mkdir "$X"; cp -al "$@" "$X"/; cp -p MANIFEST.sha256 "$X"/; ln -s "$X" current; ls -la'
+```
+
+这一步只建硬链接、复制清单，不动原有文件，开发机上已部署的旧代码照常读平铺的那一份；随后的 `deploy` 精确镜像本机的库，本机已经没有的平铺文件在实例盘上随之删掉，字节仍由代次目录持有。
+
+实例盘同时是实例的根和 Docker 的镜像存储。缺省实例原先 100 GiB 的数据盘放不下本机原先十个模型的库（133.6 GiB）再加一个约 15 GiB 的镜像，所以两台主机用同一份精简的库：当前代次是十二个模型目录（Kronos 的三个检查点与两个分词器另占 0.5 GiB，Chronos-2 另占 0.45 GiB）、约 51.0 GiB。2026-11-27 数据盘扩到 197 GiB，库、release、镜像连同 20 GiB 余量都放得下。
 
 公共存储不放本项目的任何东西：组织的公共对象存储对组织内每个账户可读、没有删除接口，上传还可能产生费用；`/public_fast_storage` 是 POSIX 共享，资源区 5 的任何实例都能以 root 改写。由 TuShare 数据派生的种子和 release 受许可约束，只能放私有存储，即个人存储和实例自己的盘；开源模型库也不放在公共存储上。2026-10-14 测吞吐时在对象存储 `s-lzp26-probe/` 下留了六个零字节对象，无法删除。
 
@@ -84,6 +92,8 @@ TuShare 令牌、`HF_TOKEN` 等其余变量不离开本机。种子、release �
 `/personal_fast_storage` 按资源区隔离、同一资源区内的实例共用，所以用 `--instance` 驱动的另一台若与缺省实例在同一资源区，两台读写的是同一个仓库根目录：代码、`.env`、种子、实验目录和日志都是同一份，一台上的 `deploy` 改的也是另一台正在用的代码，一台的 `status` 会把另一台在跑的实验标成 worker 已不在，`deploy` 和 `down` 的在跑检查也看不到另一台的实验。两台同时跑实验时要放在不同资源区，或者同一时间只让一台有实验。
 
 实例盘上的模型库、release 和镜像停机再开后仍在，这是观察而不是保证；丢了就要重传模型库和 release，下一次 `deploy` 按缺的字节传，在那之前开发机上建不了也起不了实验。
+
+模型库的代次只在本机取舍，`deploy` 不看开发机上的实验钉着哪一代：本机删掉的代次，下一次 `deploy` 在实例盘上也删掉，那里还钉着它、尚未同步回来的实验此后续跑时明确失败（`does not hold generation …`）。删代次之前先在两台主机上各查一遍钉住的代次（运维文档「预训练模型库」）；删错了就在本机恢复那一代的目录，再部署一次。
 
 `deploy` 只在仍含受管文件的顶层目录里清理：整个退出版本库的顶层目录和仓库根下不再受管的文件仍留在开发机上。镜像只在合同指纹说它缺失或过期时重建，所以只改 Dockerfile、合同文件不变的改动不会让实例重建，要先在实例上删掉镜像 tag 再部署。`deploy` 本身不重启控制台，下一次 `run` 在没有实验运行时才重启它；部署之后若先有实验经旧控制台建起（例如填充循环），新的建实验校验或参数表要等它们结束、再 `run` 时才生效。`status` 只认 `create_round_*` 与 `fill_create_round_*` 命名的启动器日志。
 

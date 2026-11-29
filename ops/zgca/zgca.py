@@ -110,10 +110,11 @@ RELEASE_PROXY_ENV = "ZGCA_GITHUB_PROXY"
 CUDA_COMPAT_URL = "https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-compat-13-0_580.196.07-1_amd64.deb"
 CUDA_COMPAT_NAME = "cuda-compat-13-0_580.196.07-1_amd64.deb"
 CUDA_COMPAT_SHA256 = "d2d3262512046b23215ff197fe79a6ca0d44299ed0e665275ac05bb28b79e4e3"
-# The pretrained-model store (environment.pretrained): the console stamps its
-# manifest digest into every experiment it creates and every container compares it.
+# The pretrained-model store (environment.pretrained), one directory per
+# generation and a link to the current one: the console stamps the current
+# generation into every experiment it creates, and every container mounts the
+# generation its experiment pinned.
 PRETRAINED = "data/pretrained"
-PRETRAINED_MANIFEST = "MANIFEST.sha256"
 TRACKED_LIST_NAME = "tracked.txt"
 # The commit whose tracked files the last deploy shipped; remote.sh's status shows it.
 DEPLOYED_COMMIT_NAME = "deployed_commit"
@@ -240,14 +241,19 @@ def release_exclusions(provider: dict[str, object]) -> list[str]:
 
 
 def _tree_bytes(root: Path, skipped: Sequence[str] = ()) -> int:
-    """The bytes of the regular files below ``root`` outside its ``skipped`` subdirectories, as remote.sh's local-disk step adds them up."""
+    """The bytes of the regular files below ``root`` outside its ``skipped`` subdirectories, each inode once
+    (the store's generations share their unchanged files by hard link), as remote.sh's local-disk step adds them up."""
 
     pruned = {os.path.join(root, name) for name in skipped}
+    counted: set[tuple[int, int]] = set()
     total = 0
     for directory, subdirectories, names in os.walk(root):
         subdirectories[:] = [name for name in subdirectories if os.path.join(directory, name) not in pruned]
-        infos = (os.lstat(os.path.join(directory, name)) for name in names)
-        total += sum(info.st_size for info in infos if stat.S_ISREG(info.st_mode))
+        for name in names:
+            info = os.lstat(os.path.join(directory, name))
+            if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) not in counted:
+                counted.add((info.st_dev, info.st_ino))
+                total += info.st_size
     return total
 
 
@@ -424,10 +430,16 @@ class Workflow:
         if not gateway_keys:
             raise WorkflowError(f"{env_file} sets none of the keys the model profiles name")
         pretrained = self.repo_root / PRETRAINED
-        if not (pretrained / PRETRAINED_MANIFEST).is_file():
-            raise WorkflowError(
-                f"{PRETRAINED}/{PRETRAINED_MANIFEST} is missing: the instance's experiments pin and mount that store"
-            )
+        _with_project_src()
+        from autotrade.environment.pretrained import (
+            PretrainedStoreError,
+            manifest_digest,
+        )
+
+        try:
+            current = manifest_digest(pretrained)
+        except PretrainedStoreError as exc:
+            raise WorkflowError(f"{exc}; the instance's experiments pin and mount that store") from exc
         # The tracked files ship as the working tree has them and the instance
         # records the commit they are, so the tree must be exactly that commit:
         # nothing modified or staged, and nothing untracked the tracked code
@@ -501,8 +513,12 @@ class Workflow:
                  f"{release_dir}/", f"dev:{releases}/{generation}/")
         say("deploy: preparing the instance")
         self.remote("prepare", DUCKDB_CLI_SHA256, CUDA_COMPAT_SHA256)
-        say(f"deploy: {PRETRAINED} to {store}")
-        self.dev("copy", *PRESERVE, "-H", "--delete", f"{pretrained}/", f"dev:{store}/")
+        # Every generation and the link to the current one. A generation's
+        # unchanged files are hard links of its predecessor's, which -H sends
+        # once; with incremental recursion rsync may send a missing link before
+        # it finds the file's other link already there (its manual, --hard-links).
+        say(f"deploy: {PRETRAINED} (current generation {current}) to {store}")
+        self.dev("copy", *PRESERVE, "-H", "--delete", "--no-inc-recursive", f"{pretrained}/", f"dev:{store}/")
         # The commit goes once everything else is in place (the dirs step
         # removed the last deploy's): run and resume take a recorded commit
         # for a complete deploy of it.

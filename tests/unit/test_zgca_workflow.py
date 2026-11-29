@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from autotrade.environment import pretrained
 from autotrade.pipelines.pack_payload import (
     PAYLOAD_MANIFEST,
     format_manifest,
@@ -301,11 +302,36 @@ class ZgcaWorkflowTest(unittest.TestCase):
             release_dir.mkdir(parents=True, exist_ok=True)
             (release_dir / "manifest.json").write_text("{}", encoding="utf-8")
 
-    def _pretrained(self) -> None:
+    @staticmethod
+    def _generation(store: Path, files: dict[str, bytes], *, linked_from: Path | None = None) -> str:
+        """Install a generation of ``files`` in ``store`` as environment.pretrained lays one out, a file its
+        predecessor ``linked_from`` holds with the same bytes being a hard link of that one; its pin."""
+        manifest = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(files.items()))
+        pin = hashlib.sha256(manifest.encode()).hexdigest()
+        for name, data in files.items():
+            path, earlier = store / pin / name, linked_from / name if linked_from is not None else None
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if earlier is not None and earlier.is_file() and earlier.read_bytes() == data:
+                os.link(earlier, path)
+            else:
+                path.write_bytes(data)
+        (store / pin / pretrained.MANIFEST_NAME).write_text(manifest, encoding="utf-8")
+        return pin
+
+    @staticmethod
+    def _make_current(store: Path, pin: str) -> None:
+        link = store / pretrained.CURRENT_NAME
+        link.unlink(missing_ok=True)
+        link.symlink_to(pin)
+
+    def _pretrained(self) -> str:
+        """This host's store with one generation, the current one; its pin."""
         store = self.repo / zgca.PRETRAINED
-        (store / "Model").mkdir(parents=True, exist_ok=True)
-        (store / "Model" / "config.json").write_text("{}\n", encoding="utf-8")
-        (store / zgca.PRETRAINED_MANIFEST).write_text("0" * 64 + "  Model/config.json\n", encoding="utf-8")
+        if store.exists():
+            shutil.rmtree(store)
+        pin = self._generation(store, {"Model/config.json": b"{}\n"})
+        self._make_current(store, pin)
+        return pin
 
     def test_deploy_refuses_before_any_transfer(self) -> None:
         self._tracked_repo()
@@ -324,7 +350,19 @@ class ZgcaWorkflowTest(unittest.TestCase):
         (self.repo / ".env").write_text("TUSHARE_TOKEN=tushare-relay\n", encoding="utf-8")
         refusals.append((self.run_main("deploy", "data/pit_views_seed_test"), "none of the keys"))
         (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
-        refusals.append((self.run_main("deploy", "data/pit_views_seed_test"), "data/pretrained/MANIFEST.sha256 is missing"))
+        # The store must name a current generation and hold it whole: the instance's experiments pin it.
+        store = self.repo / zgca.PRETRAINED
+        mounted = "the instance's experiments pin and mount that store"
+        refusals.append((self.run_main("deploy", "data/pit_views_seed_test"), "names no current generation"))
+        (store / "Model").mkdir(parents=True)
+        (store / pretrained.MANIFEST_NAME).write_text("0" * 64 + "  Model/config.json\n", encoding="utf-8")
+        refusals.append((self.run_main("deploy", "data/pit_views_seed_test"), f"{store} names no current generation"))
+        self._make_current(store, "0" * 64)
+        refusals.append((self.run_main("deploy", "data/pit_views_seed_test"), f"does not hold generation {'0' * 64}"))
+        pin = self._pretrained()
+        (store / pin / pretrained.MANIFEST_NAME).write_text("rewritten\n", encoding="utf-8")
+        refusals.append((self.run_main("deploy", "data/pit_views_seed_test"), f"is not generation {pin}"))
+        self.assertTrue(all(mounted in err for (_, err), _ in refusals[-4:]))
         self._pretrained()
         # The working tree must be its commit: neither a file not yet added nor a modified one ships.
         (self.repo / "scripts" / "new_module.py").write_text("", encoding="utf-8")
@@ -350,7 +388,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
     def test_deploy_carries_tracked_files_env_seed_release_and_store_then_prepares(self) -> None:
         self._tracked_repo()
         self._seed()
-        self._pretrained()
+        pin = self._pretrained()
         (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
         code, err = self.run_main("deploy", "data/pit_views_seed_test")
         self.assertEqual(code, 0, err)
@@ -408,7 +446,11 @@ class ZgcaWorkflowTest(unittest.TestCase):
         for transfer in (seed, release, store):
             self.assertIn("--delete", transfer["args"])
             self.assertIn("-H", transfer["args"])
+        # The store goes whole, every generation and the link to the current one, which the deploy names;
+        # rsync is told every link of a file before it decides to send one.
         self.assertEqual(store["args"][-2], f"{self.repo / zgca.PRETRAINED}/")
+        self.assertIn("--no-inc-recursive", store["args"])
+        self.assertIn(f"deploy: data/pretrained (current generation {pin}) to {local}/pretrained", self.out)
         self.assertIn("--delete", payloads["args"])
         self.assertEqual(payloads["args"][-2], f"{self.repo / 'data' / 'pack_payloads'}/")
         self.assertNotIn("--delete", transfers[0]["args"])
@@ -430,6 +472,51 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self.assertTrue((state / zgca.CUDA_COMPAT_NAME).is_file())
         self.assertEqual(self.run_main("deploy", "data/pit_views_seed_test")[0], 0)
         self.assertEqual(len(self.calls("curl")), 2)
+
+    def test_the_store_transfer_mirrors_every_generation_and_sends_a_shared_file_once(self) -> None:
+        """The deploy's own rsync arguments for the store, run for real against a stand-in of the instance's disk:
+        a generation's unchanged files stay hard links of its predecessor's there, so an older generation is kept
+        for what pins it at no cost, and one removed here is removed there."""
+        self._tracked_repo()
+        self._seed()
+        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        store, there = self.repo / zgca.PRETRAINED, Path(self.temp.name) / "ebs" / "pretrained"
+        weights = b"w" * 100_000  # stands in for a model's weights
+        older = self._generation(store, {"Model/config.json": b"{}\n", "Model/model.safetensors": weights})
+        self._make_current(store, older)
+        code, err = self.run_main("deploy", "data/pit_views_seed_test")
+        self.assertEqual(code, 0, err)
+        (transfer,) = [call["args"] for call in self.calls("dev") if call["args"][-1] == f"dev:{zgca.LOCAL_ROOT}/pretrained/"]
+        self.assertEqual((transfer[0], transfer[-2]), ("copy", f"{store}/"))
+        arguments = [*transfer[1:-1], f"{there}/"]
+        there.parent.mkdir()
+
+        def mirror() -> int:
+            """The transfer, verified as `dev copy` verifies it; the bytes of file data rsync sent."""
+            said = subprocess.run(["rsync", "--stats", *arguments], capture_output=True, text=True, check=True).stdout
+            again = subprocess.run(["rsync", "--dry-run", "--itemize-changes", *arguments], capture_output=True, text=True, check=True)
+            self.assertEqual(again.stdout, "")
+            return int(next(line for line in said.splitlines() if line.startswith("Literal data:")).split()[2].replace(",", ""))
+
+        self.assertGreaterEqual(mirror(), len(weights))
+        newer = self._generation(
+            store,
+            {"Model/config.json": b"{}\n", "Model/model.safetensors": weights, "Added/model.safetensors": b"added"},
+            linked_from=store / older,
+        )
+        self._make_current(store, newer)
+        # Only the added file and the new manifest travel: the shared weights are linked there, not sent again.
+        self.assertLess(mirror(), len(weights))
+        self.assertEqual(os.readlink(there / pretrained.CURRENT_NAME), newer)
+        for name in ("Model/config.json", "Model/model.safetensors"):
+            self.assertEqual((there / older / name).stat().st_ino, (there / newer / name).stat().st_ino)
+        self.assertEqual((there / newer / "Added" / "model.safetensors").read_bytes(), b"added")
+        self.assertEqual(zgca._tree_bytes(there), zgca._tree_bytes(store))
+        # A generation removed here goes there too, and the one that shared its files keeps them.
+        shutil.rmtree(store / older)
+        self.assertEqual(mirror(), 0)
+        self.assertEqual(sorted(path.name for path in there.iterdir()), sorted([newer, pretrained.CURRENT_NAME]))
+        self.assertEqual((there / newer / "Model" / "model.safetensors").read_bytes(), weights)
 
     def test_deploy_holds_every_paper_pack_to_its_manifest_and_mirrors_the_payloads(self) -> None:
         """A tracked Pack's payload that differs from its manifest stops the deploy
@@ -693,12 +780,19 @@ class ZgcaWorkflowTest(unittest.TestCase):
             self.assertEqual(made.returncode, 0, made.stderr)
             for name in ("pretrained", "research_releases"):
                 self.assertEqual(os.readlink(root / "data" / name), str(local / name))
-        (local / "pretrained" / "Model").mkdir()
-        (local / "pretrained" / "Model" / "config.json").write_text("{}\n", encoding="utf-8")
-        # Counted as the deploy counts the local store: the bytes of its files,
-        # past 2^31 too (a sparse file takes no disk).
-        with open(local / "pretrained" / "Model" / "model.safetensors", "wb") as large:
+        # The store as the deploy mirrors it: two generations, the newer one's unchanged files hard links of
+        # the older one's. Counted as the deploy counts the local store: the bytes of its files, each once
+        # however many generations hold it, past 2^31 too (a sparse file takes no disk).
+        older, newer = local / "pretrained" / ("a" * 64), local / "pretrained" / ("b" * 64)
+        (older / "Model").mkdir(parents=True)
+        (older / "Model" / "config.json").write_text("{}\n", encoding="utf-8")
+        with open(older / "Model" / "model.safetensors", "wb") as large:
             large.truncate(3 * 2**30)
+        (newer / "Model").mkdir(parents=True)
+        for name in ("config.json", "model.safetensors"):
+            os.link(older / "Model" / name, newer / "Model" / name)
+        (newer / "Model" / "added.bin").write_bytes(b"added")
+        (local / "pretrained" / pretrained.CURRENT_NAME).symlink_to(newer.name)
         # A release written through the root's link lands on the local disk; the datasets the
         # deploy leaves behind are not counted, as the deploy does not count them.
         release = root / zgca.RELEASES / "gen_test"
@@ -708,7 +802,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         (release / "manifest.json").write_text("{}", encoding="utf-8")
         present, present_release, free = map(int, step("local-disk", "gen_test", "news", "npr").stdout.split())
         self.assertEqual(present, zgca._tree_bytes(local / "pretrained"))
-        self.assertEqual(present, 3 + 3 * 2**30)
+        self.assertEqual(present, 3 + 3 * 2**30 + 5)
         self.assertEqual(present_release, zgca._tree_bytes(local / "research_releases" / "gen_test", ["raw/news", "raw/npr"]))
         self.assertEqual(present_release, 10 + 5 + 2)
         self.assertGreater(free, 0)
@@ -729,6 +823,38 @@ class ZgcaWorkflowTest(unittest.TestCase):
                 self.assertTrue(link.is_dir() and not link.is_symlink())
                 link.rmdir()
                 link.symlink_to(local / name)
+
+    def test_the_dirs_step_refuses_a_store_laid_out_as_before_generations_until_it_is_linked(self) -> None:
+        """Run for real against temporary roots: the mirror would delete a flat store (its manifest at the top)
+        and send every model again, so it is refused before any transfer and the last deploy's commit record
+        stays; after the operator's one-off link step it is accepted, and is the store this code reads."""
+        base = Path(self.temp.name)
+        root, store = base / "instance", base / "ebs" / "pretrained"
+        self.assertEqual(self.remote_step(root, "dirs").returncode, 0)
+        (store / "Model").mkdir()
+        (store / "Model" / "config.json").write_bytes(b"{}\n")
+        manifest = hashlib.sha256(b"{}\n").hexdigest() + "  Model/config.json\n"
+        (store / pretrained.MANIFEST_NAME).write_text(manifest, encoding="utf-8")
+        pin = hashlib.sha256(manifest.encode()).hexdigest()
+        commit = root / ".runtime" / "zgca" / zgca.DEPLOYED_COMMIT_NAME
+        commit.write_text("0123abc\n", encoding="utf-8")
+        refused = self.remote_step(root, "dirs")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(
+            f"the store in {store} is laid out as before generations and is not linked into its generation directory",
+            refused.stderr,
+        )
+        self.assertTrue(commit.is_file())
+        # The link step of ops/zgca/README.md (存储布局): hard links of the model directories, a copy of the manifest.
+        link = 'set -eu; cd "$1"; X=$(sha256sum < MANIFEST.sha256 | cut -d" " -f1); set -- */; mkdir "$X"; cp -al "$@" "$X"/; cp -p MANIFEST.sha256 "$X"/; ln -s "$X" current'
+        subprocess.run(["bash", "-c", link, "link", str(store)], check=True)
+        self.assertEqual(pretrained.manifest_digest(store), pin)
+        generation = pretrained.require_pretrained_store(pin, store)
+        self.assertEqual(sorted(path.name for path in generation.iterdir()), [pretrained.MANIFEST_NAME, "Model"])
+        self.assertEqual((generation / "Model" / "config.json").stat().st_ino, (store / "Model" / "config.json").stat().st_ino)
+        accepted = self.remote_step(root, "dirs")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertFalse(commit.exists())
 
     def test_deploy_stops_at_the_first_primitive_that_fails(self) -> None:
         self._tracked_repo()
