@@ -72,7 +72,7 @@ CONTAINER_SNAPSHOT_DIR = "/strategy-data/snapshot"
 CONTAINER_ASOF_DIR = "/strategy-data/asof"
 CONTAINER_MODELS_DIR = "/strategy-data/models"
 CONTAINER_STATE_DIR = "/strategy-data/state"
-# The pinned pretrained-model store (``environment.pretrained``), read-only.
+# The pinned generation of the pretrained-model store (``environment.pretrained``), read-only.
 CONTAINER_PRETRAINED_DIR = "/strategy-data/pretrained"
 # The strategy runtime this process enforces: the modules it imported, read
 # once alongside them. A strategy container's image must bake exactly these;
@@ -454,8 +454,8 @@ class DockerStrategyExecutor:
     inference container selects the devices once at start and the fit worker
     inherits exactly those, so one evaluation holds one allocation and a
     replay whose experiment asked for no GPU stays CPU-only. Both mount the
-    pretrained store read-only when the config pins one, and neither starts
-    unless the store's manifest is the pinned one.
+    pinned generation of the pretrained store read-only when the config pins
+    one, and neither starts unless the store holds that generation.
     """
 
     def __init__(
@@ -1132,8 +1132,8 @@ def _existing_dir(value: str | Path | None, name: str) -> Path | None:
 
 
 def _pinned_store(pin: str) -> Path | None:
-    """The pretrained store a strategy container mounts: none without a pin,
-    and no container at all when the pinned store is missing or another one."""
+    """The store generation a strategy container mounts: none without a pin,
+    and no container at all when the store does not hold the pinned one."""
 
     if not pin:
         return None

@@ -19,8 +19,9 @@ or the best-experiment panel; at most ``BOOK_CAP`` books are open at once. The m
 is read once, here: a book already open is never judged by it again. The
 experiment may come from another host (the ZGCA instance, synced back): the book
 is resolved from the experiment's directory on this host, its registered bytes
-must be those its ledger recorded and its pinned sandbox image must be on this
-host, baking the strategy runtime this checkout enforces. Creation pins the rules its Paper verdict is read by (``paper/verdict.py``),
+must be those its ledger recorded, its pinned sandbox image must be on this
+host, baking the strategy runtime this checkout enforces, and this host's
+pretrained store must hold the generation the experiment pinned. Creation pins the rules its Paper verdict is read by (``paper/verdict.py``),
 so a later change cannot move a book already trading, and the boards its account
 may buy on, in its Broker profile: those of the experiment's stamp (every board
 when it has none) that the book's own initial cash qualifies for
@@ -47,6 +48,10 @@ from autotrade.environment.broker import BrokerProfile, default_permitted_boards
 from autotrade.environment.broker_core import BOARDS
 from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.executor import StrategyExecutionError, require_local_image
+from autotrade.environment.pretrained import (
+    PretrainedStoreError,
+    require_pretrained_store,
+)
 from autotrade.environment.replay.curve import result_curve
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.strategy import StrategySchedule
@@ -173,9 +178,11 @@ def create_book(
     are not those the ledger recorded for the step they were registered from, when
     the experiment reads fundamentals and the PIT fundamental events audit does not
     cover the book's first decision view (``pit.require_audited_fundamentals``),
-    and when its pinned sandbox image is not on this host or bakes another strategy
-    runtime than this process enforces (``executor.require_local_image``). The
-    experiment's ``HOST_PATH_PARAMS`` and ``SESSION_ONLY_PARAMS`` are not read.
+    when its pinned sandbox image is not on this host or bakes another strategy
+    runtime than this process enforces (``executor.require_local_image``), and
+    when this host's pretrained store does not hold the generation the experiment
+    pinned (``pretrained.require_pretrained_store``). The experiment's
+    ``HOST_PATH_PARAMS`` and ``SESSION_ONLY_PARAMS`` are not read.
     """
 
     root = Path(state_root).resolve()
@@ -256,6 +263,12 @@ def create_book(
             f"{experiment.name} cannot run its strategy on this host: {exc}. An experiment synced from the "
             f"ZGCA instance gets its image tag from `python ops/zgca/zgca.py sync {experiment.name}`"
         ) from exc
+    if sandbox.spec.pretrained_manifest_sha256:
+        try:
+            # The store generation the experiment pinned, which every run mounts.
+            require_pretrained_store(sandbox.spec.pretrained_manifest_sha256)
+        except PretrainedStoreError as exc:
+            raise ValueError(f"{experiment.name} cannot run its strategy on this host: {exc}") from exc
 
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     copy = root / STRATEGY_COPY_NAME

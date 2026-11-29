@@ -1,11 +1,14 @@
-"""The pretrained-model store: pinned at experiment creation, compared at every container start.
+"""The pretrained-model store: a generation pinned at experiment creation, and only that generation mounted.
 
-Every test runs against the fixture store ``tests/conftest.py`` points
-``environment.pretrained.PRETRAINED_STORE`` at; none touches the host weights.
+Every test runs against a fixture store, the one ``tests/conftest.py`` points
+``environment.pretrained.PRETRAINED_STORE`` at or one of two generations built
+here in a temporary directory; none touches the host weights.
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import re
 import subprocess
@@ -13,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -49,6 +53,7 @@ from autotrade.pipelines.worker import (
 )
 from autotrade.webui.server import create_app
 from tests.unit.support.acceptance_fixture import CREATE_RULES, NO_SEED
+from tests.unit.support.fixtures_sandbox import real_docker
 from tests.unit.support.gpu_probe import stubbed_gpu_probe
 from tests.unit.support.paper_book_fixture import paper_root
 from tests.unit.support.webui_research_experiment import build_experiment
@@ -62,23 +67,127 @@ def _strategy(directory: Path) -> Path:
     return path
 
 
-# ----- the store and its pin -----
+def _generation(store: Path, files: dict[str, bytes]) -> str:
+    """Install a generation holding ``files`` in ``store``: its directory named by
+    the digest of the manifest written over exactly those files. Its pin."""
+
+    manifest = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(files.items()))
+    pin = hashlib.sha256(manifest.encode()).hexdigest()
+    for name, data in files.items():
+        path = store / pin / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (store / pin / pretrained.MANIFEST_NAME).write_text(manifest, encoding="utf-8")
+    return pin
 
 
-def test_the_pin_is_the_manifest_digest_and_only_that_store_passes(tmp_path: Path) -> None:
-    pin = manifest_digest()
-    assert require_pretrained_store(pin) == pretrained.PRETRAINED_STORE.resolve()
-    with pytest.raises(PretrainedStoreError, match="not the one this experiment or book pinned"):
+def _make_current(store: Path, target: str) -> None:
+    link = store / pretrained.CURRENT_NAME
+    link.unlink(missing_ok=True)
+    link.symlink_to(target)
+
+
+@pytest.fixture
+def generations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, str]:
+    """This test's store, its older generation and its current one, which added a
+    model directory and replaced one of the older generation's files."""
+
+    store = tmp_path / "pretrained"
+    older = _generation(store, {"TinyModel/config.json": b"{}\n", "TinyModel/tokenizer.json": b"older\n"})
+    current = _generation(
+        store,
+        {
+            "TinyModel/config.json": b"{}\n",
+            "TinyModel/tokenizer.json": b"current\n",
+            "AddedModel/model.safetensors": b"weights",
+        },
+    )
+    _make_current(store, current)
+    monkeypatch.setattr(pretrained, "PRETRAINED_STORE", store)
+    return store.resolve(), older, current
+
+
+# ----- the store, its generations and the pin -----
+
+
+def test_a_pin_resolves_to_its_own_generation_whatever_is_current(generations: tuple[Path, str, str]) -> None:
+    store, older, current = generations
+    # The pin is the digest of a generation's manifest; a new experiment pins the current one.
+    assert current == hashlib.sha256((store / current / "MANIFEST.sha256").read_bytes()).hexdigest()
+    assert manifest_digest() == current
+    assert require_pretrained_store(current) == store / current
+    # A party pinned earlier gets its own generation's directory: what the store
+    # gained later is not in it, and a file replaced later reads as it did.
+    mounted = require_pretrained_store(older)
+    assert mounted == store / older
+    assert sorted(path.relative_to(mounted).as_posix() for path in mounted.rglob("*")) == [
+        "MANIFEST.sha256",
+        "TinyModel",
+        "TinyModel/config.json",
+        "TinyModel/tokenizer.json",
+    ]
+    assert (mounted / "TinyModel" / "tokenizer.json").read_bytes() == b"older\n"
+    assert (store / current / "TinyModel" / "tokenizer.json").read_bytes() == b"current\n"
+
+
+def test_a_pin_the_store_cannot_reproduce_is_refused(generations: tuple[Path, str, str], tmp_path: Path) -> None:
+    store, older, current = generations
+    with pytest.raises(
+        PretrainedStoreError,
+        match=f"does not hold generation {OTHER_PIN}, which this experiment or book pinned",
+    ):
         require_pretrained_store(OTHER_PIN)
-    # A store whose manifest lists one more file is another store.
-    other = tmp_path / "other"
-    other.mkdir()
-    manifest = (pretrained.PRETRAINED_STORE / "MANIFEST.sha256").read_text(encoding="utf-8")
-    (other / "MANIFEST.sha256").write_text(manifest + f"{OTHER_PIN}  Extra/x\n", encoding="utf-8")
-    with pytest.raises(PretrainedStoreError, match="not the one"):
-        require_pretrained_store(pin, other)
-    with pytest.raises(PretrainedStoreError, match=r"no readable MANIFEST\.sha256"):
-        require_pretrained_store(pin, tmp_path / "missing")
+    with pytest.raises(PretrainedStoreError, match=f"does not hold generation {current}"):
+        require_pretrained_store(current, tmp_path / "missing")
+    # A pin names a directory of the store and is never a path into or out of it.
+    for not_a_pin in ("", "current", f"../pretrained/{older}", f"{current}/AddedModel"):
+        with pytest.raises(PretrainedStoreError, match="names no generation"):
+            require_pretrained_store(not_a_pin)
+    # A directory whose manifest no longer hashes to its name is not that generation.
+    (store / older / "MANIFEST.sha256").write_text("rewritten\n", encoding="utf-8")
+    rewritten = hashlib.sha256(b"rewritten\n").hexdigest()
+    with pytest.raises(
+        PretrainedStoreError,
+        match=rf"is not generation {older}: its MANIFEST\.sha256 has digest {rewritten}",
+    ):
+        require_pretrained_store(older)
+    assert require_pretrained_store(current) == store / current
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        (lambda store, current: (store / "current").unlink(), "names no current generation"),
+        (lambda store, current: _make_current(store, OTHER_PIN), f"does not hold generation {OTHER_PIN}"),
+        (lambda store, current: _make_current(store, f"{current}/AddedModel"), "names no generation"),
+        (
+            lambda store, current: (store / current / "MANIFEST.sha256").write_text("rewritten\n", encoding="utf-8"),
+            "is not generation",
+        ),
+    ],
+    ids=["no link", "a generation the store does not hold", "not a generation", "a rewritten manifest"],
+)
+def test_a_store_whose_current_link_names_no_whole_generation_pins_nothing(
+    generations: tuple[Path, str, str], damage, reason: str
+) -> None:
+    store, _older, current = generations
+    damage(store, current)
+    with pytest.raises(PretrainedStoreError, match=reason):
+        manifest_digest()
+
+
+def test_a_missing_store_and_one_laid_out_as_before_generations_name_no_current_generation(tmp_path: Path) -> None:
+    flat = tmp_path / "flat"
+    (flat / "TinyModel").mkdir(parents=True)
+    (flat / "TinyModel" / "config.json").write_bytes(b"{}\n")
+    digest = hashlib.sha256(b"{}\n").hexdigest()
+    (flat / "MANIFEST.sha256").write_text(f"{digest}  TinyModel/config.json\n", encoding="utf-8")
+    for store in (flat, tmp_path / "missing"):
+        with pytest.raises(
+            PretrainedStoreError,
+            match=r"names no current generation .*one directory per generation.*a `current` link to the newest",
+        ):
+            manifest_digest(store)
 
 
 def test_a_pin_is_empty_or_a_sha256_hex_digest() -> None:
@@ -94,17 +203,26 @@ def test_a_pin_is_empty_or_a_sha256_hex_digest() -> None:
 # ----- strategy containers -----
 
 
-def test_a_pinned_strategy_container_mounts_the_store_read_only(tmp_path: Path) -> None:
+def test_a_pinned_strategy_container_mounts_only_its_generation_read_only(
+    tmp_path: Path, generations: tuple[Path, str, str]
+) -> None:
+    store, older, current = generations
     strategy = _strategy(tmp_path)
     with patch.object(DockerStrategyExecutor, "_start"):
-        pinned = DockerStrategyExecutor(
-            strategy, SandboxConfig(spec=SandboxSpec(gpu=None, pretrained_manifest_sha256=manifest_digest()))
-        )
+        pinned = {
+            pin: DockerStrategyExecutor(
+                strategy, SandboxConfig(spec=SandboxSpec(gpu=None, pretrained_manifest_sha256=pin))
+            )
+            for pin in (older, current)
+        }
         unpinned = DockerStrategyExecutor(strategy)
-    store = pretrained.PRETRAINED_STORE.resolve()
-    mount = f"type=bind,src={store},dst={CONTAINER_PRETRAINED_DIR},readonly"
-    assert mount in pinned.docker_command()
-    assert pinned.context_pretrained_dir == CONTAINER_PRETRAINED_DIR == "/strategy-data/pretrained"
+    for pin, executor in pinned.items():
+        # One mount out of the store: the pinned generation's directory, whatever
+        # is current, and neither the store itself nor another generation.
+        assert [item for item in executor.docker_command() if str(store) in item] == [
+            f"type=bind,src={store / pin},dst={CONTAINER_PRETRAINED_DIR},readonly"
+        ]
+        assert executor.context_pretrained_dir == CONTAINER_PRETRAINED_DIR == "/strategy-data/pretrained"
     # An experiment or book from before the store: exactly the boundary it had.
     assert not any(CONTAINER_PRETRAINED_DIR in item for item in unpinned.docker_command())
     assert unpinned.context_pretrained_dir == ""
@@ -112,31 +230,99 @@ def test_a_pinned_strategy_container_mounts_the_store_read_only(tmp_path: Path) 
         inference_at=datetime(2026, 1, 2, 8, 30, tzinfo=CN_TZ),
         bars=(),
         account=AccountSnapshot(cash=1.0, positions={}),
-        pretrained_dir=pinned.context_pretrained_dir,
+        pretrained_dir=CONTAINER_PRETRAINED_DIR,
     )
-    assert pinned._context_record(context)["pretrained_dir"] == CONTAINER_PRETRAINED_DIR
+    assert pinned[older]._context_record(context)["pretrained_dir"] == CONTAINER_PRETRAINED_DIR
     with pytest.raises(StrategyExecutionError, match="pretrained_dir without a mount"):
         unpinned._context_record(context)
-    for executor in (pinned, unpinned):
+    for executor in (*pinned.values(), unpinned):
         executor.close()
 
 
-def test_no_strategy_container_starts_on_a_missing_or_different_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_no_strategy_container_starts_without_its_pinned_generation(
+    tmp_path: Path, generations: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    store, older, current = generations
     strategy = _strategy(tmp_path)
-    pin = manifest_digest()
-    for store, pinned, reason in (
-        (pretrained.PRETRAINED_STORE, OTHER_PIN, "not the one"),
-        (tmp_path / "gone", pin, "no readable MANIFEST.sha256"),
+    (store / older / "MANIFEST.sha256").write_text("rewritten\n", encoding="utf-8")
+    for root, pin, reason in (
+        (store, OTHER_PIN, "does not hold generation"),
+        (store, older, "is not generation"),
+        (tmp_path / "gone", current, "does not hold generation"),
     ):
-        monkeypatch.setattr(pretrained, "PRETRAINED_STORE", store)
+        monkeypatch.setattr(pretrained, "PRETRAINED_STORE", root)
         with (
             patch.object(DockerStrategyExecutor, "_start") as start,
             pytest.raises(StrategyExecutionError, match=reason),
         ):
-            DockerStrategyExecutor(strategy, SandboxConfig(spec=SandboxSpec(gpu=None, pretrained_manifest_sha256=pinned)))
+            DockerStrategyExecutor(strategy, SandboxConfig(spec=SandboxSpec(gpu=None, pretrained_manifest_sha256=pin)))
         start.assert_not_called()
+
+
+@real_docker
+def test_a_real_strategy_container_reads_its_own_generation_and_nothing_the_store_gained_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through Docker: the bind is the pinned generation's directory, so a strategy
+    pinned to the older generation reads that generation's bytes of a file
+    replaced since and cannot open a model added since."""
+
+    image = "autotrade-sandbox:latest"
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True, check=False).returncode:
+        pytest.skip(f"local sandbox image is unavailable: {image}")
+
+    def weights(value: float) -> bytes:
+        buffer = io.BytesIO()
+        np.save(buffer, np.array([value]))
+        return buffer.getvalue()
+
+    store = tmp_path / "pretrained"
+    older = _generation(store, {"TinyModel/weights.npy": weights(1.0)})
+    current = _generation(store, {"TinyModel/weights.npy": weights(2.0), "AddedModel/weights.npy": weights(3.0)})
+    _make_current(store, current)
+    for path in store.rglob("*"):  # the container's user is not this one
+        if not path.is_symlink():
+            path.chmod(0o755 if path.is_dir() else 0o644)
+    monkeypatch.setattr(pretrained, "PRETRAINED_STORE", store)
+    package = tmp_path / "output"
+    package.mkdir()
+    (package / "main.py").write_text(
+        "import numpy as np\n\n\n"
+        "def generate_orders(context):\n"
+        "    seen = [float(np.load(context.pretrained_dir + '/TinyModel/weights.npy')[0])]\n"
+        "    try:\n"
+        "        seen.append(float(np.load(context.pretrained_dir + '/AddedModel/weights.npy')[0]))\n"
+        "    except OSError:\n"
+        "        seen.append(-1.0)\n"
+        "    np.save(context.state_dir + '/seen.npy', np.array(seen))\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+    package.chmod(0o755)
+    seen = {}
+    for pin in (older, current):
+        state = tmp_path / f"state_{pin[:8]}"
+        state.mkdir()
+        state.chmod(0o777)
+        executor = DockerStrategyExecutor(
+            package / "main.py",
+            SandboxConfig(spec=SandboxSpec(gpu=None, pretrained_manifest_sha256=pin)),
+            state_dir=state,
+        )
+        try:
+            executor.execute(
+                StrategyContext(
+                    inference_at=datetime(2026, 1, 2, 8, 30, tzinfo=CN_TZ),
+                    bars=(),
+                    account=AccountSnapshot(cash=1.0, positions={}),
+                    state_dir=executor.context_state_dir,
+                    pretrained_dir=executor.context_pretrained_dir,
+                )
+            )
+        finally:
+            executor.close()
+        seen[pin] = np.load(state / "seen.npy").tolist()
+    assert seen == {older: [1.0, -1.0], current: [2.0, 3.0]}
 
 
 def test_the_validator_roots_model_directories_like_every_other_file() -> None:
@@ -195,28 +381,33 @@ def test_the_contract_loads_a_model_without_a_transformers_class_only_through_li
 # ----- the session container -----
 
 
-def test_a_pinned_session_mounts_the_store_and_refuses_another(tmp_path: Path) -> None:
+def test_a_pinned_session_mounts_only_its_generation_and_refuses_one_the_store_lacks(
+    tmp_path: Path, generations: tuple[Path, str, str]
+) -> None:
+    store, older, _current = generations
     local = LocalSandbox(tmp_path / "session")
     local.prepare_layout()
     completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="container\n", stderr="")
-    started = DockerSandbox(local, SandboxSpec(gpu=None, pretrained_manifest_sha256=manifest_digest()))
+    started = DockerSandbox(local, SandboxSpec(gpu=None, pretrained_manifest_sha256=older))
     with (
         patch("autotrade.environment.sandbox.probe_image_runtime", return_value={}),
         patch("autotrade.environment.sandbox.subprocess.run", return_value=completed) as run,
     ):
         started.start()
     command = run.call_args.args[0]
-    store = pretrained.PRETRAINED_STORE.resolve()
-    assert f"type=bind,src={store},dst={PRETRAINED_SESSION_MOUNT},readonly" in command
+    # The generation the experiment pinned, though a newer one is current.
+    assert [item for item in command if str(store) in item] == [
+        f"type=bind,src={store / older},dst={PRETRAINED_SESSION_MOUNT},readonly"
+    ]
     assert PRETRAINED_SESSION_MOUNT == "/mnt/pretrained"
     record = json.loads(local.paths.runtime_env.read_text(encoding="utf-8"))
-    assert record["sandbox_spec"]["pretrained_manifest_sha256"] == manifest_digest()
+    assert record["sandbox_spec"]["pretrained_manifest_sha256"] == older
     assert not any(PRETRAINED_SESSION_MOUNT in item for item in DockerSandbox(local, SandboxSpec(gpu=None)).docker_command())
     refused = DockerSandbox(local, SandboxSpec(gpu=None, pretrained_manifest_sha256=OTHER_PIN))
     with (
         patch("autotrade.environment.sandbox.probe_image_runtime") as probe,
         patch("autotrade.environment.sandbox.subprocess.run") as run,
-        pytest.raises(PretrainedStoreError, match="not the one"),
+        pytest.raises(PretrainedStoreError, match="does not hold generation"),
     ):
         refused.start()
     probe.assert_not_called()
@@ -234,22 +425,36 @@ def _create(client: TestClient, experiment_id: str, **params: object):
         )
 
 
-def test_the_console_pins_the_store_and_a_request_cannot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_console_pins_the_current_generation_and_a_request_cannot(
+    tmp_path: Path, generations: tuple[Path, str, str]
 ) -> None:
+    store, older, current = generations
     client = TestClient(create_app(tmp_path))
-    assert _create(client, "pinned").status_code == 200
-    params = json.loads((tmp_path / "experiments/pinned/hitl/params.json").read_text(encoding="utf-8"))
-    assert params["pretrained_manifest_sha256"] == manifest_digest()
-    refused = _create(client, "chosen", pretrained_manifest_sha256=OTHER_PIN)
-    assert refused.status_code == 400
-    assert "pretrained_manifest_sha256" in refused.text
-    monkeypatch.setattr(pretrained, "PRETRAINED_STORE", tmp_path / "gone")
-    missing = _create(client, "storeless")
-    assert missing.status_code == 400
-    assert "no readable MANIFEST.sha256" in missing.text
-    assert not (tmp_path / "experiments/chosen").exists()
-    assert not (tmp_path / "experiments/storeless").exists()
+
+    def pinned(experiment_id: str) -> str:
+        params = json.loads((tmp_path / "experiments" / experiment_id / "hitl/params.json").read_text(encoding="utf-8"))
+        return params["pretrained_manifest_sha256"]
+
+    _make_current(store, older)
+    assert _create(client, "earlier").status_code == 200
+    # A generation made current later reaches only experiments created after it.
+    _make_current(store, current)
+    assert _create(client, "later").status_code == 200
+    assert (pinned("earlier"), pinned("later")) == (older, current)
+    chosen = _create(client, "chosen", pretrained_manifest_sha256=OTHER_PIN)
+    assert chosen.status_code == 400
+    assert "pretrained_manifest_sha256" in chosen.text
+    # A host whose store names no whole current generation creates nothing.
+    _make_current(store, OTHER_PIN)
+    dangling = _create(client, "dangling")
+    assert dangling.status_code == 400
+    assert "does not hold generation" in dangling.text
+    (store / "current").unlink()
+    storeless = _create(client, "storeless")
+    assert storeless.status_code == 400
+    assert "names no current generation" in storeless.text
+    for refused in ("chosen", "dangling", "storeless"):
+        assert not (tmp_path / "experiments" / refused).exists()
 
 
 def test_the_pin_reaches_the_session_and_every_strategy_container(tmp_path: Path) -> None:
@@ -272,34 +477,62 @@ def test_the_pin_reaches_the_session_and_every_strategy_container(tmp_path: Path
         spec(pretrained_manifest_sha256="latest")
 
 
-def test_a_book_keeps_its_experiments_pin(tmp_path: Path) -> None:
+def _registered_experiment(tmp_path: Path, pin: str) -> Path:
+    """An experiment with a Paper candidate whose parameters pin generation ``pin``."""
+
     experiment = build_experiment(tmp_path / "experiments", "exp", "registered_with_record")
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
-    path.write_text(json.dumps({**params, "pretrained_manifest_sha256": manifest_digest()}), encoding="utf-8")
+    path.write_text(json.dumps({**params, "pretrained_manifest_sha256": pin}), encoding="utf-8")
+    return experiment
+
+
+def _engine(tmp_path: Path, sandbox: SandboxConfig) -> DailyPaperEngine:
+    return DailyPaperEngine(
+        strategy_path=_strategy(tmp_path),
+        strategy_revision="strategy_research_abc",
+        state_root=tmp_path / "book",
+        data_factory=lambda start, target: pytest.fail("no data before the store check"),
+        sandbox=sandbox,
+    )
+
+
+def test_a_book_keeps_its_experiments_generation_whatever_is_current(
+    tmp_path: Path, generations: tuple[Path, str, str]
+) -> None:
+    store, older, _current = generations
     book = create_book(
         paper_root(tmp_path) / "exp",
-        experiment_dir=experiment,
+        experiment_dir=_registered_experiment(tmp_path, older),
         artifact_id="strategy_research_abc",
         repo_root=tmp_path,
     )
-    assert book.sandbox.spec.pretrained_manifest_sha256 == manifest_digest()
-    record_path = book.root / "book.json"
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    assert record["sandbox"]["spec"]["pretrained_manifest_sha256"] == manifest_digest()
+    assert book.sandbox.spec.pretrained_manifest_sha256 == older
+    record = json.loads((book.root / "book.json").read_text(encoding="utf-8"))
+    assert record["sandbox"]["spec"]["pretrained_manifest_sha256"] == older
+    # Its runs are accepted and mount the generation it pinned, not the current one.
+    _engine(tmp_path, book.sandbox)
+    assert require_pretrained_store(book.sandbox.spec.pretrained_manifest_sha256) == store / older
 
 
-def test_a_paper_run_of_a_pinned_book_refuses_a_different_store(tmp_path: Path) -> None:
-    def engine(pin: str) -> DailyPaperEngine:
-        return DailyPaperEngine(
-            strategy_path=_strategy(tmp_path),
-            strategy_revision="strategy_research_abc",
-            state_root=tmp_path / "book",
-            data_factory=lambda start, target: pytest.fail("no data before the store check"),
-            sandbox=SandboxConfig(spec=SandboxSpec(gpu=None, pretrained_manifest_sha256=pin)),
+def test_no_book_is_opened_on_a_store_that_lacks_its_experiments_generation(tmp_path: Path) -> None:
+    root = paper_root(tmp_path) / "exp"
+    with pytest.raises(
+        ValueError,
+        match=f"exp cannot run its strategy on this host: .*does not hold generation {OTHER_PIN}",
+    ):
+        create_book(
+            root,
+            experiment_dir=_registered_experiment(tmp_path, OTHER_PIN),
+            artifact_id="strategy_research_abc",
+            repo_root=tmp_path,
         )
+    assert not root.exists()
 
-    engine(manifest_digest())
-    engine("")
-    with pytest.raises(PretrainedStoreError, match="not the one"):
-        engine(OTHER_PIN)
+
+def test_a_paper_run_needs_the_generation_its_book_pinned(tmp_path: Path, generations: tuple[Path, str, str]) -> None:
+    _store, older, current = generations
+    for pin in (older, current, ""):
+        _engine(tmp_path, SandboxConfig(spec=SandboxSpec(gpu=None, pretrained_manifest_sha256=pin)))
+    with pytest.raises(PretrainedStoreError, match="does not hold generation"):
+        _engine(tmp_path, SandboxConfig(spec=SandboxSpec(gpu=None, pretrained_manifest_sha256=OTHER_PIN)))

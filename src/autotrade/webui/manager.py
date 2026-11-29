@@ -394,11 +394,12 @@ class ExperimentManager:
             self._require_free_space()
             merged["_creation_surface"] = "webui"
             self._preflight(merged, directory)
-            # The pretrained store every container of this experiment will mount,
-            # pinned by its manifest's digest before anything is written: each
-            # container start compares the store with this pin, so a store
-            # replaced later reaches only experiments created after it, and a host
-            # without one creates no experiment whose contract promises it.
+            # The store generation every container of this experiment will mount:
+            # the current one, pinned by its manifest's digest before anything is
+            # written. Each container start mounts the pinned generation's own
+            # directory, so a generation installed later reaches only experiments
+            # created after it, and a host without a store creates no experiment
+            # whose contract promises one.
             try:
                 merged["pretrained_manifest_sha256"] = pretrained.manifest_digest()
             except pretrained.PretrainedStoreError as exc:

@@ -155,8 +155,9 @@ def remove_sandbox_tree(path: Path, spec: SandboxSpec | None = None) -> bool:
 # the single source the experiment facts and docs quote.
 SCREENING_TOOL_SOURCE = Path(__file__).resolve().parent / "screening" / "screen.py"
 SCREENING_TOOL_MOUNT = "/mnt/tools/screen.py"
-# Where the Agent session sees the pretrained-model store (``environment.pretrained``)
-# when its experiment pins one; a strategy sees the same store as ``context.pretrained_dir``.
+# Where the Agent session sees the generation of the pretrained-model store
+# (``environment.pretrained``) its experiment pinned; a strategy sees the same
+# directory as ``context.pretrained_dir``.
 PRETRAINED_SESSION_MOUNT = "/mnt/pretrained"
 
 RUNTIME_ENV_SCHEMA_VERSION = 2
@@ -257,9 +258,9 @@ class SandboxSpec:
     gpu_count: int = 1
     gpu_name_filter: str | None = field(default_factory=host_gpu_name)
     docker_executable: str = "docker"
-    # The pretrained store the experiment pinned (``environment.pretrained``): set,
-    # the container mounts it read-only after comparing its manifest; empty,
-    # it mounts nothing.
+    # The generation of the pretrained store the experiment pinned
+    # (``environment.pretrained``): set, the container mounts that generation's
+    # directory read-only after comparing its manifest; empty, it mounts nothing.
     pretrained_manifest_sha256: str = ""
 
     def __post_init__(self) -> None:
@@ -648,7 +649,7 @@ class DockerSandbox:
         self.session_id = new_id("sandbox_session")
         self.image_runtime: dict[str, object] = {}
         self.gpu_indices: list[int] = []
-        # The verified store directory, resolved at start when the experiment pins one.
+        # The pinned generation's directory, verified at start when the experiment pins one.
         self.pretrained_dir: Path | None = None
         self._started = False
 

@@ -6,6 +6,7 @@ its .pth entry before ours, so bare `pytest` imported the sibling's
 against the tree they live in.
 """
 
+import hashlib
 import os
 import stat
 import sys
@@ -45,13 +46,15 @@ def _restore_writable_tree(root: Path) -> None:
 
 @pytest.fixture(scope="session")
 def _fixture_pretrained_store(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A store of one generation, laid out as ``environment.pretrained`` reads it:
+    the generation's directory named by its manifest's digest, and ``current``."""
     store = tmp_path_factory.mktemp("pretrained")
-    (store / "TinyModel").mkdir()
-    (store / "TinyModel" / "config.json").write_text("{}\n", encoding="utf-8")
-    (store / "MANIFEST.sha256").write_text(
-        "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356  TinyModel/config.json\n",
-        encoding="utf-8",
-    )
+    manifest = "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356  TinyModel/config.json\n"
+    generation = store / hashlib.sha256(manifest.encode()).hexdigest()
+    (generation / "TinyModel").mkdir(parents=True)
+    (generation / "TinyModel" / "config.json").write_text("{}\n", encoding="utf-8")
+    (generation / "MANIFEST.sha256").write_text(manifest, encoding="utf-8")
+    (store / "current").symlink_to(generation.name)
     return store
 
 

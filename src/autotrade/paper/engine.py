@@ -291,8 +291,8 @@ class DailyPaperEngine:
         self.schedule = schedule or StrategySchedule()
         self.profile = profile or BrokerProfile()
         self.sandbox = sandbox or SandboxConfig()
-        # A book that pinned the pretrained store refuses the run here, before
-        # any data is built, when the store is gone or is another one; every
+        # A book that pinned a generation of the pretrained store refuses the run
+        # here, before any data is built, when the store does not hold it; every
         # strategy container checks it again as it starts.
         if self.sandbox.spec.pretrained_manifest_sha256:
             require_pretrained_store(self.sandbox.spec.pretrained_manifest_sha256)
