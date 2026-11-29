@@ -188,6 +188,11 @@ def test_a_missing_store_and_one_laid_out_as_before_generations_name_no_current_
             match=r"names no current generation .*one directory per generation.*a `current` link to the newest",
         ):
             manifest_digest(store)
+    # Nor does a party pinned to the flat store's own manifest get the flat store: only a
+    # generation's directory is ever mounted, never the store's root.
+    flat_pin = hashlib.sha256((flat / "MANIFEST.sha256").read_bytes()).hexdigest()
+    with pytest.raises(PretrainedStoreError, match=f"does not hold generation {flat_pin}"):
+        require_pretrained_store(flat_pin, flat)
 
 
 def test_a_pin_is_empty_or_a_sha256_hex_digest() -> None:

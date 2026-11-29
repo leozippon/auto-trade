@@ -517,8 +517,11 @@ class Workflow:
         # unchanged files are hard links of its predecessor's, which -H sends
         # once; with incremental recursion rsync may send a missing link before
         # it finds the file's other link already there (its manual, --hard-links).
+        # The mirror is exact inside each generation this host holds and removes
+        # nothing at the store's top on the instance (the protect filter): an
+        # experiment there may still pin a generation this host no longer has.
         say(f"deploy: {PRETRAINED} (current generation {current}) to {store}")
-        self.dev("copy", *PRESERVE, "-H", "--delete", "--no-inc-recursive", f"{pretrained}/", f"dev:{store}/")
+        self.dev("copy", *PRESERVE, "-H", "--delete", "--filter=P /*", "--no-inc-recursive", f"{pretrained}/", f"dev:{store}/")
         # The commit goes once everything else is in place (the dirs step
         # removed the last deploy's): run and resume take a recorded commit
         # for a complete deploy of it.

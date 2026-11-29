@@ -447,9 +447,11 @@ class ZgcaWorkflowTest(unittest.TestCase):
             self.assertIn("--delete", transfer["args"])
             self.assertIn("-H", transfer["args"])
         # The store goes whole, every generation and the link to the current one, which the deploy names;
-        # rsync is told every link of a file before it decides to send one.
+        # rsync is told every link of a file before it decides to send one, and to remove nothing at the
+        # store's top on the instance.
         self.assertEqual(store["args"][-2], f"{self.repo / zgca.PRETRAINED}/")
         self.assertIn("--no-inc-recursive", store["args"])
+        self.assertIn("--filter=P /*", store["args"])
         self.assertIn(f"deploy: data/pretrained (current generation {pin}) to {local}/pretrained", self.out)
         self.assertIn("--delete", payloads["args"])
         self.assertEqual(payloads["args"][-2], f"{self.repo / 'data' / 'pack_payloads'}/")
@@ -476,7 +478,8 @@ class ZgcaWorkflowTest(unittest.TestCase):
     def test_the_store_transfer_mirrors_every_generation_and_sends_a_shared_file_once(self) -> None:
         """The deploy's own rsync arguments for the store, run for real against a stand-in of the instance's disk:
         a generation's unchanged files stay hard links of its predecessor's there, so an older generation is kept
-        for what pins it at no cost, and one removed here is removed there."""
+        for what pins it at no cost. The mirror is exact inside a generation both sides hold and removes nothing
+        at the store's top there: a generation removed here stays for the experiments there that may pin it."""
         self._tracked_repo()
         self._seed()
         (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
@@ -512,11 +515,20 @@ class ZgcaWorkflowTest(unittest.TestCase):
             self.assertEqual((there / older / name).stat().st_ino, (there / newer / name).stat().st_ino)
         self.assertEqual((there / newer / "Added" / "model.safetensors").read_bytes(), b"added")
         self.assertEqual(zgca._tree_bytes(there), zgca._tree_bytes(store))
-        # A generation removed here goes there too, and the one that shared its files keeps them.
+        # A generation removed here stays there, whole, and so does any other entry at the store's top that this
+        # host does not have (the flat files of a store linked there before generations); removing either there
+        # is the operator's step. Inside a generation both sides hold, a file this host does not have goes.
         shutil.rmtree(store / older)
+        (there / "MANIFEST.sha256").write_text("flat, from before generations\n", encoding="utf-8")
+        (there / newer / "Model" / "stray.bin").write_bytes(b"stray")
         self.assertEqual(mirror(), 0)
-        self.assertEqual(sorted(path.name for path in there.iterdir()), sorted([newer, pretrained.CURRENT_NAME]))
-        self.assertEqual((there / newer / "Model" / "model.safetensors").read_bytes(), weights)
+        self.assertEqual(
+            sorted(path.name for path in there.iterdir()), sorted([older, newer, pretrained.CURRENT_NAME, "MANIFEST.sha256"])
+        )
+        self.assertEqual(pretrained.require_pretrained_store(older, there), there.resolve() / older)
+        self.assertEqual((there / older / "Model" / "model.safetensors").read_bytes(), weights)
+        self.assertFalse((there / newer / "Model" / "stray.bin").exists())
+        self.assertEqual(os.readlink(there / pretrained.CURRENT_NAME), newer)
 
     def test_deploy_holds_every_paper_pack_to_its_manifest_and_mirrors_the_payloads(self) -> None:
         """A tracked Pack's payload that differs from its manifest stops the deploy
@@ -825,9 +837,10 @@ class ZgcaWorkflowTest(unittest.TestCase):
                 link.symlink_to(local / name)
 
     def test_the_dirs_step_refuses_a_store_laid_out_as_before_generations_until_it_is_linked(self) -> None:
-        """Run for real against temporary roots: the mirror would delete a flat store (its manifest at the top)
-        and send every model again, so it is refused before any transfer and the last deploy's commit record
-        stays; after the operator's one-off link step it is accepted, and is the store this code reads."""
+        """Run for real against temporary roots: the mirror would send every model of a flat store (its manifest
+        at the top) again, so it is refused before any transfer and the last deploy's commit record stays, also
+        when the link step stopped halfway or the manifest cannot be read; after the operator's one-off link
+        step it is accepted, and is the store this code reads."""
         base = Path(self.temp.name)
         root, store = base / "instance", base / "ebs" / "pretrained"
         self.assertEqual(self.remote_step(root, "dirs").returncode, 0)
@@ -838,13 +851,31 @@ class ZgcaWorkflowTest(unittest.TestCase):
         pin = hashlib.sha256(manifest.encode()).hexdigest()
         commit = root / ".runtime" / "zgca" / zgca.DEPLOYED_COMMIT_NAME
         commit.write_text("0123abc\n", encoding="utf-8")
-        refused = self.remote_step(root, "dirs")
-        self.assertEqual(refused.returncode, 1)
-        self.assertIn(
-            f"the store in {store} is laid out as before generations and is not linked into its generation directory",
-            refused.stderr,
-        )
-        self.assertTrue(commit.is_file())
+
+        def refused(state: str) -> None:
+            with self.subTest(state=state):
+                said = self.remote_step(root, "dirs")
+                self.assertEqual(said.returncode, 1)
+                self.assertIn(
+                    f"the store in {store} is laid out as before generations and is not linked into its generation directory",
+                    said.stderr,
+                )
+                self.assertTrue(commit.is_file())
+
+        refused("flat")
+        # A link step that stopped before its last action, the `current` link, has not linked the store.
+        (store / pin / "Model").mkdir(parents=True)
+        os.link(store / "Model" / "config.json", store / pin / "Model" / "config.json")
+        refused("the generation directory without the current link")
+        shutil.rmtree(store / pin)
+        if os.geteuid() != 0:  # root reads any file
+            (store / pretrained.MANIFEST_NAME).chmod(0)
+            (store / ("0" * 64)).mkdir()
+            (store / pretrained.CURRENT_NAME).symlink_to("0" * 64)
+            refused("a manifest that cannot be read")
+            (store / pretrained.MANIFEST_NAME).chmod(0o644)
+            (store / pretrained.CURRENT_NAME).unlink()
+            (store / ("0" * 64)).rmdir()
         # The link step of ops/zgca/README.md (存储布局): hard links of the model directories, a copy of the manifest.
         link = 'set -eu; cd "$1"; X=$(sha256sum < MANIFEST.sha256 | cut -d" " -f1); set -- */; mkdir "$X"; cp -al "$@" "$X"/; cp -p MANIFEST.sha256 "$X"/; ln -s "$X" current'
         subprocess.run(["bash", "-c", link, "link", str(store)], check=True)
