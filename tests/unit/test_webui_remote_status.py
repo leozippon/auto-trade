@@ -99,6 +99,22 @@ def test_a_missing_or_malformed_file_shows_no_strip_and_leaves_the_listing_whole
     assert listed.json()["remote"] is None and listed.json()["experiments"] == []
 
 
+def test_a_row_whose_state_the_pass_does_not_write_is_left_out(tmp_path: Path) -> None:
+    """A state that is none of the pass's (a hand edit: a name every object of
+    the page's script inherits, a number, a list, none at all) drops its own
+    row; the rest of the strip stands."""
+
+    _write(tmp_path, experiments=[
+        {"experiment_id": "alphaqcm_live", "round": "r1.py", "state": "running", "remote": RUNNING},
+        *({"experiment_id": f"odd_{index}", "round": "r1.py", "state": state}
+          for index, state in enumerate(("constructor", "toString", "__proto__", 5, None, ["running"]))),
+        {"experiment_id": "no_state", "round": "r1.py"},
+    ])
+    strip = remote_status(tmp_path, now=NOW)
+    assert strip is not None
+    assert [row["experiment_id"] for row in strip["experiments"]] == ["alphaqcm_live"]
+
+
 def test_nothing_that_is_not_here_shows_no_strip(tmp_path: Path) -> None:
     _write(tmp_path, experiments=[{"experiment_id": "tabm_done", "round": "r1.py", "state": "synced"}])
     assert remote_status(tmp_path, now=NOW) is None

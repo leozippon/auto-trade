@@ -24,9 +24,11 @@ REMOTE_STATUS = Path(".runtime") / "zgca" / "remote_status.json"
 # Two periods of the sync cron (every 30 minutes): a file older than that
 # means passes are stuck, held behind a long copy or no longer run.
 STALE_AFTER = timedelta(hours=1)
-# The pass's states of an experiment whose copy is here already, listed with
-# every other experiment.
-_HERE = frozenset({"synced", "untagged"})
+# The pass's states the strip shows (ops/zgca/zgca.py, sync_rounds), `ended`
+# for one being copied back. `synced` and `untagged` name an experiment whose
+# copy is here already, listed with every other; any other value is not the
+# pass's and is left out (compared by equality, so no value can raise).
+_SHOWN = ("running", "ended", "interrupted", "pending", "failed")
 
 
 def _public(value: object) -> object:
@@ -55,7 +57,7 @@ def remote_status(repo_root: Path, *, now: datetime | None = None) -> dict[str, 
                 "remote": {str(key): _public(value) for key, value in as_mapping(row.get("remote")).items()},
             }
             for row in record.get("experiments") or []
-            if row["state"] not in _HERE
+            if row.get("state") in _SHOWN
         ]
         checked = record.get("checked_at")
         age = (now or datetime.now(UTC)) - datetime.fromisoformat(str(checked)) if checked else None
