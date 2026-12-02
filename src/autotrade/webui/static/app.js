@@ -2031,7 +2031,9 @@ function homeView(payload) {
    sync pass found them (webui/remote.py): read-only, one line each and no link,
    since an experiment opens here only once the sync has copied it back. Stamped
    with when the pass asked, and marked stale with the reason when the latest
-   pass failed or passes have stopped. Null when the server sends none. */
+   pass failed or passes have stopped; while a pass copies an ended experiment
+   back, which holds off every newer pass, it says since when. Null when the
+   server sends none. */
 const REMOTE_STATES = {
   running: ["running_session", "运行中"],
   ended: ["completed", "已结束，正在取回"],
@@ -2056,6 +2058,13 @@ function remoteStrip(remote) {
       el("span", { class: "meta-line" }, `尚未同步回本机 · 截至 ${fmtTs(remote.checked_at)}`),
     ),
     stale ? el("div", { class: "hint warn flush" }, stale) : null,
+    remote.copying_since
+      ? el(
+          "div",
+          { class: "hint flush" },
+          `${fmtTs(remote.copying_since)} 起正在取回已结束的实验，取回完成之前同步不会更新这一栏`,
+        )
+      : null,
     ...remote.experiments.map((row) => {
       const [badge, label] = REMOTE_STATES[row.state] || ["unknown", row.state];
       return el(

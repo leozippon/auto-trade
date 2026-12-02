@@ -76,6 +76,35 @@ def test_the_strip_names_what_is_not_here_as_of_the_pass_and_says_when_it_is_sta
     assert len(failed["experiments"]) == 3
 
 
+COPYING = [
+    {"experiment_id": "tabm_done", "round": "r1.py", "state": "ended", "remote": {"state": "completed"}},
+    {"experiment_id": "arm_one", "round": "r2.py", "state": "pending", "remote": {}},
+]
+
+
+def test_a_copy_in_progress_holds_off_the_stale_mark_until_the_pass_limit(tmp_path: Path) -> None:
+    """A pass that finds an experiment ended writes the file and then copies
+    for an hour or more, holding off every newer pass: the strip says since
+    when it copies and is not stale while that copy can still run (the pass
+    limit), stale by age once it cannot or when no copy is named, and stale as
+    soon as the latest pass failed."""
+
+    _write(tmp_path, experiments=COPYING)
+    copying = remote_status(tmp_path, now=NOW + timedelta(hours=2))
+    assert (copying["stale"], copying["copying_since"]) == (None, NOW.isoformat(timespec="seconds"))
+    assert [row["state"] for row in copying["experiments"]] == ["ended", "pending"]
+    ended = remote_status(tmp_path, now=NOW + timedelta(hours=4, minutes=1))
+    assert (ended["stale"], ended["copying_since"]) == ("old", None)
+
+    _write(tmp_path, experiments=COPYING[1:])
+    old = remote_status(tmp_path, now=NOW + timedelta(hours=2))
+    assert (old["stale"], old["copying_since"]) == ("old", None)
+
+    _write(tmp_path, error="instance mpo06t71crmmtdsrb98ckwk29 is STOPPED, not RUNNING: run `up` first", experiments=COPYING)
+    failed = remote_status(tmp_path, now=NOW)
+    assert (failed["stale"], failed["copying_since"]) == ("failed", None)
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -146,10 +175,12 @@ def test_the_strip_reads_one_line_per_experiment_without_a_link(tmp_path: Path) 
     pass learned: a running one's stage, steps, validate calls, model calls and
     spend against their limits and its heartbeat's age when the pass asked; a
     pending one says it is not created yet, a failed one the pass's error. A
-    stale strip says why."""
+    stale strip says why, one whose pass is copying since when."""
 
     _write(tmp_path)
     strip = remote_status(tmp_path, now=NOW + timedelta(hours=2))
+    _write(tmp_path, experiments=COPYING)
+    copying = remote_status(tmp_path, now=NOW + timedelta(hours=2))
     script = APP_JS.read_text(encoding="utf-8")
     harness = "\n".join([
         DOM,
@@ -162,6 +193,7 @@ def test_the_strip_reads_one_line_per_experiment_without_a_link(tmp_path: Path) 
         "  head: text(strip.children[0]), stale: text(strip.children[1]),",
         "  rows: rows.map((row) => row.children.map(text)),",
         "  tags: rows.map((row) => row.children[0].tag), none: remoteStrip(null),",
+        f"  copying: text(remoteStrip({json.dumps(copying)}).children[1]),",
         "}));",
     ])
     drawn = _node(harness)
@@ -179,6 +211,7 @@ def test_the_strip_reads_one_line_per_experiment_without_a_link(tmp_path: Path) 
     assert drawn["rows"][2][2].startswith("dev copy failed (exit 1)")
     assert drawn["tags"] == ["span", "span", "span"]
     assert drawn["none"] is None
+    assert drawn["copying"] == "at 06:30 起正在取回已结束的实验，取回完成之前同步不会更新这一栏"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node required for the JS check")
