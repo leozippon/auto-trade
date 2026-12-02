@@ -32,7 +32,7 @@ The round is closed: both experiments were created. A third,
 `timesfm_200k_10y_flash_zgca_20261121` on pack `timesfm_200k_20261121`
 (TimesFM, ICML 2024, through the store's TimesFM 2.5 checkpoint), was withdrawn
 by the owner on 2026-11-28 before it was created, so that round 20261127 could
-start once AlphaQCM ended; it has left the experiment list.
+start once AlphaQCM ended; it has left the experiment list and its Pack the tree.
 """
 
 from __future__ import annotations
