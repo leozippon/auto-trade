@@ -549,8 +549,12 @@ try:
     used = next((row["budget_used"] for row in reversed(rows) if row.get("record_type") == "research_session"), None)
     if used is None and record.get("session_key") == "research" and record.get("run_id"):
         trace = directory / "artifacts" / "traces" / f"{record['run_id']}.jsonl"
+        # The running attempt may be mid-way through writing its last line.
         for line in reversed(trace.read_text(encoding="utf-8").splitlines() if trace.is_file() else []):
-            used = json.loads(line).get("budget_used") if '"budget_used"' in line else None
+            try:
+                used = json.loads(line).get("budget_used") if '"budget_used"' in line else None
+            except ValueError:
+                continue
             if isinstance(used, dict):
                 break
     shown.update({key: (used or {}).get(key) for key in ("llm_calls", "api_spend_usd")})

@@ -1181,7 +1181,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         })
         # The running experiment's files as its worker writes them: two test steps of twelve; two
         # counted validate calls since the second (one batch of two candidates, one of one; an
-        # incomplete one and one before the test do not count); the spend on its trace's last block.
+        # incomplete one and one before the test do not count); the spend on its trace's last whole block.
         running = root / "experiments" / "exp_live"
         (running / "hitl" / "params.json").write_text(
             json.dumps({"validates_per_step": 3, "max_llm_calls": 100, "max_api_spend_usd": 50.0}), encoding="utf-8")
@@ -1198,7 +1198,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
             {"event_type": "llm_call", "budget_used": {"llm_calls": 40, "api_spend_usd": 3.5}},
             {"event_type": "tool_call", "tool": "validate", "budget_used": {"llm_calls": 41, "api_spend_usd": 3.75}},
             {"event_type": "environment_stage", "stage": "test"},
-        )), encoding="utf-8")
+        )) + '{"event_type": "tool_call", "budget_used": {"llm_calls": 4', encoding="utf-8")  # a last line still being written
         # The mock copy moves nothing, so exp_image's records are here already, pinning an image.
         hitl = self.repo / "experiments" / "exp_image" / "hitl"
         hitl.mkdir(parents=True)
