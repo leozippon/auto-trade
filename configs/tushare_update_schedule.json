@@ -852,12 +852,12 @@
       "doc_ref": "https://tushare.pro/document/2?doc_id=162"
     },
     {
-      "dataset": "stk_mins_1min",
+      "dataset": "stk_mins_1min_by_date",
       "api": "stk_mins",
       "domain": "intraday_minutes",
       "frequency": "trade_date",
       "official_update": "历史分钟数据每天收盘后处理更新，17:00-21:00之间完成。",
-      "cron_policy": "manual_job_batched_codes_under_daily_request_quota",
+      "cron_policy": "nightly_job_batched_codes_under_daily_request_quota",
       "history_repull": "window_only",
       "doc_ref": "https://tushare.pro/document/2?doc_id=370"
     },

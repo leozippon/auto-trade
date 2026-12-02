@@ -106,7 +106,6 @@ from .specs import (
     RESEARCH_HISTORY_FLOOR,
     SEMANTIC_DOC_REFS,
     STK_MINS_API_NAME,
-    STK_MINS_DATASET,
     STK_MINS_REQUIRED_COLUMNS,
     TEXT_DATASETS,
     TEXT_SPECS,
@@ -586,7 +585,7 @@ def audit_intraday_by_date(args: argparse.Namespace) -> int:
         metadata={
             "unit_rules": {
                 args.output_dataset: {
-                    "source": f"derived from {STK_MINS_DATASET} or daily incremental {STK_MINS_API_NAME}",
+                    "source": f"daily incremental {STK_MINS_API_NAME}",
                     "partition": "one full-market parquet per trade_date",
                     **column_source_units("intraday_1min.parquet"),
                     "available_at": "bar close time from trade_time",

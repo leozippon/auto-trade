@@ -140,8 +140,6 @@ REFERENCE_PAGE_LIMIT = 5000
 
 STK_MINS_API_NAME = "stk_mins"
 
-STK_MINS_DATASET = "stk_mins_1min"
-
 STK_MINS_BY_DATE_DATASET = "stk_mins_1min_by_date"
 
 STK_MINS_FREQ = "1min"
