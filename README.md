@@ -87,6 +87,6 @@ python -m pytest -q tests/unit -m "not slow"
 
 ## Documentation
 
-`AGENTS.md` is the contract for anyone — human or agent — working in this repository: development principles, documentation rules, resource checks and the rules for multi-agent work.
+`AGENTS.md` holds the rules for anyone — human or agent — working in this repository: its principles, the Python environment, when to rebuild the sandbox image, and the resource checks.
 
 The design documentation lives in `docs/` and the project log in `docs/logbook/PROJECT_LOG_YYYY-MM-DD.md`, one file per day. These, `AGENTS.md` included, are deliberately kept local and excluded from version control, so a fresh clone does not contain them. Where they exist, start with `docs/summary.md`, the owner's single design page, which ends with a map of the detailed documents.
