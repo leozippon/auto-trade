@@ -1960,6 +1960,14 @@ class SnapshotBuilder:
                 in_window |= frame[forward_event_column].fillna("").astype(str) >= start_day
             rows = (visible <= decision_time) & in_window
             keep = frame[rows]
+            # Integers are read as float64, the type a window without this
+            # dataset's rows pads them with (_padding_dtype), so no column's
+            # type depends on the rows a window holds. Left integer, a column
+            # stayed int only while every partition and dataset in the window
+            # carried it without a null, and became double or object otherwise.
+            integers = {column: "float64" for column, dtype in keep.dtypes.items() if pd.api.types.is_integer_dtype(dtype)}
+            if integers:
+                keep = keep.astype(integers)
             if keep_first_seen and first_seen is not None and first_seen[rows].notna().any():
                 keep = keep.assign(**{FIRST_SEEN_COLUMN: stamp_text(first_seen[rows])})
             return (keep if not keep.empty else None), nat, source_rows
@@ -2507,8 +2515,8 @@ def _pad_union_schema(merged: pd.DataFrame, schema_only: Mapping[str, object]) -
     round trip (``string`` vs ``large_string``, ``int64`` vs ``double``) and
     the Timeview cannot merge a part that spans them. The union's own columns
     are therefore left as they are and only the missing ones are added,
-    all-NA: numbers as float64 (the union NaN-pads a dataset's integer
-    column), strings as the ``string`` dtype, which writes Arrow ``string``
+    all-NA: numbers as float64 (``_read_dataset_window`` reads every integer
+    column as float64), strings as the ``string`` dtype, which writes Arrow ``string``
     where an all-None object column would write ``null`` and refuse the typed
     rows of later parts in a directory read. One concat adds them all:
     assigning each column recopies an 8M-row union per column.
