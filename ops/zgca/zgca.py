@@ -290,7 +290,9 @@ def record_remote_status(repo_root: Path, experiments: list[dict[str, object]] |
     ``experiments`` are the pass's entries as of now; None for a pass that did
     not reach the instance, which keeps the last entries and the time they were
     learned and records the pass's ``error``, so the console can say they are
-    stale because the pass failed.
+    stale because the pass failed. The file only informs the console: one that
+    cannot be written (an unwritable path, a full disk, a figure JSON cannot
+    hold) costs one line, and the pass copies, marks and reports as without it.
     """
 
     _with_project_src()
@@ -299,9 +301,12 @@ def record_remote_status(repo_root: Path, experiments: list[dict[str, object]] |
     path = repo_root / STATE_DIR / REMOTE_STATUS_NAME
     now = datetime.now(tz=UTC).isoformat(timespec="seconds")
     last = read_json_object_or_empty(path) if experiments is None else {"checked_at": now, "experiments": experiments}
-    write_json_atomic(path, {
-        "pass_at": now, "error": error, "checked_at": last.get("checked_at"), "experiments": last.get("experiments") or [],
-    })
+    try:
+        write_json_atomic(path, {
+            "pass_at": now, "error": error, "checked_at": last.get("checked_at"), "experiments": last.get("experiments") or [],
+        })
+    except (OSError, ValueError) as exc:
+        say(f"the console's remote status was not written to {path}: {exc}")
 
 
 def _sha256(path: Path) -> str:

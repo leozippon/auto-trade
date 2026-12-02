@@ -1288,6 +1288,35 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self.assertEqual((failed["checked_at"], failed["experiments"]), (last["checked_at"], last["experiments"]))
         self.assertGreaterEqual(failed["pass_at"], last["pass_at"])
 
+    def test_a_status_file_that_cannot_be_written_costs_the_pass_one_line(self) -> None:
+        """The console's file only informs: when it cannot be written -- its path taken by a
+        directory, or a figure from the instance that JSON cannot hold -- the pass copies, marks
+        and sums up as without it, and a pass that fails before its summary still ends on its
+        dated error line."""
+        status = self.repo / ".runtime" / "zgca" / zgca.REMOTE_STATUS_NAME
+        done = {"state": "completed", "pid": None}
+        for case, record in (("a directory", done), ("a non-finite figure", {**done, "heartbeat_at": float("nan")})):
+            with self.subTest(case=case):
+                root, round_file = self._sync_round({"exp_done": record, "exp_absent": None})
+                shutil.rmtree(self.repo / "experiments", ignore_errors=True)
+                shutil.rmtree(self.repo / ".runtime", ignore_errors=True)
+                if case == "a directory":
+                    status.mkdir(parents=True)
+                self.log.unlink(missing_ok=True)
+                code, err = self.run_main("sync-rounds", round_file, MOCK_REMOTE_ROOT=str(root))
+                self.assertEqual(code, 0, err)
+                self.assertEqual([self.step(call) for call in self.calls("dev")], ["experiment-state", "experiment-state", "copy", "copy"])
+                self.assertEqual(self.marker("exp_done"), "synced\n")
+                self.assertTrue(self.out.splitlines()[-1].endswith(
+                    ": 2 experiments: 1 synced, 0 untagged, 0 running, 0 interrupted, 1 pending, 0 failed"), self.out)
+                self.assertEqual(self.out.count("the console's remote status was not written"), 2)
+                self.assertEqual(status.is_dir(), case == "a directory")
+        status.mkdir()
+        code, err = self.run_main("sync-rounds", "scripts/experiments/create_round_missing.py")
+        self.assertEqual(code, 1)
+        self.assertIn("the console's remote status was not written", self.out)
+        self.assertRegex(err.splitlines()[-1], r"^\S+ zgca sync create_round_missing: ERROR: scripts/experiments/create_round_missing.py is not a round file")
+
     def test_sync_rounds_retries_what_a_pass_could_not_finish_and_never_marks_a_partial_copy(self) -> None:
         """A failed copy leaves no marker and the next pass copies again; a sync run by hand
         removes the marker before it copies, so a copy it does not finish is synced by the
