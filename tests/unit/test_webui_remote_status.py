@@ -186,7 +186,9 @@ def test_a_failed_page_poll_shows_since_when_the_view_is_old_until_a_read_succee
     """A page poll whose read fails keeps the view and shows one marker with the
     time of the last update; an expired login session (a 401, or the gate's
     redirect to its login page, which fetch follows) asks for a reload; the
-    next successful read clears it."""
+    next successful read clears it. A read still in flight when the page
+    changes (route() clears the poll's timer and the marker) leaves no marker
+    on the next page, which may not poll at all."""
 
     script = APP_JS.read_text(encoding="utf-8")
     harness = "\n".join([
@@ -195,9 +197,10 @@ const marker = { hidden: true, textContent: "" };
 const document = { getElementById: (id) => (id === "poll-status" ? marker : null) };
 const fmtTsTime = () => "12-02 14:03:05";
 let answer = null;
-const fetch = async () => answer;
+let fetch = async () => answer;
 let ticks = [];
 const setInterval = (tick) => { ticks.push(tick); return ticks.length; };
+let pollTimer = null;
 """,
         *(js_function(script, name) for name in ("setPollInterval", "pagePoll", "pollMarker")),
         "async " + js_function(script, "api"),
@@ -205,7 +208,7 @@ const setInterval = (tick) => { ticks.push(tick); return ticks.length; };
 (async () => {
   const seen = [];
   const look = () => seen.push(marker.hidden ? null : marker.textContent);
-  pagePoll(() => api("/api/experiments"), 5000);
+  pollTimer = pagePoll(() => api("/api/experiments"), 5000);
   const tick = ticks[0];
   answer = { ok: false, status: 502, redirected: false, url: "http://x/api/experiments", json: async () => ({}) };
   await tick(); look();
@@ -215,6 +218,12 @@ const setInterval = (tick) => { ticks.push(tick); return ticks.length; };
   await tick(); look();
   answer = { ok: true, status: 200, redirected: false, url: "http://x/api/experiments", json: async () => ({ experiments: [] }) };
   await tick(); look();
+  let release = null;
+  fetch = () => new Promise((resolve) => { release = resolve; });
+  const inFlight = tick();
+  pollTimer = null; pollMarker(null);
+  release({ ok: false, status: 502, redirected: false, url: "http://x/api/experiments", json: async () => ({}) });
+  await inFlight; look();
   console.log(JSON.stringify(seen));
 })();
 """,
@@ -223,5 +232,6 @@ const setInterval = (tick) => { ticks.push(tick); return ticks.length; };
         "更新于 12-02 14:03:05 · 之后的更新失败，仍显示当时的内容",
         "更新于 12-02 14:03:05 · 登录已失效，请重新加载页面",
         "更新于 12-02 14:03:05 · 登录已失效，请重新加载页面",
+        None,
         None,
     ]

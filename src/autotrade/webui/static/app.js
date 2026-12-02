@@ -489,16 +489,20 @@ let pageReadAt = Date.now();
    page). A failed read keeps the last view, and one quiet marker in the corner
    says when the view was last updated and that updating failed -- or, once the
    login session has expired, that the page needs a reload -- until a read
-   succeeds again, so a dead tab never passes for a quiet one. */
+   succeeds again, so a dead tab never passes for a quiet one. Its caller
+   keeps the timer in pollTimer, which route() clears: a read still in flight
+   when the page changes leaves the marker to the next page. */
 function pagePoll(tick, ms) {
-  return setPollInterval(async () => {
+  const timer = setPollInterval(async () => {
+    let error = null;
     try {
       await tick();
-      pollMarker(null);
-    } catch (error) {
-      pollMarker(error);
+    } catch (failure) {
+      error = failure;
     }
+    if (pollTimer === timer) pollMarker(error);
   }, ms);
+  return timer;
 }
 
 function pollMarker(error) {
