@@ -211,7 +211,6 @@ INTEGRATED_DOC_REFS = {
     "research_report": "https://tushare.pro/document/2?doc_id=415",
     "report_rc": "https://tushare.pro/document/2?doc_id=292",
     "news": "https://www.tushare.pro/document/41?doc_id=143",
-    "stk_mins_1min": "https://tushare.pro/document/2?doc_id=370",
     "cn_schedule": "https://tushare.pro/document/2?doc_id=461",
     "cn_gdp": "https://tushare.pro/document/2?doc_id=227",
     "cn_cpi": "https://tushare.pro/document/2?doc_id=228",
