@@ -3112,6 +3112,23 @@ details.issue-evidence > summary:hover {
  font-size: 0.875rem;
  color: var(--muted);
 }
+/* The home list's strip of the experiments on the ZGCA instance not back here
+   yet: one quiet line each under its heading, above the cards. */
+.remote-strip {
+ margin-bottom: var(--space-4);
+}
+.remote-row {
+ display: flex;
+ flex-wrap: wrap;
+ align-items: baseline;
+ gap: var(--space-1) var(--space-3);
+ padding: var(--space-2) 0;
+ border-top: 1px solid var(--row-border);
+ overflow-wrap: anywhere;
+}
+.remote-row .exp-name {
+ flex: 0 1 auto;
+}
 
 /* ---------------- responsive breakpoints ----------------
    Every viewport rule in the console lives here, one block per breakpoint,

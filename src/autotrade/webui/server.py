@@ -47,7 +47,7 @@ from autotrade.pipelines.hitl_state import (
     read_status,
 )
 
-from . import equity, feedback, memory, registry, steps, traces, trading
+from . import equity, feedback, memory, registry, remote, steps, traces, trading
 from .manager import (
     ExperimentManager,
     ManagerDeleteError,
@@ -385,6 +385,9 @@ def create_app(repo_root: Path, experiments_root: Path | None = None) -> FastAPI
         return {
             **registry.experiment_listing(experiment_root, kept, archived=archived),
             **manager.running_slots(),
+            # The experiments on the ZGCA instance not back here yet, as the
+            # last sync pass found them (remote.remote_status).
+            "remote": remote.remote_status(root),
         }
 
     @app.post("/api/experiments")

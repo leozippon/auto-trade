@@ -1166,6 +1166,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         pass leaves each experiment's state for the console, a running one's progress figures
         read off its files in the same query, and an ended one as on its way while it is copied."""
         from autotrade.pipelines.hitl_state import proc_start_ticks
+        from autotrade.webui.remote import remote_status
 
         live = {"state": "running_session", "pid": os.getpid(), "pid_start_ticks": proc_start_ticks(os.getpid())}
         clocks = {"environment_stage": "test", "environment_stage_started_at": "2026-12-02T02:41:18+00:00",
@@ -1237,6 +1238,11 @@ class ZgcaWorkflowTest(unittest.TestCase):
         # While it was copied the console read the ended experiment as on its way.
         copying = next(call["seen"] for call in self.calls("dev") if call["args"][-1] == f"{incoming}/exp_done/")
         self.assertEqual([entry["state"] for entry in copying["experiments"] if entry["experiment_id"] == "exp_done"], ["ended"])
+        # The console shows the experiments that are not here, as the pass left them.
+        shown = remote_status(self.repo)
+        self.assertEqual([(row["experiment_id"], row["state"]) for row in shown["experiments"]],
+                         [("exp_broken", "failed"), ("exp_live", "running"), ("exp_gone", "interrupted"), ("exp_absent", "pending")])
+        self.assertIsNone(shown["stale"])
         self.assertEqual([call["args"] for call in self.calls("instance")], [["state", INSTANCE]])
         lines = self.out.splitlines()
         self.assertTrue(lines[-1].endswith(

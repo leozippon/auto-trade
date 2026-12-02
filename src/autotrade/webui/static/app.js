@@ -392,6 +392,15 @@ function fmtDuration(totalSeconds) {
   return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
 }
 
+/* How long ago, in the largest whole unit: seconds, minutes, hours or days. */
+function fmtAge(totalSeconds) {
+  const seconds = Math.max(0, Math.round(totalSeconds));
+  if (seconds < 60) return `${seconds} 秒`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
+  return `${Math.floor(seconds / 86400)} 天`;
+}
+
 function sessionDurationNode(detail, session, prefix = "", className = "") {
   const node = el("span", { class: className });
   const fixedValue = (session.record || {}).run_wall_seconds;
@@ -1966,11 +1975,78 @@ function homeView(payload) {
   const rows = payload.experiments || [];
   container.append(
     listHead(payload),
+    el("div", { id: "remote-host" }, remoteStrip(payload.remote)),
     rows.length
       ? experimentGrid(rows)
       : el("div", { class: "empty" }, "还没有实验 —— 点右上角「新建实验」开始。"),
   );
   return container;
+}
+
+/* The experiments on the ZGCA instance that are not back here yet, as the last
+   sync pass found them (webui/remote.py): read-only, one line each and no link,
+   since an experiment opens here only once the sync has copied it back. Stamped
+   with when the pass asked, and marked stale with the reason when the latest
+   pass failed or passes have stopped. Null when the server sends none. */
+const REMOTE_STATES = {
+  running: ["running_session", "运行中"],
+  ended: ["completed", "已结束，正在取回"],
+  interrupted: ["interrupted", "已中断"],
+  pending: ["created", "待建"],
+  failed: ["failed", "同步出错"],
+};
+
+function remoteStrip(remote) {
+  if (!remote) return null;
+  const stale =
+    remote.stale === "failed"
+      ? `已过时：上一遍同步（${fmtTs(remote.pass_at)}）失败：${remote.error}`
+      : remote.stale === "old"
+        ? "已过时：此后没有新的同步结果"
+        : null;
+  return el(
+    "div",
+    { class: "panel remote-strip" },
+    panelHead(
+      "在 ZGCA 实例上",
+      el("span", { class: "meta-line" }, `尚未同步回本机 · 截至 ${fmtTs(remote.checked_at)}`),
+    ),
+    stale ? el("div", { class: "hint warn flush" }, stale) : null,
+    ...remote.experiments.map((row) => {
+      const [badge, label] = REMOTE_STATES[row.state] || ["unknown", row.state];
+      return el(
+        "div",
+        { class: "remote-row" },
+        experimentName(row.experiment_id, { link: false }),
+        el("span", { class: `badge state-${badge}` }, label),
+        el("span", { class: "meta-line" }, remoteFacts(row, remote.checked_at).join(" · ")),
+      );
+    }),
+  );
+}
+
+/* What the pass learned of one experiment: the error it met, or that the
+   instance has not created it yet, or its stage, the test steps of the
+   validation period, the counted validate calls since the last test, the
+   model calls and the spend against their limits, and how old its heartbeat
+   was when the pass asked. */
+function remoteFacts(row, checkedAt) {
+  if (row.state === "failed") return [row.error];
+  if (row.state === "pending") return ["实例上还没有建这个实验"];
+  const r = row.remote || {};
+  const limit = (value, fmt = String) => (Number.isFinite(value) ? fmt(value) : "—");
+  const usd = (value) => `$${value.toFixed(2)}`;
+  const facts = [];
+  if (r.environment_stage) facts.push(ENVIRONMENT_STAGE_LABELS[r.environment_stage] || r.environment_stage);
+  if (Number.isFinite(r.tests_done)) facts.push(`已测步数 ${fmtSteps(r.tests_done, limit(r.tests_total))}`);
+  if (Number.isFinite(r.validates_in_step))
+    facts.push(`本步 validate ${r.validates_in_step} / ${limit(r.validates_per_step)}`);
+  if (Number.isFinite(r.llm_calls)) facts.push(`模型调用 ${r.llm_calls} / ${limit(r.max_llm_calls)}`);
+  if (Number.isFinite(r.api_spend_usd))
+    facts.push(`API 花费 ${usd(r.api_spend_usd)} / ${limit(r.max_api_spend_usd, usd)}`);
+  const beat = (Date.parse(checkedAt || "") - Date.parse(r.heartbeat_at || "")) / 1000;
+  if (Number.isFinite(beat)) facts.push(`同步时心跳 ${fmtAge(beat)}前`);
+  return facts;
 }
 
 /* The list's heading, with a quiet way to the experiments the operator archived
@@ -2002,6 +2078,8 @@ async function refreshHomePage() {
     return;
   }
   home.querySelector(".page-head").replaceWith(listHead(payload));
+  const strip = remoteStrip(payload.remote);
+  home.querySelector("#remote-host").replaceChildren(...(strip ? [strip] : []));
   grid.replaceWith(experimentGrid(payload.experiments || []));
 }
 
