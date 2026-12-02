@@ -135,6 +135,12 @@ COMPLETED = "completed"
 NOT_RESUMED = ("completed", "stopped")
 # What a sync-rounds pass counts, in its summary line's order.
 SYNC_COUNTS = ("synced", "untagged", "running", "interrupted", "pending", "failed")
+# The workflow's state directory under the repository root, and the file in it
+# where each sync-rounds pass leaves what it learned of the rounds' experiments
+# for the console's remote strip (record_remote_status; autotrade.webui.remote
+# reads it).
+STATE_DIR = Path(".runtime") / "zgca"
+REMOTE_STATUS_NAME = "remote_status.json"
 # remote.sh's exit statuses (its ABSENT and RUNNING) for a step whose subject
 # is not on the instance, or is still running there.
 REMOTE_ABSENT = 3
@@ -266,6 +272,38 @@ def shown_state(experiment_id: str, shown: str) -> tuple[str, str]:
     return line, state.group(1) if state else ""
 
 
+def shown_progress(experiment_id: str, shown: str) -> dict[str, object]:
+    """The figures remote.sh's experiment-state step showed for ``experiment_id`` on its progress line; none when it showed no such line."""
+
+    prefix = f"{experiment_id}: progress "
+    line = next((text[len(prefix):] for text in shown.splitlines() if text.startswith(prefix)), "")
+    try:
+        progress = json.loads(line) if line else {}
+    except ValueError:
+        return {}
+    return progress if isinstance(progress, dict) else {}
+
+
+def record_remote_status(repo_root: Path, experiments: list[dict[str, object]] | None, error: str | None = None) -> None:
+    """Leave what a sync-rounds pass learned for the console's remote strip, atomically (ops/zgca/README.md, sync-rounds).
+
+    ``experiments`` are the pass's entries as of now; None for a pass that did
+    not reach the instance, which keeps the last entries and the time they were
+    learned and records the pass's ``error``, so the console can say they are
+    stale because the pass failed.
+    """
+
+    _with_project_src()
+    from autotrade.common.records import read_json_object_or_empty, write_json_atomic
+
+    path = repo_root / STATE_DIR / REMOTE_STATUS_NAME
+    now = datetime.now(tz=UTC).isoformat(timespec="seconds")
+    last = read_json_object_or_empty(path) if experiments is None else {"checked_at": now, "experiments": experiments}
+    write_json_atomic(path, {
+        "pass_at": now, "error": error, "checked_at": last.get("checked_at"), "experiments": last.get("experiments") or [],
+    })
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -291,7 +329,7 @@ class Workflow:
 
     @property
     def state_dir(self) -> Path:
-        return self.repo_root / ".runtime" / "zgca"
+        return self.repo_root / STATE_DIR
 
     # ----- platform entries -----
 
@@ -704,62 +742,107 @@ class Workflow:
     def sync_rounds(self, round_files: Sequence[str]) -> bool:
         """One pass of the sync cron over these rounds' experiments (ops/zgca/README.md, sync-rounds).
 
-        False when an experiment failed or is untagged, or the instance could not be asked.
+        Every experiment not yet synced is asked about before any is brought
+        back, and what the pass learned is left for the console
+        (:func:`record_remote_status`) once asked, so an ended experiment shows
+        as on its way while it is copied, and again at the end. False when an
+        experiment failed or is untagged, or the instance could not be asked.
         """
 
         _with_project_src()
         from autotrade.pipelines.hitl_state import ENDED_STATES
 
-        experiments = [experiment for round_file in round_files for experiment in self.round_experiments(round_file)]
-        counts = dict.fromkeys(SYNC_COUNTS, 0)
+        entries: list[dict[str, object]] = [
+            {"experiment_id": experiment, "round": round_file}
+            for round_file in round_files
+            for experiment in self.round_experiments(round_file)
+        ]
         unsynced = []
-        for experiment in experiments:
+        for entry in entries:
+            experiment = str(entry["experiment_id"])
             stage = self.sync_stage(experiment)
             if stage == "released" or (stage == "synced" and not self.completed_copy(self.repo_root / "experiments" / experiment)):
-                counts["synced"] += 1
+                entry["state"] = "synced"
             else:
-                unsynced.append(experiment)
+                unsynced.append(entry)
         problem = ""
         if unsynced:
             try:
                 self.require_running(quiet=True)
             except WorkflowError as exc:
                 problem = str(exc)
-        for experiment in [] if problem else unsynced:
-            try:
-                counts[self.sync_ended(experiment, ENDED_STATES)] += 1
-            except WorkflowError as exc:
-                say(f"{experiment}: failed, retried next pass: {exc}")
-                counts["failed"] += 1
-        line = f"{sync_head(round_files)}{len(experiments)} experiments: "
+        if problem:
+            record_remote_status(self.repo_root, None, problem)
+        else:
+            for entry in unsynced:
+                try:
+                    entry["state"], entry["remote"] = self.ask_state(str(entry["experiment_id"]), ENDED_STATES)
+                except WorkflowError as exc:
+                    self.entry_failed(entry, exc)
+            record_remote_status(self.repo_root, entries)
+            for entry in unsynced:
+                if entry["state"] in ("ended", "untagged", "synced"):
+                    try:
+                        entry["state"] = self.bring_back(str(entry["experiment_id"]), str(entry["state"]))
+                    except WorkflowError as exc:
+                        self.entry_failed(entry, exc)
+            record_remote_status(self.repo_root, entries)
+        counts = dict.fromkeys(SYNC_COUNTS, 0)
+        for entry in entries:
+            if "state" in entry:
+                counts[str(entry["state"])] += 1
+        line = f"{sync_head(round_files)}{len(entries)} experiments: "
         line += ", ".join(f"{counts[name]} {name}" for name in SYNC_COUNTS)
         if problem:
             line += f", {len(unsynced)} not checked ({problem})"
         print(line, flush=True)
         return not (problem or counts["failed"] or counts["untagged"])
 
-    def sync_ended(self, experiment_id: str, ended_states: frozenset[str]) -> str:
-        """Bring one experiment back if it has ended, and release it there once it is back completed; what the pass counts it as."""
-        local = self.sync_target(experiment_id)
+    @staticmethod
+    def entry_failed(entry: dict[str, object], exc: WorkflowError) -> None:
+        """One experiment the pass could not ask about or bring back: one line, and the error in its entry; the next pass tries again."""
+        say(f"{entry['experiment_id']}: failed, retried next pass: {exc}")
+        entry.update(state="failed", error=str(exc))
+
+    def ask_state(self, experiment_id: str, ended_states: frozenset[str]) -> tuple[str, dict[str, object]]:
+        """What the pass makes of one experiment not yet synced, before anything is brought back, and what the instance showed of its progress.
+
+        A copy here that waits only for its tag or its release is not asked
+        about (`untagged`, `synced`); otherwise one experiment-state step says
+        `pending` (not on the instance), `running`, `interrupted` (not ended,
+        yet no worker runs it) or `ended`.
+        """
+        self.sync_target(experiment_id)
         stage = self.sync_stage(experiment_id)
-        if stage not in ("copied", "synced"):
-            completed = self.remote_run("experiment-state", experiment_id, capture=True, quiet=True)
-            line, state = shown_state(experiment_id, (completed.stdout or b"").decode("utf-8", errors="replace"))
-            if completed.returncode == REMOTE_ABSENT:
-                return "pending"
-            if completed.returncode == REMOTE_RUNNING:
-                return "running"
-            if completed.returncode != 0:
-                raise WorkflowError(f"remote step experiment-state failed (exit {completed.returncode})" + _said(completed))
-            if not state:
-                raise WorkflowError(f"remote step experiment-state showed no state for {experiment_id}")
-            if state not in ended_states:
-                say(f"{line}: not ended, yet no worker runs it (the console shows it interrupted); "
-                    f"not synced, `zgca.py resume {experiment_id}` restarts it, `zgca.py sync {experiment_id}` copies it as it is")
-                return "interrupted"
-            say(f"{line}: ended, syncing")
+        if stage in ("copied", "synced"):
+            return ("untagged" if stage == "copied" else "synced"), {}
+        completed = self.remote_run("experiment-state", experiment_id, capture=True, quiet=True)
+        shown = (completed.stdout or b"").decode("utf-8", errors="replace")
+        line, state = shown_state(experiment_id, shown)
+        if completed.returncode == REMOTE_ABSENT:
+            return "pending", {}
+        if completed.returncode == REMOTE_RUNNING:
+            return "running", shown_progress(experiment_id, shown)
+        if completed.returncode != 0:
+            raise WorkflowError(f"remote step experiment-state failed (exit {completed.returncode})" + _said(completed))
+        if not state:
+            raise WorkflowError(f"remote step experiment-state showed no state for {experiment_id}")
+        if state not in ended_states:
+            say(f"{line}: not ended, yet no worker runs it (the console shows it interrupted); "
+                f"not synced, `zgca.py resume {experiment_id}` restarts it, `zgca.py sync {experiment_id}` copies it as it is")
+            return "interrupted", shown_progress(experiment_id, shown)
+        say(f"{line}: ended, syncing")
+        return "ended", shown_progress(experiment_id, shown)
+
+    def bring_back(self, experiment_id: str, state: str) -> str:
+        """Copy an `ended` experiment back, then tag it and release it there once it is back completed, as `sync` does; what the pass counts it as.
+
+        An `untagged` copy is only tagged and released again, a `synced` one only released.
+        """
+        local = self.sync_target(experiment_id)
+        if state == "ended":
             self.copy_back(experiment_id, local)
-        untagged = self.tag_and_release(experiment_id, local, tag=stage != "synced")
+        untagged = self.tag_and_release(experiment_id, local, tag=state != "synced")
         if isinstance(untagged, PinnedImageAbsent):
             say(f"{experiment_id}: synced without a tag, and no later pass tries again: {untagged}")
         elif untagged:
@@ -880,8 +963,13 @@ def main(
         else:
             workflow.down()
     except WorkflowError as exc:
-        # A sync-rounds pass that fails before its summary still ends the cron log with a dated line of its shape.
-        head = sync_head(options.round_files) if options.command == "sync-rounds" else ""
+        # A sync-rounds pass that fails before its summary still ends the cron
+        # log with a dated line of its shape, and tells the console why what it
+        # shows of the instance is not current.
+        head = ""
+        if options.command == "sync-rounds":
+            head = sync_head(options.round_files)
+            record_remote_status(repo_root, None, str(exc))
         print(f"{head}ERROR: {exc}", file=sys.stderr)
         return 1
     return 0

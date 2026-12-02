@@ -63,6 +63,8 @@ args = sys.argv[1:]
 record = {"tool": "dev", "args": args, "instance": os.environ.get("ZGCA_INSTANCE")}
 if args[:1] == ["put"]:  # stdin is the file
     record["stdin"] = sys.stdin.buffer.read().decode()
+if args[:1] == ["copy"] and os.path.exists(os.environ.get("MOCK_SEEN", "")):  # what the console's file said meanwhile
+    record["seen"] = json.load(open(os.environ["MOCK_SEEN"]))
 with open(os.environ["MOCK_LOG"], "a") as log:
     log.write(json.dumps(record) + "\n")
 if "remote.sh" in args:  # bash -lc <script> remote.sh <root> <venv> <local dir> <storage> <quota> <floor> <step> ...
@@ -1151,30 +1153,59 @@ class ZgcaWorkflowTest(unittest.TestCase):
         path = self.repo / ".runtime" / "zgca" / zgca.SYNCED_DIR_NAME / experiment
         return path.read_text(encoding="utf-8") if path.exists() else None
 
+    def remote_status(self) -> dict[str, object]:
+        """The console's file as the last pass left it."""
+        return json.loads((self.repo / ".runtime" / "zgca" / zgca.REMOTE_STATUS_NAME).read_text(encoding="utf-8"))
+
     def test_sync_rounds_brings_back_each_ended_experiment_once(self) -> None:
         """One cron pass against the real experiment-state step on a temporary instance root:
-        only an ended experiment is copied, then tagged and marked; a running, interrupted or
-        absent one costs one query and nothing is copied; a failure is one line and the next
-        experiment goes ahead; a refused tag is tried again without a new copy; an experiment
-        marked synced is never asked about again."""
+        every experiment not yet synced is asked about once, then only an ended one is copied,
+        tagged and marked; a running, interrupted or absent one costs one query and nothing is
+        copied; a failure is one line and the next experiment goes ahead; a refused tag is tried
+        again without a new copy; an experiment marked synced is never asked about again. The
+        pass leaves each experiment's state for the console, a running one's progress figures
+        read off its files in the same query, and an ended one as on its way while it is copied."""
         from autotrade.pipelines.hitl_state import proc_start_ticks
 
         live = {"state": "running_session", "pid": os.getpid(), "pid_start_ticks": proc_start_ticks(os.getpid())}
+        clocks = {"environment_stage": "test", "environment_stage_started_at": "2026-12-02T02:41:18+00:00",
+                  "session_started_at": "2026-11-24T16:15:00+00:00", "heartbeat_at": "2026-12-02T06:10:05+00:00"}
         root, round_file = self._sync_round({
             "exp_broken": "{",  # a status the instance cannot read: the query fails
             "exp_done": {"state": "completed", "verdict": {"status": "registered_with_record"}, "pid": None},
-            "exp_live": live,
+            "exp_live": {**live, **clocks, "session_key": "research", "run_id": "run_live"},
             "exp_gone": {**live, "pid_start_ticks": live["pid_start_ticks"] + 1},
             "exp_image": {"state": "failed", "pid": None},
             "exp_absent": None,
         })
+        # The running experiment's files as its worker writes them: two test steps of twelve; two
+        # counted validate calls since the second (one batch of two candidates, one of one; an
+        # incomplete one and one before the test do not count); the spend on its trace's last block.
+        running = root / "experiments" / "exp_live"
+        (running / "hitl" / "params.json").write_text(
+            json.dumps({"validates_per_step": 3, "max_llm_calls": 100, "max_api_spend_usd": 50.0}), encoding="utf-8")
+        (running / "ledgers").mkdir()
+        (running / "ledgers" / "experiment_ledger.jsonl").write_text("".join(
+            json.dumps({"record_type": "test_step", "step": step, "steps": 12, "recorded_at": f"2026-12-0{step}T00:00:00+00:00"}) + "\n"
+            for step in (1, 2)), encoding="utf-8")
+        nodes = [{"complete_validation": complete, "created_at": f"2026-12-0{day}T01:00:00+00:00", "metadata": {"batch_id": batch}}
+                 for complete, day, batch in ((True, 1, "a"), (True, 2, "b"), (True, 2, "b"), (True, 2, "c"), (False, 2, "d"))]
+        (running / "steps").mkdir()
+        (running / "steps" / "tree.json").write_text(json.dumps({"current_node_id": None, "nodes": nodes}), encoding="utf-8")
+        (running / "artifacts" / "traces").mkdir(parents=True)
+        (running / "artifacts" / "traces" / "run_live.jsonl").write_text("".join(json.dumps(event) + "\n" for event in (
+            {"event_type": "llm_call", "budget_used": {"llm_calls": 40, "api_spend_usd": 3.5}},
+            {"event_type": "tool_call", "tool": "validate", "budget_used": {"llm_calls": 41, "api_spend_usd": 3.75}},
+            {"event_type": "environment_stage", "stage": "test"},
+        )), encoding="utf-8")
         # The mock copy moves nothing, so exp_image's records are here already, pinning an image.
         hitl = self.repo / "experiments" / "exp_image" / "hitl"
         hitl.mkdir(parents=True)
         (hitl / "params.json").write_text(json.dumps({"experiments_root": f"{zgca.REMOTE_ROOT}/experiments"}), encoding="utf-8")
         image = "autotrade-sandbox:exp_image-base-11111111-1111-4111-8111-111111111111"
         (hitl / "sandbox_image.json").write_text(json.dumps({"experiment_id": "exp_image", "image_ref": image}), encoding="utf-8")
-        env = {"MOCK_REMOTE_ROOT": str(root), "MOCK_REMOTE_RUNTIME": "a" * 64}
+        seen = self.repo / ".runtime" / "zgca" / zgca.REMOTE_STATUS_NAME
+        env = {"MOCK_REMOTE_ROOT": str(root), "MOCK_REMOTE_RUNTIME": "a" * 64, "MOCK_SEEN": str(seen)}
 
         def ran() -> list[list[str]]:
             return [self.remote(call)[:2] if self.remote(call) else call["args"][-1:] for call in self.calls("dev")]
@@ -1183,13 +1214,29 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self.assertEqual(code, 1, err)
         local, incoming = self.repo / "experiments", self.repo / ".runtime" / "zgca" / zgca.INCOMING_DIR_NAME
         self.assertEqual(ran(), [
-            ["experiment-state", "exp_broken"],
-            ["experiment-state", "exp_done"], [f"{incoming}/exp_done/"], [f"{self.repo}/logs/workers/exp_done.log"],
-            ["experiment-state", "exp_live"], ["experiment-state", "exp_gone"],
-            ["experiment-state", "exp_image"], [f"{local}/exp_image/"], [f"{self.repo}/logs/workers/exp_image.log"],
+            *(["experiment-state", experiment] for experiment in ("exp_broken", "exp_done", "exp_live", "exp_gone", "exp_image", "exp_absent")),
+            [f"{incoming}/exp_done/"], [f"{self.repo}/logs/workers/exp_done.log"],
+            [f"{local}/exp_image/"], [f"{self.repo}/logs/workers/exp_image.log"],
             ["image-runtime", image],
-            ["experiment-state", "exp_absent"],
         ])
+        status = self.remote_status()
+        self.assertEqual((status["error"], status["checked_at"]), (None, status["pass_at"]))
+        entries = {entry["experiment_id"]: entry for entry in status["experiments"]}
+        self.assertEqual(list(entries), ["exp_broken", "exp_done", "exp_live", "exp_gone", "exp_image", "exp_absent"])
+        self.assertEqual({experiment: entry["state"] for experiment, entry in entries.items()}, {
+            "exp_broken": "failed", "exp_done": "synced", "exp_live": "running",
+            "exp_gone": "interrupted", "exp_image": "untagged", "exp_absent": "pending",
+        })
+        self.assertEqual({entry["round"] for entry in entries.values()}, {round_file})
+        self.assertTrue(entries["exp_broken"]["error"].startswith("remote step experiment-state failed (exit 1)"))
+        self.assertEqual(entries["exp_live"]["remote"], {
+            "state": "running_session", **clocks, "tests_done": 2, "tests_total": 12, "validates_in_step": 2,
+            "validates_per_step": 3, "llm_calls": 41, "max_llm_calls": 100, "api_spend_usd": 3.75, "max_api_spend_usd": 50.0,
+        })
+        self.assertEqual(entries["exp_gone"]["remote"]["state"], "running_session")
+        # While it was copied the console read the ended experiment as on its way.
+        copying = next(call["seen"] for call in self.calls("dev") if call["args"][-1] == f"{incoming}/exp_done/")
+        self.assertEqual([entry["state"] for entry in copying["experiments"] if entry["experiment_id"] == "exp_done"], ["ended"])
         self.assertEqual([call["args"] for call in self.calls("instance")], [["state", INSTANCE]])
         lines = self.out.splitlines()
         self.assertTrue(lines[-1].endswith(
@@ -1206,7 +1253,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         code, err = self.run_main("sync-rounds", round_file, **env, MOCK_LOCAL_RUNTIME="a" * 64)
         self.assertEqual(code, 1, err)
         self.assertEqual(ran(), [["experiment-state", "exp_broken"], ["experiment-state", "exp_live"], ["experiment-state", "exp_gone"],
-                                 ["image-runtime", image], ["experiment-state", "exp_absent"]])
+                                 ["experiment-state", "exp_absent"], ["image-runtime", image]])
         self.assertEqual([call["args"] for call in self.calls("docker")], [["run", "autotrade-sandbox:latest"], ["tag", "autotrade-sandbox:latest", image]])
         self.assertTrue(self.out.splitlines()[-1].endswith(": 6 experiments: 2 synced, 0 untagged, 1 running, 1 interrupted, 1 pending, 1 failed"))
         self.assertEqual(self.marker("exp_image"), "synced\n")
@@ -1221,6 +1268,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         # No round at all is the steady state between rounds; a round file that is not there fails the pass.
         self.assertEqual(self.run_main("sync-rounds")[0], 0)
         self.assertTrue(self.out.splitlines()[-1].endswith(" zgca sync no round: 0 experiments: 0 synced, 0 untagged, 0 running, 0 interrupted, 0 pending, 0 failed"))
+        last = self.remote_status()
         code, err = self.run_main("sync-rounds", "scripts/experiments/create_round_missing.py")
         self.assertEqual(code, 1)
         self.assertFalse(self.calls())
@@ -1228,6 +1276,11 @@ class ZgcaWorkflowTest(unittest.TestCase):
         stamp, head = err.splitlines()[-1].split(" ", 1)
         self.assertIsNotNone(datetime.fromisoformat(stamp).tzinfo)
         self.assertTrue(head.startswith("zgca sync create_round_missing: ERROR: scripts/experiments/create_round_missing.py is not a round file"), head)
+        # The console's file keeps what the last pass learned, and when, and says why this pass learned nothing.
+        failed = self.remote_status()
+        self.assertTrue(failed["error"].startswith("scripts/experiments/create_round_missing.py is not a round file"), failed["error"])
+        self.assertEqual((failed["checked_at"], failed["experiments"]), (last["checked_at"], last["experiments"]))
+        self.assertGreaterEqual(failed["pass_at"], last["pass_at"])
 
     def test_sync_rounds_retries_what_a_pass_could_not_finish_and_never_marks_a_partial_copy(self) -> None:
         """A failed copy leaves no marker and the next pass copies again; a sync run by hand
@@ -1242,7 +1295,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         code, err = self.run_main("sync-rounds", round_file, **env, MOCK_DEV_EXIT_COPY="1")
         self.assertEqual(code, 1, err)
         self.assertEqual([self.step(call) for call in self.calls("dev")],
-                         ["experiment-state", "copy", "experiment-state", "copy", "experiment-state"])
+                         ["experiment-state", "experiment-state", "experiment-state", "copy", "copy"])
         self.assertIn("exp_one: failed, retried next pass: dev copy failed (exit 1)", self.out)
         self.assertIn("exp_two: failed, retried next pass: dev copy failed (exit 1)", self.out)
         self.assertTrue(self.out.splitlines()[-1].endswith(": 3 experiments: 0 synced, 0 untagged, 0 running, 0 interrupted, 1 pending, 2 failed"))
@@ -1261,11 +1314,14 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self.assertIsNone(self.marker("exp_one"))
         self.log.unlink()
         self.assertEqual(self.run_main("sync-rounds", round_file, **env)[0], 0)
-        self.assertEqual([self.remote(call) or call["args"][:1] for call in self.calls("dev")][:3],
-                         [["experiment-state", "exp_one"], ["copy"], ["copy"]])
+        self.assertEqual([self.remote(call) or call["args"][:1] for call in self.calls("dev")],
+                         [["experiment-state", "exp_one"], ["experiment-state", "exp_absent"], ["copy"], ["copy"]])
         self.assertEqual(self.marker("exp_one"), "synced\n")
 
-        # The instance cannot be asked: one line, no query, the next pass tries again.
+        # The instance cannot be asked: one line, no query, the next pass tries again; the
+        # console's file keeps what the last pass learned and says why it is not current.
+        last = self.remote_status()
+        self.assertEqual([entry["state"] for entry in last["experiments"]], ["synced", "synced", "pending"])
         for env_case, reason in (({"MOCK_STATE": "STOPPED"}, f"instance {INSTANCE} is STOPPED, not RUNNING"),
                                  ({"MOCK_INSTANCE_EXIT_STATE": "1"}, f"instance state {INSTANCE} failed (exit 1)")):
             with self.subTest(reason=reason):
@@ -1276,6 +1332,9 @@ class ZgcaWorkflowTest(unittest.TestCase):
                 self.assertEqual(len(self.out.splitlines()), 1)
                 self.assertIn(": 3 experiments: 2 synced, 0 untagged, 0 running, 0 interrupted, 0 pending, 0 failed, 1 not checked "
                               f"({reason}", self.out)
+                status = self.remote_status()
+                self.assertTrue(status["error"].startswith(reason), status["error"])
+                self.assertEqual((status["checked_at"], status["experiments"]), (last["checked_at"], last["experiments"]))
 
     def test_a_copy_cut_short_is_continued_by_the_next_pass_and_a_directory_of_another_origin_is_still_refused(self) -> None:
         """Real rsync copies from a stand-in of the instance's file system, cut as a dropped link cuts them:

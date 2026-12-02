@@ -503,7 +503,15 @@ deployed_commit() {
 
 # One experiment's recorded state, and a refusal while it runs: a running experiment
 # rewrites its status every few seconds and grows its worker log, so no copy
-# of it could pass the transfer's verification.
+# of it could pass the transfer's verification. A second line, `<id>: progress
+# <JSON>`, carries what the local console's remote strip shows of it, read off
+# its files here in the same call (ops/zgca/README.md, sync-rounds): its stage
+# and clocks from the status, the test steps from the ledger, the counted
+# validate calls since the last test from the step tree, the model calls and
+# spend from the ledger's research record or else the running attempt's trace,
+# and the limits from its params. Only files of the layout every deployed
+# version writes are read, never the deployed code's helpers; progress that
+# cannot be read leaves the status's fields and says why under `unread`.
 experiment_state() {
     local experiment=$1 status="$ROOT/experiments/$1/hitl/status.json"
     require_venv
@@ -516,9 +524,39 @@ from pathlib import Path
 from autotrade.pipelines.hitl_state import running_experiments
 
 root, experiment = Path(sys.argv[1]), sys.argv[2]
-record = json.loads((root / experiment / "hitl" / "status.json").read_text(encoding="utf-8"))
+directory = root / experiment
+record = json.loads((directory / "hitl" / "status.json").read_text(encoding="utf-8"))
 state, verdict = record.get("state"), record.get("verdict") or "-"
 print(f"{experiment}: state {state}, verdict {verdict}, sessions {record.get('completed_sessions')}/{record.get('total_sessions')}")
+shown = {key: record.get(key) for key in ("state", "environment_stage", "environment_stage_started_at", "session_started_at", "heartbeat_at")}
+try:
+    params = json.loads((directory / "hitl" / "params.json").read_text(encoding="utf-8"))
+    shown.update({key: params.get(key) for key in ("validates_per_step", "max_llm_calls", "max_api_spend_usd")})
+    ledger = directory / "ledgers" / "experiment_ledger.jsonl"
+    lines = ledger.read_text(encoding="utf-8").splitlines() if ledger.is_file() else []
+    rows = [json.loads(line) for line in lines if "test_step" in line or "research_session" in line]
+    tests = [row for row in rows if row.get("record_type") == "test_step"]
+    last = max(tests, key=lambda row: int(row["step"]), default=None)
+    shown.update(tests_done=len(tests), tests_total=last["steps"] if last else None)
+    tree = directory / "steps" / "tree.json"
+    nodes = json.loads(tree.read_text(encoding="utf-8"))["nodes"] if tree.is_file() else []
+    since = str(last["recorded_at"]) if last else ""
+    shown["validates_in_step"] = len({
+        str(node["metadata"]["batch_id"]) for node in nodes
+        if node.get("complete_validation") is True and (node.get("metadata") or {}).get("batch_id")
+        and str(node.get("created_at") or "") > since
+    })
+    used = next((row["budget_used"] for row in reversed(rows) if row.get("record_type") == "research_session"), None)
+    if used is None and record.get("session_key") == "research" and record.get("run_id"):
+        trace = directory / "artifacts" / "traces" / f"{record['run_id']}.jsonl"
+        for line in reversed(trace.read_text(encoding="utf-8").splitlines() if trace.is_file() else []):
+            used = json.loads(line).get("budget_used") if '"budget_used"' in line else None
+            if isinstance(used, dict):
+                break
+    shown.update({key: (used or {}).get(key) for key in ("llm_calls", "api_spend_usd")})
+except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    shown["unread"] = f"{type(exc).__name__}: {exc}"
+print(f"{experiment}: progress {json.dumps(shown, sort_keys=True)}")
 if experiment in running_experiments(root):
     print(
         f"ERROR: {experiment} is still running (worker pid {record.get('pid')}): its status and log change "
