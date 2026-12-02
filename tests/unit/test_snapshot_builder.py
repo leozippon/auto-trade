@@ -17,6 +17,7 @@ import pytest
 
 from autotrade.environment.data import snapshot as snapshot_module
 from autotrade.environment.data.fundamental_events import read_fundamental_events
+from autotrade.environment.data.intraday_bars import aggregate_intraday_bars
 from autotrade.environment.data.snapshot import (
     DEFAULT_DATASETS,
     SELECTABLE_DATASETS,
@@ -28,6 +29,7 @@ from autotrade.environment.data.snapshot import (
     load_snapshot_manifest,
 )
 from autotrade.environment.replay.timeview import ReplayRows, Timeview
+from autotrade.pipelines.pit_views_seed import assert_seed_views_share_types
 from tests.unit.support.snapshot_fixture import (
     build_fundamental_events,
     build_raw,
@@ -3106,6 +3108,64 @@ def test_a_replay_rolls_across_the_slot_where_a_dataset_starts(tmp_path):
     assert len(events) == 6
     hm = events[events["dataset"] == "hm_detail"]
     assert hm["hm_name"].tolist() == ["x"] and hm["buy_amount"].tolist() == [1200.0]
+
+
+def _decision_view(seed: Path, name: str, events: pd.DataFrame) -> None:
+    view = seed / "decision" / name
+    view.mkdir(parents=True)
+    (view / "manifest.json").write_text("{}", encoding="utf-8")
+    snapshot_module._write(view / "events.parquet", events)
+
+
+def test_a_window_before_a_dataset_starts_types_its_columns_as_one_after(tmp_path):
+    """A view before a dataset's first row types every column as a view after it.
+
+    The 30-minute bars start 2020-01-02 with an int32 ``n_min``: a ten-year
+    seed's 2015..2019 views held none and padded it as double from the footer
+    while every later view kept int32, so the seed failed its type check after
+    a two-hour build. dc_hot is the other shape: ``rank`` is null in its first
+    partition and int64 in the next, so a window holding both concatenated to
+    object and wrote int64. Each dataset is its union's only member, as the
+    bars were in that seed, so no other dataset's rows NaN-pad the column.
+    """
+    raw = tmp_path / "raw"
+    minutes = pd.DataFrame({
+        "ts_code": "000001.SZ", "trade_date": "20200102",
+        "trade_time": ["2020-01-02 09:30:00", "2020-01-02 09:31:00", "2020-01-02 14:59:00"],
+        "open": 10.0, "high": 10.1, "low": 9.9, "close": 10.0,
+        "vol": [500.0, 100.0, 200.0], "amount": [5000.0, 1000.0, 2000.0],
+    })
+    bars = aggregate_intraday_bars(minutes, "intraday_bars_30min")
+    assert bars["n_min"].dtype == "int32"
+    write(raw / "intraday_bars_30min" / "trade_date=20200102.parquet", bars)
+    for day, rank in (("20200102", None), ("20200103", 3)):
+        write(
+            raw / "dc_hot" / f"trade_date={day}.parquet",
+            pd.DataFrame([{
+                "trade_date": day, "ts_code": "000001.SZ", "rank": rank,
+                "available_at": f"{day[:4]}-{day[4:6]}-{day[6:]} 21:00:00+08:00",
+            }]),
+        )
+    builder = SnapshotBuilder(raw, tmp_path / "fund_events_missing")
+    window_start = pd.Timestamp("2019-12-01", tz="Asia/Shanghai")
+    decisions = {
+        "before": datetime(2019, 12, 31, 23, 59, 59, tzinfo=CN_TZ),
+        "after": datetime(2020, 1, 6, 23, 59, 59, tzinfo=CN_TZ),
+    }
+    for dataset, column, rows in (("intraday_bars_30min", "n_min", 8), ("dc_hot", "rank", 2)):
+        seed = tmp_path / dataset
+        for name, decision in decisions.items():
+            union, _ = builder._build_available_at_domain((dataset,), decision, window_start)
+            _decision_view(seed, name, union)
+        assert assert_seed_views_share_types(seed) == 2
+        after = pq.read_table(seed / "decision" / "after" / "events.parquet")
+        assert after.num_rows == rows
+        assert after.schema.field(column).type == pa.float64()
+
+    # The check still refuses a genuine split: the bars as their raw table types them.
+    _decision_view(tmp_path / "intraday_bars_30min", "raw", bars.assign(dataset="intraday_bars_30min"))
+    with pytest.raises(ValueError, match=r"events\.parquet n_min: double \(decision/after\), int32 \(decision/raw\)"):
+        assert_seed_views_share_types(tmp_path / "intraday_bars_30min")
 
 
 class SnapshotConfigRecordTest(unittest.TestCase):

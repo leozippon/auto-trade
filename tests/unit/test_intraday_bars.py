@@ -416,9 +416,10 @@ class IntradayBarsViewTest(unittest.TestCase):
                     self.assertEqual(minutes["trade_date"].max(), newest)
                     for dataset in INTRADAY_BARS_DATASETS:
                         through_view = events.loc[events["dataset"] == dataset, list(INTRADAY_BARS_COLUMNS)]
+                        # The view reads n_min as float64, as it reads every integer.
                         aggregated = aggregate_intraday_bars(minutes, dataset).sort_values(
                             ["trade_date", "ts_code", "trade_time"], kind="stable"
-                        )
+                        ).astype({"n_min": "float64"})
                         pd.testing.assert_frame_equal(
                             through_view.reset_index(drop=True), aggregated.reset_index(drop=True)
                         )
