@@ -443,6 +443,16 @@ async function api(path, options = {}) {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
+  // Behind the public site's login gate an expired session is a redirect to its
+  // login page, which fetch follows; only a reload can sign in again.
+  if (
+    response.status === 401 ||
+    (response.redirected && new URL(response.url).pathname === "/login")
+  ) {
+    const error = new Error("登录已失效，请重新加载页面");
+    error.reload = true;
+    throw error;
+  }
   if (!response.ok) {
     let detail = `${response.status}`;
     try {
@@ -469,6 +479,39 @@ function setPollInterval(tick, ms) {
       busy = false;
     }
   }, ms);
+}
+
+/* When the page on screen last read the server: its render, then every poll
+   that succeeded. */
+let pageReadAt = Date.now();
+
+/* The poll of a whole page (the home list, an experiment page, the Paper
+   page). A failed read keeps the last view, and one quiet marker in the corner
+   says when the view was last updated and that updating failed -- or, once the
+   login session has expired, that the page needs a reload -- until a read
+   succeeds again, so a dead tab never passes for a quiet one. */
+function pagePoll(tick, ms) {
+  return setPollInterval(async () => {
+    try {
+      await tick();
+      pollMarker(null);
+    } catch (error) {
+      pollMarker(error);
+    }
+  }, ms);
+}
+
+function pollMarker(error) {
+  const marker = document.getElementById("poll-status");
+  if (!error) {
+    pageReadAt = Date.now();
+    marker.hidden = true;
+    return;
+  }
+  marker.textContent = `更新于 ${fmtTsTime(new Date(pageReadAt).toISOString())} · ${
+    error.reload ? error.message : "之后的更新失败，仍显示当时的内容"
+  }`;
+  marker.hidden = false;
 }
 
 function el(tag, attrs = {}, ...children) {
@@ -1672,6 +1715,7 @@ function route(forceRefresh = false) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  pollMarker(null);
   for (const timer of liveTimers) clearInterval(timer);
   liveTimers = [];
   for (const source of liveSources) source.close();
@@ -1930,14 +1974,10 @@ async function renderHomePage() {
     ),
   );
   $main.replaceChildren(homeView(payload));
-  pollTimer = setPollInterval(async () => {
+  pollTimer = pagePoll(async () => {
     if (location.hash && location.hash !== "#/" && location.hash !== "#")
       return;
-    try {
-      await refreshHomePage();
-    } catch {
-      /* keep last view */
-    }
+    await refreshHomePage();
   }, 5000);
 }
 
@@ -2990,32 +3030,28 @@ async function renderDetailPage(experimentId, selectedKey) {
   $main.replaceChildren(container);
   if (barHost)
     liveTimers.push(setInterval(() => tickElapsedClocks(barHost), 1000));
-  pollTimer = setPollInterval(async () => {
+  pollTimer = pagePoll(async () => {
     if (hashExperimentId() !== experimentId) return;
-    try {
-      const fresh = await api(
-        `/api/experiments/${encodeURIComponent(experimentId)}/status`,
-      );
-      if (hashExperimentId() !== experimentId) return;
-      const raw = fresh.status || {};
-      // A state change, a new session or a new run rebuilds the page; stage
-      // flips inside one run update the control panel in place (the live
-      // panels poll status themselves). A Validation or a test step the
-      // session recorded since the page was read (a moved revision) re-reads
-      // the experiment in place.
-      if (
-        fresh.state !== detail.state ||
-        String(raw.session_key || "") !== String(status.session_key || "") ||
-        String(raw.run_ref || "") !== String(status.run_ref || "")
-      )
-        route(true);
-      else if (detailView && fresh.revision !== detailView.detail.revision)
-        await rereadDetail();
-      else if (detailView && detailView.barHost)
-        detailView.barHost.__follow(fresh);
-    } catch {
-      /* transient */
-    }
+    const fresh = await api(
+      `/api/experiments/${encodeURIComponent(experimentId)}/status`,
+    );
+    if (hashExperimentId() !== experimentId) return;
+    const raw = fresh.status || {};
+    // A state change, a new session or a new run rebuilds the page; stage
+    // flips inside one run update the control panel in place (the live
+    // panels poll status themselves). A Validation or a test step the
+    // session recorded since the page was read (a moved revision) re-reads
+    // the experiment in place.
+    if (
+      fresh.state !== detail.state ||
+      String(raw.session_key || "") !== String(status.session_key || "") ||
+      String(raw.run_ref || "") !== String(status.run_ref || "")
+    )
+      route(true);
+    else if (detailView && fresh.revision !== detailView.detail.revision)
+      await rereadDetail();
+    else if (detailView && detailView.barHost)
+      detailView.barHost.__follow(fresh);
   }, 4000);
 }
 
@@ -7554,15 +7590,11 @@ async function renderTradingPage(env, book) {
   }
   if (navigatedAway(hash)) return;
   render(bundle);
-  pollTimer = setPollInterval(async () => {
+  pollTimer = pagePoll(async () => {
     if (!tradingView || navigatedAway(hash)) return;
-    try {
-      const fresh = await load();
-      if (!tradingView || navigatedAway(hash)) return;
-      render(fresh);
-    } catch {
-      /* keep last view */
-    }
+    const fresh = await load();
+    if (!tradingView || navigatedAway(hash)) return;
+    render(fresh);
   }, 15000);
 }
 

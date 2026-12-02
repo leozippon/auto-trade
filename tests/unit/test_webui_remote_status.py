@@ -1,4 +1,5 @@
-"""The home page's strip of the experiments on the ZGCA instance.
+"""The home page's strip of the experiments on the ZGCA instance, and the marker
+every page poll shows when its read fails.
 
 The strip comes from the one file the sync pass leaves
 (ops/zgca/README.md, sync-rounds; written for real by the pass in
@@ -162,3 +163,49 @@ def test_the_strip_reads_one_line_per_experiment_without_a_link(tmp_path: Path) 
     assert drawn["rows"][2][2].startswith("dev copy failed (exit 1)")
     assert drawn["tags"] == ["span", "span", "span"]
     assert drawn["none"] is None
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node required for the JS check")
+def test_a_failed_page_poll_shows_since_when_the_view_is_old_until_a_read_succeeds() -> None:
+    """A page poll whose read fails keeps the view and shows one marker with the
+    time of the last update; an expired login session (a 401, or the gate's
+    redirect to its login page, which fetch follows) asks for a reload; the
+    next successful read clears it."""
+
+    script = APP_JS.read_text(encoding="utf-8")
+    harness = "\n".join([
+        """
+const marker = { hidden: true, textContent: "" };
+const document = { getElementById: (id) => (id === "poll-status" ? marker : null) };
+const fmtTsTime = () => "12-02 14:03:05";
+let answer = null;
+const fetch = async () => answer;
+let ticks = [];
+const setInterval = (tick) => { ticks.push(tick); return ticks.length; };
+""",
+        *(js_function(script, name) for name in ("setPollInterval", "pagePoll", "pollMarker")),
+        "async " + js_function(script, "api"),
+        """
+(async () => {
+  const seen = [];
+  const look = () => seen.push(marker.hidden ? null : marker.textContent);
+  pagePoll(() => api("/api/experiments"), 5000);
+  const tick = ticks[0];
+  answer = { ok: false, status: 502, redirected: false, url: "http://x/api/experiments", json: async () => ({}) };
+  await tick(); look();
+  answer = { ok: true, status: 200, redirected: true, url: "https://x/login?next=%2F", json: async () => { throw new SyntaxError("html"); } };
+  await tick(); look();
+  answer = { ok: false, status: 401, redirected: false, url: "https://x/api/experiments", json: async () => ({}) };
+  await tick(); look();
+  answer = { ok: true, status: 200, redirected: false, url: "http://x/api/experiments", json: async () => ({ experiments: [] }) };
+  await tick(); look();
+  console.log(JSON.stringify(seen));
+})();
+""",
+    ])
+    assert _node(harness) == [
+        "更新于 12-02 14:03:05 · 之后的更新失败，仍显示当时的内容",
+        "更新于 12-02 14:03:05 · 登录已失效，请重新加载页面",
+        "更新于 12-02 14:03:05 · 登录已失效，请重新加载页面",
+        None,
+    ]

@@ -2545,6 +2545,21 @@ details.advanced .form-grid {
  background: var(--bad);
  color: var(--panel);
 }
+/* A page whose poll failed: when it last updated, quietly in the corner
+   opposite the toasts, until a read succeeds again. */
+#poll-status {
+ position: fixed;
+ bottom: 1.5rem;
+ left: 1.5rem;
+ z-index: 90;
+ max-width: 28rem;
+ padding: 0.35rem 0.7rem;
+ border-radius: var(--radius-sm);
+ background: var(--warn-soft);
+ color: var(--warn);
+ font-size: 0.8rem;
+ box-shadow: var(--shadow);
+}
 
 .empty {
  color: var(--muted);
