@@ -210,8 +210,7 @@ class GpuMode(StrEnum):
 # Scratch inside the read-only strategy container: ``/tmp``, sized for
 # multi-process training inside ``fit``, whose spills and intermediate parquet
 # files fail on a small ``/tmp``. The session container keeps its own, smaller
-# default (``SandboxSpec.tmpfs_size``) unless the experiment's
-# ``agent_sandbox_tmpfs`` names another.
+# one (``SandboxSpec.tmpfs_size``).
 STRATEGY_TMPFS_SIZE = "2g"
 
 

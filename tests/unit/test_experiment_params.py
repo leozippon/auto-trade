@@ -153,7 +153,7 @@ def test_a_reader_takes_the_one_declared_default_for_a_key_the_file_leaves_out()
         read_param({"no_such_parameter": 1}, "no_such_parameter")
 
 
-def test_the_session_roles_take_their_defaults_and_derive_only_what_they_name() -> None:
+def test_each_session_role_left_out_takes_its_own_default() -> None:
     defaults = tuple(PARAMETERS[role].default for role in ("model", "subagent_model", "compact_model"))
     assert defaults == ("gpt-6-astra", "DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash")
     assert session_models({}) == defaults
@@ -162,6 +162,3 @@ def test_the_session_roles_take_their_defaults_and_derive_only_what_they_name() 
         "m",
         *defaults[1:],
     )
-    # A worker-side llm_model stands in for an empty main role only.
-    assert session_models({"llm_model": "x"})[0] == "x"
-    assert session_models({"model": "m", "llm_model": "x"})[0] == "m"

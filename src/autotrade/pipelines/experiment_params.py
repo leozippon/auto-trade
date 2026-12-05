@@ -14,10 +14,7 @@ parameter that is not text). A key no field declares is refused. Keys
 beginning with ``_`` are the file's own stamps (who created it and when),
 not parameters. A missing key takes its field's default. That is the
 parameter's one default: the console stamps it at creation, and the worker
-reads it for a worker-side file that leaves the key out (:func:`read_param`). A parameter
-the worker derives from another one when unset says so beside its field (a
-worker-side ``llm_model`` stands in for an unset main model,
-:func:`session_models`).
+reads it for a worker-side file that leaves the key out (:func:`read_param`).
 """
 
 from __future__ import annotations
@@ -44,7 +41,6 @@ from autotrade.environment.llm.lighting import (
     DEEPSEEK_FLASH_MODEL,
     GPT_ASTRA_MODEL,
 )
-from autotrade.environment.llm.model_profiles import DEFAULT_LLM_RETRY_BACKOFF_SECONDS
 from autotrade.environment.sandbox import DEFAULT_IMAGE, SandboxSpec
 
 from .config import (
@@ -180,7 +176,7 @@ class BudgetParams:
 @dataclass(frozen=True, kw_only=True)
 class SandboxParams:
     """The strategy container's boundary, the experiment's GPU request and the
-    session container's limits (``sandbox.SandboxSpec``)."""
+    session container's image (``sandbox.SandboxSpec``)."""
 
     strategy_fit_timeout_seconds: int = _param(experiment_default("strategy_fit_timeout_seconds"))
     strategy_inference_timeout_seconds: int = _param(experiment_default("strategy_inference_timeout_seconds"))
@@ -189,11 +185,6 @@ class SandboxParams:
     strategy_state_disk: str = _param(experiment_default("strategy_state_disk"))
     gpu_count: int = _param(SandboxSpec().gpu_count)
     agent_sandbox_image: str | None = _host(DEFAULT_IMAGE)
-    # Left out: the strategy container's strategy_cpus and strategy_memory.
-    agent_sandbox_cpus: float | None = _host()
-    agent_sandbox_memory: str | None = _host()
-    agent_sandbox_pids: int | None = _host(SandboxSpec().pids)
-    agent_sandbox_tmpfs: str | None = _host(SandboxSpec().tmpfs_size)
     # Stamped by the console at creation from the host's pretrained store
     # (``environment.pretrained``), never requested.
     pretrained_manifest_sha256: str | None = _host()
@@ -244,17 +235,6 @@ class AgentParams:
     compact_keep_recent_messages: int = _param(10)
     compact_max_tokens: int = _param(10_000)
     compact_max_calls: int = _param(10)
-    llm_env_file: str | None = _host(".env")
-    # Stands in for a main role the file leaves out or empty (:func:`session_models`).
-    llm_model: str | None = _host()
-    # Left out: per_call_timeout_seconds.
-    llm_timeout_seconds: float | None = _host()
-    llm_retry_backoff_seconds: float | None = _host(DEFAULT_LLM_RETRY_BACKOFF_SECONDS)
-    llm_temperature: float | None = _host(0.0)
-    # Left out: the main conversation and the sub-agents each ask for their
-    # own model's maximum reply (``ModelProfile.max_output_tokens``); a value
-    # caps both.
-    llm_max_response_tokens: int | None = _host()
 
 
 def _managed(stamp: str, *, default: object = MISSING) -> Any:
@@ -525,13 +505,10 @@ def read_param_or_default(params: Mapping[str, object], name: str) -> object:
 
 def session_models(params: Mapping[str, object]) -> tuple[str, str, str]:
     """The models an experiment's main, sub-agent and compaction roles run on.
-
-    A role the file leaves out or empty takes its own default, except that
-    a worker-side ``llm_model`` stands in for the main role.
-    """
+    A role the file leaves out or empty takes its own default."""
 
     return (
-        str(params.get("model") or params.get("llm_model") or PARAMETERS["model"].default),
+        str(read_param_or_default(params, "model")),
         str(read_param_or_default(params, "subagent_model")),
         str(read_param_or_default(params, "compact_model")),
     )

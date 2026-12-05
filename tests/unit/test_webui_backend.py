@@ -189,15 +189,7 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
     assert fields["compact_keep_recent_messages"]["default"] == 10
     assert fields["compact_max_tokens"]["default"] == 10_000
     assert fields["compact_max_calls"]["default"] == 10
-    assert (
-        not {
-            "llm_model",
-            "llm_max_response_tokens",
-            "llm_temperature",
-            "nl_model",
-        }
-        & fields.keys()
-    )
+    assert "nl_model" not in fields
     # The host NL interface is gone: a create request naming one of its
     # parameters is an unknown parameter, not a default to stamp.
     assert "nl_model" not in WEB_CREATE_DEFAULTS
@@ -362,12 +354,6 @@ def test_experiment_endpoint_rejects_console_managed_unknown_and_missing_paramet
     assert (
         closed.json()["detail"]
         == "console-managed parameters are not accepted: execution_mode"
-    )
-    old_model = client.post("/api/experiments", json={"params": {"llm_model": "deepseek-chat"}})
-    assert old_model.status_code == 400
-    assert (
-        old_model.json()["detail"]
-        == "console-managed parameters are not accepted: llm_model"
     )
     endpoint = client.post(
         "/api/experiments",
@@ -709,7 +695,6 @@ class WebuiBackendTest(unittest.TestCase):
             "fundamental_events_status",
             "experiments_root",
             "work_root",
-            "llm_env_file",
         )
         params = {
             "model": "deepseek-flash",

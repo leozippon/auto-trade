@@ -78,26 +78,23 @@ def test_a_params_file_that_leaves_a_parameter_out_runs_on_its_console_default(
     assert options.snapshot_config.include_intraday is defaults["include_intraday"]
 
 
-@pytest.mark.parametrize(
-    "key",
-    ["llm_timeout_seconds", "agent_sandbox_cpus", "agent_sandbox_memory", "experiments_root"],
-)
-def test_a_stated_null_host_parameter_reads_as_unset(tmp_path: Path, key: str) -> None:
-    """The params schema accepts null for these host parameters and every
-    reader takes null as unset: the worker resolves such a file exactly as
-    one that leaves the key out."""
+def test_a_stated_null_experiments_root_reads_as_unset(tmp_path: Path) -> None:
+    """The params schema accepts null for a host parameter and every reader
+    takes null as unset: the worker resolves such a file exactly as one that
+    leaves the key out."""
     from autotrade.pipelines.worker import resolve_worker_options
 
     repo, experiment = make_experiment(tmp_path)
     params = json.loads((experiment / "hitl/params.json").read_text(encoding="utf-8"))
+    assert "experiments_root" not in params
 
-    def resolved(record: dict) -> tuple:
+    def resolved(record: dict) -> Path:
         options = resolve_worker_options(
             record, experiment_dir=experiment, repo_root=repo, preflight=True
         )
-        return options.llm.timeout_seconds, options.agent_sandbox
+        return options.experiment.experiments_root
 
-    assert resolved({**params, key: None}) == resolved(params)
+    assert resolved({**params, "experiments_root": None}) == resolved(params)
 
 
 def test_worker_rejects_llm_mode_without_provider_credentials(tmp_path: Path):
@@ -513,14 +510,6 @@ def test_worker_derives_the_compaction_threshold_from_the_model_context(
     params["compact_token_threshold"] = 90_000
     path.write_text(json.dumps(params), encoding="utf-8")
     assert load_worker_options(experiment, repo_root=repo).llm.compaction.token_threshold == 90_000
-    # A host cap below the model's maximum shortens the reply and raises the
-    # derived threshold by the same amount.
-    params["compact_token_threshold"] = None
-    params["llm_max_response_tokens"] = reply - 1_000
-    path.write_text(json.dumps(params), encoding="utf-8")
-    capped = load_worker_options(experiment, repo_root=repo).llm
-    assert capped.max_tokens_for("main") == reply - 1_000
-    assert capped.compaction.token_threshold == derived + 1_000
 
 
 def test_worker_default_threshold_fits_deepseek_and_compaction_can_be_disabled(

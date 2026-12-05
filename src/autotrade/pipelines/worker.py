@@ -115,11 +115,6 @@ class LLMWorkerSettings:
     subagent_model: str
     compact_model: str
     timeout_seconds: float
-    retry_backoff_seconds: float
-    temperature: float
-    # The experiment's ``llm_max_response_tokens``: None = each conversation
-    # role asks for its own model's maximum reply (``max_tokens_for``).
-    max_response_tokens: int | None
     thinking_enabled: bool
     reasoning_effort: str
     compact_enabled: bool
@@ -151,15 +146,10 @@ class LLMWorkerSettings:
         model: str | None = None,
         requested: int | None = None,
     ) -> int:
-        selected_model = model or self.model_for(role)
-        configured = (
-            requested
-            if requested is not None
-            else self.compaction.max_response_tokens
-            if role == "compact"
-            else self.max_response_tokens
-        )
-        return effective_max_output_tokens(selected_model, configured)
+        # A conversation role asks for its own model's maximum reply.
+        if requested is None and role == "compact":
+            requested = self.compaction.max_response_tokens
+        return effective_max_output_tokens(model or self.model_for(role), requested)
 
     def build_gateway(
         self,
@@ -180,9 +170,7 @@ class LLMWorkerSettings:
             # A failed compaction falls through to the emergency fit path by
             # design: it takes one attempt, never the wait for a provider.
             retry_transient=role != "compact",
-            retry_backoff_seconds=self.retry_backoff_seconds,
             max_tokens=effective_max_tokens,
-            temperature=self.temperature,
             thinking_enabled=self.thinking_enabled if role != "compact" else False,
             reasoning_effort=self.reasoning_effort_for(role),
             require_credentials=require_credentials,
@@ -991,7 +979,6 @@ def _llm_settings(
     *,
     preflight: bool = False,
 ) -> tuple[LLMWorkerSettings, SandboxSpec]:
-    env_file = _repo_path(repository, read_param(params, "llm_env_file"), "llm_env_file")
     fold_model, subagent_model, compact_model = session_models(params)
     compact_max_tokens = positive_int(
         read_param(params, "compact_max_tokens"), "compact_max_tokens"
@@ -1015,24 +1002,12 @@ def _llm_settings(
         ),
     )
     settings = LLMWorkerSettings(
-        env_file=env_file,
+        env_file=repository / ".env",
         model=fold_model,
         subagent_model=subagent_model,
         compact_model=compact_model,
         timeout_seconds=positive_number(
-            params.get("llm_timeout_seconds")
-            if params.get("llm_timeout_seconds") is not None
-            else read_param(params, "per_call_timeout_seconds"),
-            "llm_timeout_seconds",
-        ),
-        retry_backoff_seconds=positive_number(
-            read_param(params, "llm_retry_backoff_seconds"), "llm_retry_backoff_seconds"
-        ),
-        temperature=_bounded_float(
-            read_param(params, "llm_temperature"), "llm_temperature", 0.0, 2.0
-        ),
-        max_response_tokens=_optional_positive_int(
-            read_param(params, "llm_max_response_tokens"), "llm_max_response_tokens"
+            read_param(params, "per_call_timeout_seconds"), "per_call_timeout_seconds"
         ),
         thinking_enabled=not _strict_bool(read_param(params, "no_thinking"), "no_thinking"),
         reasoning_effort=_reasoning_effort(read_param(params, "reasoning_effort")),
@@ -1062,23 +1037,12 @@ def _llm_settings(
     settings.compaction_for("subagent")
     settings = replace(settings, compaction=settings.compaction_for("main"))
     gpu_count = _gpu_count(read_param(params, "gpu_count"))
-    # One boundary with the strategy container: the experiment's strategy CPUs and
-    # memory, unless the internal agent_sandbox_* knobs name others; an experiment that
-    # names neither keeps the shared default.
-    cpus_key = (
-        "agent_sandbox_cpus" if params.get("agent_sandbox_cpus") is not None else "strategy_cpus"
-    )
-    memory_key = (
-        "agent_sandbox_memory"
-        if params.get("agent_sandbox_memory") is not None
-        else "strategy_memory"
-    )
+    # One boundary with the strategy container: the experiment's strategy
+    # CPUs and memory.
     sandbox = SandboxSpec(
         image=str(read_param_or_default(params, "agent_sandbox_image")),
-        cpus=positive_number(read_param(params, cpus_key), cpus_key),
-        memory=docker_size(read_param(params, memory_key), memory_key),
-        pids=positive_int(read_param(params, "agent_sandbox_pids"), "agent_sandbox_pids"),
-        tmpfs_size=docker_size(read_param(params, "agent_sandbox_tmpfs"), "agent_sandbox_tmpfs"),
+        cpus=positive_number(read_param(params, "strategy_cpus"), "strategy_cpus"),
+        memory=docker_size(read_param(params, "strategy_memory"), "strategy_memory"),
         gpu=None if gpu_count == 0 else GpuMode.AUTO,
         gpu_count=gpu_count,
         # The store the experiment pinned at creation; an experiment created before the store
@@ -1235,21 +1199,6 @@ def _optional_positive_float(value: object, name: str) -> float | None:
     if value in (None, ""):
         return None
     return positive_number(value, name)
-
-
-
-
-
-
-
-
-def _bounded_float(value: object, name: str, lower: float, upper: float) -> float:
-    number = nonnegative_number(value, name)
-    if not lower <= number <= upper:
-        raise ValueError(f"{name} must be between {lower} and {upper}")
-    return number
-
-
 
 
 __all__ = [
