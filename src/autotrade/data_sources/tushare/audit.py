@@ -20,7 +20,6 @@ from autotrade.environment.data.contracts import (
     BOARD_TRADING_DATASETS,
     DOMAIN_STATUS_FILES,
     SELECTABLE_DATASETS,
-    default_tushare_contracts,
 )
 from autotrade.environment.data.fundamental_events import STATEMENT_DATASETS
 from autotrade.environment.data.pit import partition_value
@@ -104,7 +103,6 @@ from .specs import (
     MACRO_SPECS,
     REFERENCE_DATASETS,
     RESEARCH_HISTORY_FLOOR,
-    SEMANTIC_DOC_REFS,
     STK_MINS_API_NAME,
     STK_MINS_REQUIRED_COLUMNS,
     TEXT_DATASETS,
@@ -1013,15 +1011,6 @@ def audit_index_weight(raw_dir: Path, end_date: str, add) -> None:
 def json_count_dict(series: pd.Series) -> dict[str, int]:
     return {str(key): int(value) for key, value in series.value_counts(dropna=False).items()}
 
-def latest_parquet_schema(raw_dir: Path, dataset: str) -> list[str]:
-    """Schema of the newest partition (last in sorted order): schema checks
-    guard what the CURRENT writer produces; the oldest file never changes and
-    would return the same answer forever."""
-    files = sorted((raw_dir / dataset).rglob("*.parquet"))
-    if not files:
-        return []
-    return list(pq.ParquetFile(files[-1]).schema_arrow.names)
-
 def read_partition_codes(raw_dir: Path, dataset: str, trade_date: str) -> set[str]:
     path = raw_dir / dataset / f"trade_date={trade_date}.parquet"
     if not path.exists() or parquet_rows(path) == 0:
@@ -1178,29 +1167,6 @@ def audit_snapshot_unit_coverage(raw_dir: Path, file: str, add) -> int:
     return len(unresolved)
 
 
-def audit_unit_schema(raw_dir: Path, add) -> None:
-    daily_schema = latest_parquet_schema(raw_dir, "daily")
-    daily_basic_schema = latest_parquet_schema(raw_dir, "daily_basic")
-    bak_basic_schema = latest_parquet_schema(raw_dir, "bak_basic")
-    add("info", "unit_schema_reference", "local schemas and official unit references", {
-        "daily_has_vol_amount": {"vol": "vol" in daily_schema, "amount": "amount" in daily_schema},
-        "daily_basic_has_vol_amount": {"vol": "vol" in daily_basic_schema, "amount": "amount" in daily_basic_schema},
-        "bak_basic_has_vol_amount": {"vol": "vol" in bak_basic_schema, "amount": "amount" in bak_basic_schema},
-        "unit_rules": [
-            rule.to_record()
-            for rule in (
-                rules_for(file="daily.parquet")
-                + rules_for(file="events.parquet", datasets=("bak_daily",))
-                + rules_for(file="raw_only", datasets=("bak_basic",))
-            )
-        ],
-        "doc_refs": SEMANTIC_DOC_REFS,
-    })
-    if "vol" not in bak_basic_schema and "amount" not in bak_basic_schema:
-        add("info", "bak_basic_no_turnover_fields", "bak_basic does not contain volume or amount and must not be used for turnover-unit alignment")
-    else:
-        add("warning", "bak_basic_no_turnover_fields", "unexpected bak_basic volume/amount fields found; inspect schema before using it for unit alignment", {"schema": bak_basic_schema})
-
 def audit_stock_universe_semantics(raw_dir: Path, all_codes: dict[str, set[str]], add) -> None:
     stock_basic = read_many(sorted((raw_dir / "stock_basic").glob("list_status=*.parquet")), columns=["ts_code", "name", "market", "exchange", "list_status", "list_date", "delist_date"])
     index_member = read_many(sorted((raw_dir / "index_member_all").glob("l1_code=*.parquet")), columns=["ts_code", "l1_code", "l1_name", "in_date", "out_date"])
@@ -1237,24 +1203,6 @@ def audit_stock_universe_semantics(raw_dir: Path, all_codes: dict[str, set[str]]
     }
     has_diff = any(details[key] for key in ("daily_codes_missing_in_stock_basic", "listed_stock_basic_codes_missing_in_daily", "bj_daily_codes_missing_in_stock_basic", "industry_member_codes_missing_in_stock_basic"))
     add("warning" if has_diff else "info", "stock_universe_semantics", "North-board, delisted, daily, and industry-member coverage differences", details)
-
-def audit_pit_availability(raw_dir: Path, add) -> None:
-    dataset_columns = {dataset: latest_parquet_schema(raw_dir, dataset) for dataset in ("daily", "daily_basic", "adj_factor", "stk_limit", "suspend_d", "bak_basic", "namechange")}
-    row_available_at = {dataset: "available_at" in columns for dataset, columns in dataset_columns.items()}
-    sidecar_has_fetched_at: dict[str, bool] = {}
-    for dataset in dataset_columns:
-        meta_files = sorted((raw_dir / dataset).rglob("*.meta.json"))
-        if not meta_files:
-            sidecar_has_fetched_at[dataset] = False
-            continue
-        meta = json.loads(meta_files[-1].read_text(encoding="utf-8"))
-        sidecar_has_fetched_at[dataset] = bool(meta.get("fetched_at"))
-    # Design fact, not an anomaly: severity info so a healthy day reads ok.
-    add("info", "pit_available_at", "raw files carry fetch metadata but no row-level available_at; snapshot construction must enforce PIT rules", {
-        "row_level_available_at_present": row_available_at,
-        "sample_sidecar_has_fetched_at": sidecar_has_fetched_at,
-        "rules": {name: contract.rule for name, contract in default_tushare_contracts().items()},
-    })
 
 def existing_partition_values(raw_dir: Path, datasets: list[str], prefix: str) -> dict[str, list[str]]:
     values: dict[str, list[str]] = {}
@@ -1409,29 +1357,6 @@ def audit_fundamental_completeness(raw_dir: Path, args: argparse.Namespace, add)
         else:
             audit_fundamental_dataset(raw_dir, spec, set(stock_codes), "ts_code", add)
     audit_fundamental_cap_plateau(statement_period_rows, add)
-
-def audit_fundamental_unit_and_pit_semantics(raw_dir: Path, add) -> None:
-    schemas = {dataset: latest_parquet_schema(raw_dir, dataset) for dataset in FUNDAMENTAL_DATASETS}
-    tables_with_f_ann_date = sorted(dataset for dataset, columns in schemas.items() if "f_ann_date" in columns)
-    tables_without_f_ann_date = sorted(dataset for dataset, columns in schemas.items() if columns and "f_ann_date" not in columns)
-    # Design fact, not an anomaly: severity info so a healthy day reads ok.
-    add("info", "fundamental_unit_and_pit_semantics", "fundamental units and PIT fields are mixed by interface and field family", {
-        "tables_with_f_ann_date": tables_with_f_ann_date,
-        "tables_without_f_ann_date": tables_without_f_ann_date,
-        "unit_rules": fundamental_unit_rules(),
-        "pit_rules": {
-            "income_vip/balancesheet_vip/cashflow_vip": "use f_ann_date first, then ann_date; choose the latest visible version at decision time",
-            "fina_indicator_vip": "no f_ann_date in local schema and restated values sit under the original ann_date; visible from the later of ann_date and the period's latest statement announcement; expect duplicate same-period rows",
-            "forecast_vip": "PIT visibility = each version's own ann_date (first_ann_date is a series attribute, never an availability floor); keep update_flag/type; it is an event table, not a final statement table",
-            "express_vip": "use ann_date; it is a preliminary result table and may differ from later statements",
-            "dividend": "use imp_ann_date, ex_date, record_date, and pay_date according to field meaning; ann_date can be blank",
-            "disclosure_date": "calendar/planned disclosure table; do not treat it as a fundamental value. The schedule is visible from ann_date without actual_date; the realised actual_date is a second version visible from that date",
-        },
-        "doc_refs": {
-            dataset: INTEGRATED_DOC_REFS[dataset]
-            for dataset in sorted(set(FUNDAMENTAL_DATASETS) & set(INTEGRATED_DOC_REFS))
-        },
-    })
 
 @dataclass(frozen=True)
 class DomainAuditProfile:
@@ -1785,7 +1710,6 @@ def audit_macro_completeness(raw_dir: Path, args: argparse.Namespace, add) -> No
         "eco_country": cli_values(args, "eco_country"),
         "eco_currency": cli_values(args, "eco_currency"),
         "eco_event": cli_values(args, "eco_event"),
-        "dataset_unit_rules": macro_unit_rules(),
     })
     for dataset in datasets:
         spec = MACRO_SPECS[dataset]
@@ -1998,8 +1922,6 @@ def audit_event_flow_only(args: argparse.Namespace) -> int:
         "covered_end_date": covered_end,
         "as_of": as_of.isoformat(timespec="seconds"),
         "published_end_dates": {dataset: end for dataset, end in dataset_ends.items() if end != covered_end},
-        "dataset_pit_rules": declared_pit_rules(EVENT_FLOW_SPECS),
-        "dataset_unit_rules": event_unit_rules(),
     })
     for dataset in datasets:
         if dataset == "share_float" and share_float_complete_union_exists(raw_dir):
@@ -2083,8 +2005,6 @@ def audit_board_trading_only(args: argparse.Namespace) -> int:
         "dc_hot_markets": cli_values(args, "dc_hot_market"),
         "dc_hot_types": cli_values(args, "dc_hot_type"),
         "hot_is_new": selected_board_hot_is_new(args),
-        "dataset_pit_rules": declared_pit_rules(BOARD_TRADING_SPECS),
-        "dataset_unit_rules": board_unit_rules(),
     })
     for dataset in datasets:
         spec = BOARD_TRADING_SPECS[dataset]
@@ -2174,9 +2094,7 @@ def audit_core_market(args: argparse.Namespace) -> int:
 
     trade_dates = audit_daily_direct(raw_dir, args, add)
     all_codes = audit_daily_cross_coverage(raw_dir, trade_dates, args, add) if trade_dates else {"daily": set(), "daily_basic": set(), "adj_factor": set(), "stk_limit": set()}
-    audit_unit_schema(raw_dir, add)
     audit_stock_universe_semantics(raw_dir, all_codes, add)
-    audit_pit_availability(raw_dir, add)
 
     return write_audit(
         "core_market",
@@ -2212,7 +2130,6 @@ def audit_fundamental_raw(args: argparse.Namespace) -> int:
     datasets = selected_fundamental_datasets(getattr(args, "fundamental_datasets", None))
     audit_integrated_filesystem(raw_dir, datasets, add)
     audit_fundamental_completeness(raw_dir, args, add)
-    audit_fundamental_unit_and_pit_semantics(raw_dir, add)
     unresolved_columns = audit_snapshot_unit_coverage(raw_dir, "fundamentals.parquet", add)
 
     return write_audit(
@@ -2249,7 +2166,6 @@ def add_core_market_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--end-date")
     parser.add_argument("--datasets", nargs="+", choices=DAILY_REQUIRED_DATASETS)
     parser.add_argument("--sample-limit", type=int, default=10)
-    add_runtime_args(parser, min_interval=MIN_REQUEST_INTERVAL_SECONDS, timeout=60)
     parser.add_argument("--output", help=f"Defaults to {CORE_MARKET_STATUS_PATH}.")
 
 
@@ -2261,8 +2177,6 @@ def add_fundamental_raw_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--fundamental-start-date", default="20100101")
     parser.add_argument("--fundamental-end-date")
     parser.add_argument("--fundamental-datasets", nargs="+", choices=FUNDAMENTAL_DATASETS, dest="fundamental_datasets")
-    parser.add_argument("--sample-limit", type=int, default=10)
-    add_runtime_args(parser, min_interval=MIN_REQUEST_INTERVAL_SECONDS, timeout=60)
     parser.add_argument("--output", help=f"Defaults to {FUNDAMENTAL_RAW_STATUS_PATH}.")
 
 def add_intraday_parser(sub: argparse._SubParsersAction) -> None:
