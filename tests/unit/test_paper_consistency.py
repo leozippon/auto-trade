@@ -16,7 +16,8 @@ from autotrade.data_sources.tushare.cron_update import DEFAULT_CONFIG, load_conf
 from autotrade.environment.artifacts import artifact_fingerprint
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
-from autotrade.environment.data.snapshot import SnapshotConfig, load_snapshot_manifest
+from autotrade.environment.data.snapshot import load_snapshot_manifest
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.executor import TrustedStrategyExecutor
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.strategy import CN_TZ, StrategySchedule

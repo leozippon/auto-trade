@@ -23,7 +23,7 @@ from autotrade.environment.artifacts import ArtifactRevision
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.broker_core import BOARDS
 from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.replay.stats import (
     ReplayResult,
     attach_sub_window_benchmark,

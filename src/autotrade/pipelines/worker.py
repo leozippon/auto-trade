@@ -17,17 +17,16 @@ from autotrade.environment.artifacts import (
 )
 from autotrade.environment.broker import BrokerProfile, stamped_permitted_boards
 from autotrade.environment.broker_core import BOARDS
-from autotrade.environment.data.contracts import benchmark_index_label
+from autotrade.environment.data.contracts import (
+    SELECTABLE_DATASETS,
+    benchmark_index_label,
+)
 from autotrade.environment.data.research_release import (
     pin_research_release,
     published_research_release,
     require_benchmark_index,
 )
-from autotrade.environment.data.snapshot import (
-    DEFAULT_DATASETS,
-    SELECTABLE_DATASETS,
-    SnapshotConfig,
-)
+from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS, SnapshotConfig
 from autotrade.environment.delisting import DelistingTable
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.llm import (

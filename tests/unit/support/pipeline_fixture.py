@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.replay.null_control import BASELINE_DRAWS
 from autotrade.pipelines.calendar import ResearchGeometry
 from autotrade.pipelines.config import (

@@ -38,10 +38,10 @@ from autotrade.environment.data.research_release import pin_research_release
 from autotrade.environment.data.snapshot import (
     FundamentalAuditScopeError,
     SnapshotBuilder,
-    SnapshotConfig,
     load_snapshot_manifest,
-    names_as_of,
 )
+from autotrade.environment.data.snapshot_config import SnapshotConfig
+from autotrade.environment.data.universe import names_as_of
 from autotrade.environment.delisting import DelistingTable
 from autotrade.environment.replay.engine import StrategyDataView
 from autotrade.environment.replay.market import DailyMarketData

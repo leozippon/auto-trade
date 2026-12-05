@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +42,6 @@ import pyarrow.parquet as pq
 
 from autotrade.common.records import read_json_object
 from autotrade.common.time import CN_TZ, utc_now
-from autotrade.environment.broker_core import BOARDS, board_of
 from autotrade.environment.data import PITDataStore, default_tushare_contracts
 from autotrade.environment.data.auction import (
     AUCTION_CORRECTION_FACTORS,
@@ -53,9 +52,7 @@ from autotrade.environment.data.contracts import (
     BOARD_TRADING_DATASETS,
     DOMAIN_REPORT_TYPES,
     DOMAIN_STATUS_FILES,
-    FUNDAMENTAL_EVENT_DATASETS,
     MACRO_DATASET_CONTRACTS,
-    SELECTABLE_DATASETS,
     STK_AUCTION_PRICE_ABS_TOLERANCE,
     DatasetContract,
     read_committed_raw_generation,
@@ -76,10 +73,19 @@ from autotrade.environment.data.pit import (
     yyyymmdd,
 )
 from autotrade.environment.data.quality import read_quality_report
+from autotrade.environment.data.snapshot_config import (
+    SNAPSHOT_EXCLUDED_COLUMNS,
+    SnapshotConfig,
+)
 from autotrade.environment.data.units import (
     normalize_auction_units,
     normalize_daily_units,
     validate_snapshot_units,
+)
+from autotrade.environment.data.universe import (
+    apply_screen,
+    build_universe,
+    screened_codes,
 )
 from autotrade.environment.distributions import distribution_record_date
 from autotrade.environment.runtime import new_id
@@ -122,13 +128,6 @@ class FundamentalCoverageError(ValueError):
     fundamental would stay frozen across that month without a sign."""
 
 
-class IndustryMembershipError(ValueError):
-    """The stored Shenwan membership classifies no stock on the decision day.
-
-    Served empty, every holding would read as unclassified and a book's top
-    industry weight as 1.0."""
-
-
 class FundamentalAuditScopeError(ValueError):
     """The PIT fundamental events audit starts after the first partition month
     a build loads (``needed_month``, YYYYMM); ``audited_start`` is the start
@@ -163,341 +162,28 @@ FORWARD_EVENT_DATE_COLUMNS = {"share_float_complete": "float_date"}
 # pipeline outages. Observed landing times stay in the sidecars as
 # operational evidence only.
 _AUCTION_PUBLISH_CLOCK = "09:29:00"
-# Columns that must never enter frozen research inputs. The raw lake keeps
-# them and the unit registry still classifies them for the data audit; they
-# are dropped per dataset before the domain union, so a same-named column of
-# another dataset (limit_list_ths.limit_amount, daily_info.total_share) is
-# unaffected. Four removal reasons, all permanent:
-#
-# leakage — the column would carry post-decision state into history.
-# same-source — an unverified column of a dataset whose sibling column is a
-#   proven leak: forbidden with it, without claiming a confirmed leak.
-# unusable — the column is dead, dead for the recent years, mostly zero with
-#   undocumented semantics, inconsistent with its declared unit, or carries
-#   irreconcilable regimes inside one series. Evidence below comes from a
-#   per-year raw-lake scan (2026-08-29) recorded in data docs §4. Columns that
-#   are merely sparse by nature (block_trade.amount) or populated per vendor
-#   category (kpl_list bid_*, the limit_list_ths pool fields) are NOT removed:
-#   they are complete within the rows they describe.
-# projected — a dataset read by two domains keeps each column in one of them
-#   (report_rc: the title is the text domain's, the numbers the events slice's).
-SNAPSHOT_EXCLUDED_COLUMNS: dict[str, tuple[str, ...]] = {
-    # avg_turnover: always present but 95.9% zeros, max 0.04, semantics
-    # undocumented. interval_3/interval_6: last populated 2018-09, all-NA in
-    # every later partition (8.0% of scanned rows overall).
-    "bak_daily": ("avg_turnover", "interval_3", "interval_6"),
-    # his_high is back-filled from the vendor's price history at capture time,
-    # so a row carries highs that only appeared after its own day (152,486-row
-    # audit in data docs §4: 7-12% of rows per research year above that day's
-    # true running high, up to ~10x). Reading it imports future prices.
-    # his_low is the same-source vendor field, never verified and never to be
-    # used (data docs §4 records it untested); it leaves the snapshot with
-    # his_high rather than remain as an untested sibling. The cost percentiles
-    # and weight_avg passed the same audit and stay; winner_rate is retained but
-    # cannot be validated by the running-high test (it is a proportion).
-    "cyq_perf": ("his_high", "his_low"),
-    # 板上成交金额: the source rewrites history to null and early-2020
-    # magnitudes are anomalous — audit-only by contract (data docs §3.2).
-    "limit_list_d": ("limit_amount",),
-    # All-NA in every limit_type pool and every year; the pool-conditional
-    # siblings (limit_order/limit_amount/turnover/rise_rate/sum_float) stay.
-    "limit_list_ths": ("lu_limit_order",),
-    # Populated 2020-2022 only, all-NA 2023+, and the count basis (笔 vs 万笔)
-    # was never confirmed.
-    "daily_info": ("trans_count",),
-    # All-NA 2023+ (populated 78-100% 2020-2021, 27-34% in 2022); the
-    # exchange-level amount/market-value columns of this dataset are complete.
-    "sz_daily_info": ("vol", "total_share", "float_share"),
-    # All-NA locally across 2020-2026 (0 of 1652 scanned rows).
-    "us_tltr": ("e_factor",),
-    # nt_accu alternates between a cumulative index level (~100.x) and a
-    # cumulative percent change (0.2 in 202411-202412, -0.1 in 202502) with no
-    # regime marker; town_accu/cnt_accu hold index levels throughout and stay.
-    "cn_cpi": ("nt_accu",),
-    # Free-text vendor fields pooled over 3136 distinct events: 71.5%/91.5%/
-    # 36.5% non-empty but only 18.4%/21.9%/8.9% parse as numbers, and the scale
-    # is per event (rig counts, PMI, indices, percentages). The calendar's
-    # date/event/country columns stay.
-    "eco_cal": ("value", "pre_value", "fore_value"),
-    # All-NA except two Hong Kong indexes (300 of 16341 scanned rows); the
-    # per-market vol column stays.
-    "index_global": ("amount",),
-    # Nightly CURRENT-STATE registry refresh ingested by list_date: these
-    # mutable fields would leak post-decision state into history (data docs
-    # §3.3). The static issuance terms stay.
-    "cb_basic": ("conv_price", "remain_size", "newest_rating", "delist_date"),
-    # Declared a CNY impairment amount, but 96.4% of values are |x| < 10 with
-    # a median of 0.0005 — the unit contradicts the declared meaning.
-    "fina_indicator_vip": ("impai_ttm",),
-    # Events slice of the sell-side forecast table: the title is projected by
-    # the text domain (same rows, same text_id), the stock name by universe,
-    # and imp_dg (institutional attention) is null-typed and all-NA in every
-    # sampled partition 2022-2026.
-    "report_rc": ("report_title", "name", "imp_dg"),
-    # The day's name and ST status come from namechange through the universe;
-    # the vendor restates this column to later names on historical rows.
-    "top_list": ("name",),
-}
-DomainBuildResult = tuple[dict[str, object], dict[str, object]]
+
+# A task of the domain pool: its name, the tasks whose results it waits for,
+# and the function that returns a domain's manifest entry and its file's build
+# timings (None: the domain wrote no file).
+DomainBuildResult = tuple[dict[str, object], dict[str, object] | None]
 DomainBuildTask = tuple[
     str,
     tuple[str, ...],
     Callable[[Mapping[str, DomainBuildResult]], DomainBuildResult],
 ]
-
-# ---- Agent-visible dataset scope -------------------------------------------
-# Two levels over one source. ``SELECTABLE_DATASETS`` (contracts) is every
-# dataset a domain can load. ``DEFAULT_DATASETS`` is the narrower scope built
-# when an experiment selects nothing — the A-share daily/weekly stock material,
-# one series per concept. Selectable-but-not-default datasets stay
-# downloadable, auditable and opt-in per experiment; the scope and the evidence
-# behind it are in docs/DATA_DOCUMENTATION.md.
-
-# What a snapshot carries when the experiment selects nothing. Excluded by
-# default and why (measured on the 2025-12-31 decision snapshot; the share is
-# of that domain's rows at the time, when the events domain still held the
-# concept-board tables retired on 2026-11-05, about 62% of its rows):
-# - events: ths_hot/dc_hot (5.6%) are hot-list rankings, moneyflow_dc
-#   /moneyflow_ths (7.4%) duplicate moneyflow per stock and the moneyflow_ind_*
-#   /moneyflow_cnt_ths series aggregate it by industry, margin_secs (3.0%) is
-#   the eligibility roster behind margin_detail, top10_holders /
-#   top10_floatholders / stk_surv are quarterly holder and survey tables, and
-#   limit_step / limit_cpt_list / limit_list_ths / hm_detail extend the board
-#   cluster past the official limit_list_d. Together about 19% of the
-#   domain's rows.
-# - macro: opt_*/fut_*/cb_* derivatives and convertible bonds (54.9%),
-#   ths_daily and ci_daily duplicate sw_daily's industry-index role (32.7%),
-#   and repo_daily, fx_daily, us_* curves, index_global, shibor_quote,
-#   daily_info, sz_daily_info, moneyflow_mkt_dc, broker_recommend and eco_cal
-#   are cross-asset or aggregate series a stock strategy can rebuild from the
-#   daily domain. Together 93% of the domain's rows.
-# - text: the four market-wide newswire feeds carry no ts_code on any row and
-#   hold 83% of the text library's bytes.
-DEFAULT_DATASETS: dict[str, tuple[str, ...]] = {
-    "events": (
-        "margin",
-        "margin_detail",
-        "moneyflow",
-        "cyq_perf",
-        "bak_daily",
-        "block_trade",
-        "stk_holdernumber",
-        "stk_holdertrade",
-        "new_share",
-        "share_float_complete",
-        "top_list",
-        "top_inst",
-        "limit_list_d",
-        "kpl_list",
-    ),
-    "macro": (
-        "cn_gdp",
-        "cn_cpi",
-        "cn_ppi",
-        "cn_pmi",
-        "cn_m",
-        "sf_month",
-        "shibor",
-        "shibor_lpr",
-        "index_daily",
-        "index_dailybasic",
-        "sw_daily",
-    ),
-    "text": (
-        "anns_d",
-        "research_report",
-        "report_rc",
-        "irm_qa_sh",
-        "irm_qa_sz",
-    ),
-    "fundamentals": FUNDAMENTAL_EVENT_DATASETS,
-}
-
-
-@dataclass(frozen=True)
-class SnapshotConfig:
-    # The snapshot's own default history window; the research calendar (ExperimentConfig) uses 132 months and sets it explicitly.
-    window_months: int = 24
-    daily_window_months: int | None = None
-    fundamentals_window_months: int | None = None
-    events_window_months: int | None = None
-    macro_window_months: int | None = None
-    text_window_months: int | None = None
-    # One trading month of decision-input minute bars; replay minute windows
-    # are sized by their replay slots, not this field.
-    intraday_trade_days: int = 21
-    events_datasets: tuple[str, ...] = DEFAULT_DATASETS["events"]
-    macro_datasets: tuple[str, ...] = DEFAULT_DATASETS["macro"]
-    text_datasets: tuple[str, ...] = DEFAULT_DATASETS["text"]
-    fundamental_datasets: tuple[str, ...] = DEFAULT_DATASETS["fundamentals"]
-    # Minute bars are opt-in: they are the single largest domain to build and
-    # carry, and a daily/weekly stock strategy reads them only to price an
-    # order at an exact historical minute. With them off, execution resolves at
-    # the open and the close and any other execute_at is rejected as
-    # ``missing_execution_price``.
-    include_intraday: bool = False
-    # ---- universe screening (experiment-level research universe) ----
-    # Applied to every per-stock domain (universe/daily/minutes/auction/events/
-    # fundamentals) at snapshot AND replay-slot build, using only decision-time
-    # knowledge (as-of names, list_date, latest daily_basic <= anchor). The set
-    # is frozen at the decision anchor: codes turning ST / delisting inside the
-    # replay period keep their data (they were eligible when chosen). Empty /
-    # default values disable screening entirely (zero overhead).
-    screen_exclude_st: bool = False
-    screen_exclude_new_listed_days: int = 0
-    screen_min_circ_mv_yi: float | None = None  # 流通市值下限（亿元）
-    screen_max_circ_mv_yi: float | None = None  # 流通市值上限（亿元）
-    screen_min_price: float | None = None
-    screen_max_price: float | None = None
-    screen_boards: tuple[str, ...] = ()  # subset of main/gem/star/bj; empty = all
-
-    def screening_active(self) -> bool:
-        return bool(
-            self.screen_exclude_st
-            or self.screen_exclude_new_listed_days > 0
-            or self.screen_min_circ_mv_yi is not None
-            or self.screen_max_circ_mv_yi is not None
-            or self.screen_min_price is not None
-            or self.screen_max_price is not None
-            or self.screen_boards
-        )
-
-    def __post_init__(self) -> None:
-        for domain, selected in (
-            ("events", self.events_datasets),
-            ("macro", self.macro_datasets),
-            ("text", self.text_datasets),
-            ("fundamentals", self.fundamental_datasets),
-        ):
-            unknown = sorted(set(selected) - set(SELECTABLE_DATASETS[domain]))
-            if unknown:
-                raise ValueError(f"unsupported {domain} datasets: {unknown}")
-        for domain in ("daily", "fundamentals", "events", "macro", "text"):
-            if self.months_for(domain) <= 0:
-                raise ValueError(f"{domain}_months must be positive")
-        if self.intraday_trade_days <= 0:
-            raise ValueError("intraday_trade_days must be positive")
-        if self.screen_exclude_new_listed_days < 0:
-            raise ValueError("screen_exclude_new_listed_days must be >= 0")
-        unknown_boards = set(self.screen_boards) - set(BOARDS)
-        if unknown_boards:
-            raise ValueError(f"unknown screen_boards: {sorted(unknown_boards)}")
-        for low, high, label in (
-            (self.screen_min_circ_mv_yi, self.screen_max_circ_mv_yi, "screen_circ_mv_yi"),
-            (self.screen_min_price, self.screen_max_price, "screen_price"),
-        ):
-            if low is not None and high is not None and low > high:
-                raise ValueError(f"{label}: min must be <= max")
-
-    def months_for(self, domain: str) -> int:
-        overrides = {
-            "daily": self.daily_window_months,
-            "fundamentals": self.fundamentals_window_months,
-            "events": self.events_window_months,
-            "macro": self.macro_window_months,
-            "text": self.text_window_months,
-        }
-        if domain not in overrides:
-            raise ValueError(f"unknown snapshot window domain: {domain}")
-        return int(overrides[domain] if overrides[domain] is not None else self.window_months)
-
-    def window_start_for(self, decision_time: datetime, domain: str) -> pd.Timestamp:
-        return _window_start(decision_time, self.months_for(domain))
-
-    def to_record(self) -> dict[str, object]:
-        """The configuration's one record: what a PIT view cache binds, what
-        a run manifest and the Agent's facts show, and what a Paper account
-        stores. It names each domain's resolved window rather than the shared
-        base, so ``from_record`` rebuilds a configuration that builds the same
-        snapshots and has this same record."""
-
-        return {
-            "decision_windows": {
-                "daily_months": self.months_for("daily"),
-                "fundamentals_months": self.months_for("fundamentals"),
-                "events_months": self.months_for("events"),
-                "macro_months": self.months_for("macro"),
-                "text_months": self.months_for("text"),
-                "intraday_trade_days": self.intraday_trade_days,
-            },
-            "datasets": {
-                "events": list(self.events_datasets),
-                "macro": list(self.macro_datasets),
-                "text": list(self.text_datasets),
-                "fundamentals": list(self.fundamental_datasets),
-            },
-            "include_intraday": self.include_intraday,
-            "universe_screen": {
-                "exclude_st": self.screen_exclude_st,
-                "exclude_new_listed_days": self.screen_exclude_new_listed_days,
-                "min_circ_mv_yi": self.screen_min_circ_mv_yi,
-                "max_circ_mv_yi": self.screen_max_circ_mv_yi,
-                "min_price": self.screen_min_price,
-                "max_price": self.screen_max_price,
-                "boards": list(self.screen_boards),
-            },
-        }
-
-    @classmethod
-    def from_record(cls, record: object) -> SnapshotConfig:
-        """The configuration ``record`` names; a missing or unknown key at any
-        level fails. The daily window becomes the base and every other
-        domain's window is explicit."""
-
-        top = _record_section(record, "SnapshotConfig", _SNAPSHOT_RECORD_KEYS)
-        windows = _record_section(top["decision_windows"], "decision_windows", _WINDOW_RECORD_KEYS)
-        datasets = _record_section(top["datasets"], "datasets", ("events", "macro", "text", "fundamentals"))
-        screen = _record_section(top["universe_screen"], "universe_screen", _SCREEN_RECORD_KEYS)
-        return cls(
-            window_months=windows["daily_months"],
-            fundamentals_window_months=windows["fundamentals_months"],
-            events_window_months=windows["events_months"],
-            macro_window_months=windows["macro_months"],
-            text_window_months=windows["text_months"],
-            intraday_trade_days=windows["intraday_trade_days"],
-            events_datasets=tuple(datasets["events"]),
-            macro_datasets=tuple(datasets["macro"]),
-            text_datasets=tuple(datasets["text"]),
-            fundamental_datasets=tuple(datasets["fundamentals"]),
-            include_intraday=top["include_intraday"],
-            screen_exclude_st=screen["exclude_st"],
-            screen_exclude_new_listed_days=screen["exclude_new_listed_days"],
-            screen_min_circ_mv_yi=screen["min_circ_mv_yi"],
-            screen_max_circ_mv_yi=screen["max_circ_mv_yi"],
-            screen_min_price=screen["min_price"],
-            screen_max_price=screen["max_price"],
-            screen_boards=tuple(screen["boards"]),
-        )
-
-
-_SNAPSHOT_RECORD_KEYS = ("decision_windows", "datasets", "include_intraday", "universe_screen")
-_WINDOW_RECORD_KEYS = (
-    "daily_months",
-    "fundamentals_months",
-    "events_months",
-    "macro_months",
-    "text_months",
-    "intraday_trade_days",
-)
-_SCREEN_RECORD_KEYS = (
-    "exclude_st",
-    "exclude_new_listed_days",
-    "min_circ_mv_yi",
-    "max_circ_mv_yi",
-    "min_price",
-    "max_price",
-    "boards",
-)
-
-
-def _record_section(value: object, name: str, keys: tuple[str, ...]) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise TypeError(f"{name} record must be a JSON object")
-    missing = sorted(set(keys) - set(value))
-    unknown = sorted(set(value) - set(keys))
-    if missing or unknown:
-        raise ValueError(f"{name} record has missing keys {missing} and unknown keys {unknown}")
-    return value
+# One domain of a view: its name in the manifest, its file, the domains whose
+# results its build waits for, and the build. A build takes the screened codes
+# (None: screening is off) and those results, and returns the frame the driver
+# writes with the domain's manifest entry. In the frame's place the replay
+# minutes, which stream their file themselves, return its timings, and a
+# domain that writes no file returns None.
+ViewDomain = tuple[
+    str,
+    str,
+    tuple[str, ...],
+    Callable[[frozenset[str] | None, Mapping[str, DomainBuildResult]], tuple[object, dict[str, object]]],
+]
 
 
 @dataclass
@@ -543,7 +229,7 @@ class SnapshotBuilder:
                 fcntl.flock(fd, fcntl.LOCK_UN)
                 os.close(fd)
 
-    # ---- decision-input snapshot ----
+    # ---- the two views and their one driver ----
 
     def build_decision_snapshot(
         self,
@@ -551,222 +237,269 @@ class SnapshotBuilder:
         output_dir: str | Path,
         config: SnapshotConfig,
     ) -> dict[str, object]:
-        with self._raw_lake_guard() as raw_generation:
-            manifest = self._build_decision_snapshot_impl(
-                decision_time,
-                output_dir,
-                config,
-                raw_generation,
-            )
-        return manifest
-
-    def _build_decision_snapshot_impl(
-        self,
-        decision_time: datetime,
-        output_dir: str | Path,
-        config: SnapshotConfig,
-        raw_generation: dict[str, object] | None,
-    ) -> dict[str, object]:
         decision_time = decision_time if decision_time.tzinfo else decision_time.replace(tzinfo=CN_TZ)
         decision_time = decision_time.astimezone(CN_TZ)
-        daily_window_start = config.window_start_for(decision_time, "daily")
-        fundamentals_window_start = config.window_start_for(decision_time, "fundamentals")
-        events_window_start = config.window_start_for(decision_time, "events")
-        macro_window_start = config.window_start_for(decision_time, "macro")
-        text_window_start = config.window_start_for(decision_time, "text")
         output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        data_quality_warnings = self._domain_status_gates(config)
-        for domain, note in data_quality_warnings.items():
-            print(f"snapshot data-quality note [{domain}]: {note}")
-        domains: dict[str, dict[str, object]] = {}
-        profiles: dict[str, dict[str, object]] = {}
-        total_started = time.perf_counter()
-
-        # Research-universe screen: one decision-time set restricts every
-        # per-stock domain below (None = screening off, zero overhead).
-        screened = self._screened_codes(decision_time, config)
-
-        def build_daily(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            daily, meta = self._build_daily(decision_time, daily_window_start)
-            daily = self._apply_screen(daily, screened)
-            meta = {**meta, "rows": len(daily)}
-            profile = _write_with_profile(
-                output_dir / "daily.parquet", daily, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_intraday(completed: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            if config.include_intraday:
-                daily_meta = completed["daily"][0]
-                intraday, meta = self._build_intraday(decision_time, daily_meta["trade_dates"], config)
-                intraday = self._apply_screen(intraday, screened)
-                meta = {**meta, "rows": len(intraday)}
-            else:
-                intraday, meta = pd.DataFrame(), {"rows": 0, "datasets": [], "skipped": True}
-            profile = _write_with_profile(
-                output_dir / "intraday_1min.parquet", intraday, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_auction(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            auction, meta = self._build_auction(
-                daily_window_start.strftime("%Y%m%d"), decision_time.strftime("%Y%m%d")
-            )
-            auction = self._apply_screen(auction, screened)
-            if not auction.empty:
-                available_at = to_cn_timestamps(auction["available_at"])
-                auction = auction[available_at <= decision_time].reset_index(drop=True)
-                meta = {**meta, "rows": len(auction)}
-            profile = _write_with_profile(
-                output_dir / "auction.parquet", auction, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_fundamentals(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            if config.fundamental_datasets:
-                self.assert_fundamental_events_audited(
-                    fundamentals_window_start, tuple(config.fundamental_datasets)
-                )
-            nat_counts: dict[str, int] = {}
-            fundamentals = read_fundamental_events(
-                self.fundamental_events_root,
-                decision_time.isoformat(),
-                datasets=config.fundamental_datasets,
-                min_available_at=fundamentals_window_start.isoformat(),
-                require_partitions=bool(config.fundamental_datasets),
-                nat_counts=nat_counts,
-            )
-            # Resolved at the decision time: the first-seen gate is a replay column.
-            fundamentals = fundamentals.drop(columns=[FIRST_SEEN_COLUMN], errors="ignore")
-            fundamentals = self._apply_screen(fundamentals, screened)
-            fundamentals, dataset_columns = _apply_fundamental_exclusions(
-                fundamentals,
-                _fundamental_dataset_columns(self.raw_dir, tuple(config.fundamental_datasets)),
-            )
-            dataset_columns = _declare_present_inventory_columns(fundamentals, dataset_columns)
-            profile = _write_with_profile(
-                output_dir / "fundamentals.parquet",
-                fundamentals,
-                build_seconds=time.perf_counter() - started,
-            )
-            meta: dict[str, object] = {
-                "rows": len(fundamentals),
-                "datasets": list(config.fundamental_datasets),
-                "units": "source",
-                "dataset_columns": dataset_columns,
-            }
-            if nat_counts:
-                meta["unparseable_available_at_dropped"] = nat_counts
-            return meta, profile
-
-        def build_events(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            # Cold-built from the release for every decision: an earlier
-            # decision's rows would miss revisions that kept their available_at.
-            events, meta = self._build_available_at_domain(
-                config.events_datasets,
-                decision_time,
-                events_window_start,
-                forward_events=True,
-                screen=screened,
-            )
-            meta = {**meta, "rows": len(events)}
-            profile = _write_with_profile(
-                output_dir / "events.parquet", events, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_macro(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            macro, meta = self._build_available_at_domain(
-                config.macro_datasets, decision_time, macro_window_start, lifetime_registries=True
-            )
-            profile = _write_with_profile(
-                output_dir / "macro.parquet", macro, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_text(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            text_index, meta = self._build_text(config, decision_time, text_window_start, output_dir)
-            profile = _write_with_profile(
-                output_dir / "text_index.parquet", text_index, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_universe(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            universe = self._build_universe(decision_time, industry=True)
-            universe = self._apply_screen(universe, screened)
-            profile = _write_with_profile(
-                output_dir / "universe.parquet", universe, build_seconds=time.perf_counter() - started
-            )
-            return {"rows": len(universe)}, profile
-
-        # Ready tasks occupy worker slots in list order: text/macro before auction.
-        tasks: list[DomainBuildTask] = [
-            ("daily", (), build_daily),
-            ("intraday", ("daily",), build_intraday),
-            ("text", (), build_text),
-            ("macro", (), build_macro),
-            ("auction", (), build_auction),
-            ("fundamentals", (), build_fundamentals),
-            ("universe", (), build_universe),
-        ]
-        harvest = [
-            ("daily", "daily", "daily.parquet"),
-            ("auction", "auction", "auction.parquet"),
-            ("intraday", "intraday_1min", "intraday_1min.parquet"),
-            ("fundamentals", "fundamentals", "fundamentals.parquet"),
-            ("macro", "macro", "macro.parquet"),
-            ("text", "text", "text_index.parquet"),
-            ("universe", "universe", "universe.parquet"),
-        ]
-        if config.events_datasets:
-            tasks.append(("events", (), build_events))
-            harvest.append(("events", "events", "events.parquet"))
-        else:
-            domains["events"] = {"rows": 0, "datasets": [], "skipped": True}
-        task_results = _run_domain_tasks(tasks)
-        for task_name, domain_name, file_name in harvest:
-            domains[domain_name], profiles[file_name] = task_results[task_name]
-        domains["universe_screen"] = {
-            "active": screened is not None,
-            "codes": len(screened) if screened is not None else None,
-            "config": config.to_record()["universe_screen"],
+        starts = {
+            domain: config.window_start_for(decision_time, domain)
+            for domain in ("daily", "fundamentals", "events", "macro", "text")
         }
 
+        def daily(screened, _):
+            frame, meta = self._build_daily(decision_time, starts["daily"])
+            frame = apply_screen(frame, screened)
+            return frame, {**meta, "rows": len(frame)}
+
+        def intraday(screened, done):
+            if not config.include_intraday:
+                return pd.DataFrame(), {"rows": 0, "datasets": [], "skipped": True}
+            frame, meta = self._build_intraday(decision_time, done["daily"][0]["trade_dates"], config)
+            frame = apply_screen(frame, screened)
+            return frame, {**meta, "rows": len(frame)}
+
+        def auction(screened, _):
+            frame, meta = self._build_auction(starts["daily"].strftime("%Y%m%d"), decision_time.strftime("%Y%m%d"))
+            frame = apply_screen(frame, screened)
+            if not frame.empty:
+                frame = frame[to_cn_timestamps(frame["available_at"]) <= decision_time].reset_index(drop=True)
+                meta = {**meta, "rows": len(frame)}
+            return frame, meta
+
+        def fundamentals(screened, _):
+            if config.fundamental_datasets:
+                self.assert_fundamental_events_audited(starts["fundamentals"], tuple(config.fundamental_datasets))
+            frame, meta = self._build_fundamentals(
+                config, decision_time, starts["fundamentals"], screened, keep_first_seen=False
+            )
+            return frame, {**meta, "units": "source"}
+
+        def events(screened, _):
+            if not config.events_datasets:
+                return None, {"rows": 0, "datasets": [], "skipped": True}
+            # Cold-built from the release for every decision: an earlier
+            # decision's rows would miss revisions that kept their available_at.
+            return self._build_available_at_domain(
+                config.events_datasets, decision_time, starts["events"], forward_events=True, screen=screened
+            )
+
+        def macro(*_):
+            return self._build_available_at_domain(
+                config.macro_datasets, decision_time, starts["macro"], lifetime_registries=True
+            )
+
+        def text(*_):
+            return self._build_text(config, decision_time, starts["text"], output_dir)
+
+        def universe(screened, _):
+            frame = apply_screen(build_universe(self.raw_dir, decision_time, industry=True), screened)
+            return frame, {"rows": len(frame)}
+
+        with self._raw_lake_guard() as raw_generation:
+            data_quality_warnings = self._domain_status_gates(config)
+            for domain, note in data_quality_warnings.items():
+                print(f"snapshot data-quality note [{domain}]: {note}")
+            return self._build_view(
+                output_dir,
+                config,
+                decision_time,
+                raw_generation,
+                {
+                    "snapshot_id": new_id("snap"),
+                    "kind": "decision_input",
+                    "decision_time": decision_time.isoformat(),
+                    "window_start": starts["daily"].isoformat(),
+                    "window_months": config.months_for("daily"),
+                    "window_config": config.to_record()["decision_windows"],
+                    "domain_windows": {
+                        **{
+                            domain: {"window_start": start.isoformat(), "window_months": config.months_for(domain)}
+                            for domain, start in starts.items()
+                        },
+                        "intraday_1min": {"trade_days": config.intraday_trade_days},
+                    },
+                    "data_quality_warnings": data_quality_warnings,
+                },
+                # Ready builds take worker slots in this order: text and macro before auction.
+                [
+                    ("daily", "daily.parquet", (), daily),
+                    ("intraday_1min", "intraday_1min.parquet", ("daily",), intraday),
+                    ("text", "text_index.parquet", (), text),
+                    ("macro", "macro.parquet", (), macro),
+                    ("auction", "auction.parquet", (), auction),
+                    ("fundamentals", "fundamentals.parquet", (), fundamentals),
+                    ("universe", "universe.parquet", (), universe),
+                    ("events", "events.parquet", (), events),
+                ],
+            )
+
+    def build_replay_slot(
+        self,
+        start_date: str,
+        end_date: str,
+        output_dir: str | Path,
+        *,
+        label: str,
+        config: SnapshotConfig,
+        available_from: datetime,
+    ) -> dict[str, object]:
+        """Replay region data: daily bars plus the events/text/minutes/macro/
+        fundamentals published inside the period, every domain carrying row-level
+        ``available_at`` so the per-inference PIT view can expose each dataset at its
+        refresh node. Read only by backtest_tool; never PIT-filtered up front.
+        A domain the configuration selects nothing of is absent from the slot.
+
+        ``available_from`` is the slot's anchor, 23:59:59 of the calendar day
+        before the period. Rows published between that anchor and calendar
+        midnight of the period start — weekend/holiday news, events, macro —
+        belong to the replay's first pre-open refresh, so the availability floor
+        is the instant after the anchor, not period-start midnight. Rows stamped
+        at the anchor itself stay out: the decision snapshot already carries them
+        and the Timeview unions that snapshot with this slot. The universe
+        screen is the decision snapshot's too: evaluated at the anchor, frozen
+        across the period."""
+        output_dir = Path(output_dir)
+        start_key, end_key = yyyymmdd(start_date), yyyymmdd(end_date)
+        period_end = pd.Timestamp(end_key, tz=CN_TZ) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
+        anchor = pd.Timestamp(available_from)
+        if anchor.tzinfo is None:
+            anchor = anchor.tz_localize(CN_TZ)
+        window_floor = anchor + pd.Timedelta(nanoseconds=1)
+
+        def daily(screened, _):
+            sessions = self.store.trade_dates("daily")
+            if sessions and start_key > sessions[-1]:
+                # No session of the period has bars yet: a Paper book's first
+                # morning, whose slot opens on the session it decides. The
+                # slot keeps the columns of the last session's join, no row.
+                frame = self._daily_join(sessions[-1], sessions[-1]).iloc[0:0]
+            else:
+                frame = self._daily_join(start_key, end_key)
+            frame, conversions = normalize_daily_units(apply_screen(frame, screened))
+            frame = _stamp_daily_available_at(frame, self.contracts["daily"])
+            return frame, {"rows": len(frame), "unit_conversions": conversions}
+
+        def macro(*_):
+            return self._build_available_at_domain(
+                config.macro_datasets, period_end, window_floor, keep_first_seen=True
+            )
+
+        def fundamentals(screened, _):
+            # Not the formal PIT decision boundary: take fundamentals published
+            # inside the period without the audit status, so a slot still
+            # builds where a fundamental window happens to hold no events --
+            # but only where the store built every month of it.
+            _require_event_months(
+                self.fundamental_events_root,
+                tuple(config.fundamental_datasets),
+                window_floor,
+                period_end,
+                slot=f"{start_key}..{end_key}",
+            )
+            return self._build_fundamentals(config, period_end, window_floor, screened, keep_first_seen=True)
+
+        def events(screened, _):
+            return self._build_available_at_domain(
+                config.events_datasets, period_end, window_floor, screen=screened, keep_first_seen=True
+            )
+
+        def text(*_):
+            return self._build_text(config, period_end, window_floor, output_dir, keep_first_seen=True)
+
+        def minutes(screened, _):
+            meta, timings = self._write_minutes_range(
+                start_key, end_key, output_dir / "intraday_1min.parquet", screened
+            )
+            return timings, meta
+
+        def actions(*_):
+            return self._build_corporate_actions(start_key, end_key, period_end)
+
+        def auction(screened, _):
+            frame, meta = self._build_auction(start_key, end_key)
+            frame = apply_screen(frame, screened)
+            return frame, {**meta, "rows": len(frame)}
+
+        selected: list[tuple[object, ViewDomain]] = [
+            (config.include_intraday, ("intraday_1min", "intraday_1min.parquet", (), minutes)),
+            (config.events_datasets, ("events", "events.parquet", (), events)),
+            (config.text_datasets, ("text", "text_index.parquet", (), text)),
+            (True, ("daily", "daily.parquet", (), daily)),
+            (config.fundamental_datasets, ("fundamentals", "fundamentals.parquet", (), fundamentals)),
+            (config.macro_datasets, ("macro", "macro.parquet", (), macro)),
+            (True, ("corporate_actions", "corporate_actions.parquet", (), actions)),
+            (True, ("auction", "auction.parquet", (), auction)),
+        ]
+        with self._raw_lake_guard() as raw_generation:
+            return self._build_view(
+                output_dir,
+                config,
+                anchor.to_pydatetime(),
+                raw_generation,
+                {
+                    "snapshot_id": new_id("replay"),
+                    "kind": "replay_slot",
+                    "label": label,
+                    "period_start": start_key,
+                    "period_end": end_key,
+                    "available_from": anchor.isoformat(),
+                },
+                [domain for wanted, domain in selected if wanted],
+            )
+
+    def _build_view(
+        self,
+        output_dir: Path,
+        config: SnapshotConfig,
+        anchor: datetime,
+        raw_generation: dict[str, object] | None,
+        head: dict[str, object],
+        domains: list[ViewDomain],
+    ) -> dict[str, object]:
+        """Build one view into ``output_dir``: screen the universe at
+        ``anchor``, run every domain's build on the worker pool and write its
+        frame, then write the manifest (``head`` plus what was built) once
+        every written column classifies in the unit registry."""
+        output_dir.mkdir(parents=True, exist_ok=True)
+        total_started = time.perf_counter()
+        # One set, evaluated at the anchor, restricts every per-stock domain.
+        screened = screened_codes(self.store, anchor, config)
+
+        def task(file_name: str, build) -> Callable[[Mapping[str, DomainBuildResult]], DomainBuildResult]:
+            def run(done: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
+                started = time.perf_counter()
+                built, meta = build(screened, done)
+                if isinstance(built, pd.DataFrame):
+                    built = _write_with_profile(
+                        output_dir / file_name, built, build_seconds=time.perf_counter() - started
+                    )
+                return meta, built
+
+            return run
+
+        results = _run_domain_tasks(
+            [(name, after, task(file_name, build)) for name, file_name, after, build in domains]
+        )
         manifest = {
-            "snapshot_id": new_id("snap"),
-            "kind": "decision_input",
+            **head,
             "created_at": utc_now("auto"),
-            "decision_time": decision_time.isoformat(),
-            "window_start": daily_window_start.isoformat(),
-            "window_months": config.months_for("daily"),
-            "window_config": config.to_record()["decision_windows"],
-            "domain_windows": {
-                "daily": {"window_start": daily_window_start.isoformat(), "window_months": config.months_for("daily")},
-                "fundamentals": {"window_start": fundamentals_window_start.isoformat(), "window_months": config.months_for("fundamentals")},
-                "events": {"window_start": events_window_start.isoformat(), "window_months": config.months_for("events")},
-                "macro": {"window_start": macro_window_start.isoformat(), "window_months": config.months_for("macro")},
-                "text": {"window_start": text_window_start.isoformat(), "window_months": config.months_for("text")},
-                "intraday_1min": {"trade_days": config.intraday_trade_days},
+            "domains": {
+                **{name: meta for name, (meta, _) in results.items()},
+                "universe_screen": {
+                    "active": screened is not None,
+                    "codes": len(screened) if screened is not None else None,
+                    "config": config.to_record()["universe_screen"],
+                },
             },
-            "domains": domains,
-            "data_quality_warnings": data_quality_warnings,
             "raw_generation": _raw_generation_identity(raw_generation),
             "build_profile": {
                 "total_seconds": round(time.perf_counter() - total_started, 3),
-                "domains": profiles,
+                "domains": {
+                    file_name: results[name][1]
+                    for name, file_name, _, _ in domains
+                    if results[name][1] is not None
+                },
             },
         }
-        # Every column in every written file must classify in the unit
-        # registry before the snapshot becomes consumable.
         validate_snapshot_units(output_dir, manifest)
         _write_manifest(output_dir, manifest)
         return manifest
@@ -912,242 +645,6 @@ class SnapshotBuilder:
             return  # nothing to load; require_partitions fails the build explicitly
         if len(audited_start) < 6 or not audited_start[:6].isdigit() or audited_start[:6] > first_needed_month:
             raise FundamentalAuditScopeError(audited_start, first_needed_month, self.fundamental_events_status)
-
-    # ---- replay slot (valid/test region; not PIT-filtered) ----
-
-    def build_replay_slot(
-        self,
-        start_date: str,
-        end_date: str,
-        output_dir: str | Path,
-        *,
-        label: str,
-        config: SnapshotConfig,
-        available_from: datetime,
-    ) -> dict[str, object]:
-        """Replay region data: daily bars plus the events/text/minutes/macro/
-        fundamentals published inside the period, every domain carrying row-level
-        ``available_at`` so the per-inference PIT view can expose each dataset at its
-        refresh node. Read only by backtest_tool; never PIT-filtered up front.
-
-        ``available_from`` is the slot's anchor, 23:59:59 of the calendar day
-        before the period. Rows published between that anchor and calendar
-        midnight of the period start — weekend/holiday news, events, macro —
-        belong to the replay's first pre-open refresh, so the availability floor
-        is the instant after the anchor, not period-start midnight. Rows stamped
-        at the anchor itself stay out: the decision snapshot already carries them
-        and the Timeview unions that snapshot with this slot."""
-        with self._raw_lake_guard() as raw_generation:
-            manifest = self._build_replay_slot_impl(
-                start_date, end_date, output_dir, label, config, raw_generation, available_from
-            )
-        return manifest
-
-    def _build_replay_slot_impl(
-        self,
-        start_date: str,
-        end_date: str,
-        output_dir: str | Path,
-        label: str,
-        config: SnapshotConfig,
-        raw_generation: dict[str, object] | None,
-        available_from: datetime,
-    ) -> dict[str, object]:
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        start_key, end_key = yyyymmdd(start_date), yyyymmdd(end_date)
-        period_end = pd.Timestamp(end_key, tz=CN_TZ) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
-        anchor = pd.Timestamp(available_from)
-        if anchor.tzinfo is None:
-            anchor = anchor.tz_localize(CN_TZ)
-        # Availability floor for the published-inside-the-period domains:
-        # strictly after the anchor. The decision snapshot already carries
-        # every row with available_at <= anchor and the Timeview unions it
-        # with this slot, so an inclusive floor published every anchor-stamped
-        # row twice.
-        window_floor = anchor + pd.Timedelta(nanoseconds=1)
-        domains: dict[str, dict[str, object]] = {}
-        profiles: dict[str, dict[str, object]] = {}
-        total_started = time.perf_counter()
-
-        # Same screened set the agent's decision snapshot used: anchored strictly
-        # BEFORE the period, frozen across it (no intra-period re-screening).
-        screened = self._screened_codes(anchor.to_pydatetime(), config)
-
-        def build_daily(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            sessions = self.store.trade_dates("daily")
-            if sessions and start_key > sessions[-1]:
-                # No session of the period has bars yet: a Paper book's first
-                # morning, whose slot opens on the session it decides. The
-                # slot keeps the columns of the last session's join, no row.
-                daily = self._daily_join(sessions[-1], sessions[-1]).iloc[0:0]
-            else:
-                daily = self._daily_join(start_key, end_key)
-            daily = self._apply_screen(daily, screened)
-            daily, conversions = normalize_daily_units(daily)
-            daily = _stamp_daily_available_at(daily, self.contracts["daily"])
-            profile = _write_with_profile(
-                output_dir / "daily.parquet", daily, build_seconds=time.perf_counter() - started
-            )
-            return {"rows": len(daily), "unit_conversions": conversions}, profile
-
-        def build_macro(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            macro, meta = self._build_available_at_domain(
-                config.macro_datasets, period_end, window_floor, keep_first_seen=True
-            )
-            profile = _write_with_profile(
-                output_dir / "macro.parquet", macro, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_fundamentals(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            # Not the formal PIT decision boundary: take fundamentals published
-            # inside the period without the audit status, so a slot still
-            # builds where a fundamental window happens to hold no events --
-            # but only where the store built every month of it.
-            _require_event_months(
-                self.fundamental_events_root,
-                tuple(config.fundamental_datasets),
-                window_floor,
-                period_end,
-                slot=f"{start_key}..{end_key}",
-            )
-            nat_counts: dict[str, int] = {}
-            fundamentals = read_fundamental_events(
-                self.fundamental_events_root,
-                period_end.isoformat(),
-                datasets=config.fundamental_datasets,
-                min_available_at=window_floor.isoformat(),
-                require_partitions=False,
-                nat_counts=nat_counts,
-            )
-            fundamentals = self._apply_screen(fundamentals, screened)
-            fundamentals, dataset_columns = _apply_fundamental_exclusions(
-                fundamentals,
-                _fundamental_dataset_columns(self.raw_dir, tuple(config.fundamental_datasets)),
-            )
-            dataset_columns = _declare_present_inventory_columns(fundamentals, dataset_columns)
-            if FIRST_SEEN_COLUMN in fundamentals.columns:
-                # The Timeview's gate column: a first-seen time any dataset's rows may carry.
-                dataset_columns = {dataset: [*columns, FIRST_SEEN_COLUMN] for dataset, columns in dataset_columns.items()}
-            profile = _write_with_profile(
-                output_dir / "fundamentals.parquet", fundamentals, build_seconds=time.perf_counter() - started
-            )
-            meta: dict[str, object] = {
-                "rows": len(fundamentals),
-                "datasets": list(config.fundamental_datasets),
-                "dataset_columns": dataset_columns,
-            }
-            if nat_counts:
-                meta["unparseable_available_at_dropped"] = nat_counts
-            return meta, profile
-
-        def build_events(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            events, meta = self._build_available_at_domain(
-                config.events_datasets, period_end, window_floor, screen=screened, keep_first_seen=True
-            )
-            meta = {**meta, "rows": len(events)}
-            profile = _write_with_profile(
-                output_dir / "events.parquet", events, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_text(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            text_index, meta = self._build_text(config, period_end, window_floor, output_dir, keep_first_seen=True)
-            profile = _write_with_profile(
-                output_dir / "text_index.parquet", text_index, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_minutes(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            meta, profile = self._write_minutes_range(
-                start_key,
-                end_key,
-                output_dir / "intraday_1min.parquet",
-                screened,
-            )
-            return meta, profile
-
-        def build_actions(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            actions, meta = self._build_corporate_actions(start_key, end_key, period_end)
-            profile = _write_with_profile(
-                output_dir / "corporate_actions.parquet", actions, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        def build_auction(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
-            started = time.perf_counter()
-            auction, meta = self._build_auction(start_key, end_key)
-            auction = self._apply_screen(auction, screened)
-            meta = {**meta, "rows": len(auction)}
-            profile = _write_with_profile(
-                output_dir / "auction.parquet", auction, build_seconds=time.perf_counter() - started
-            )
-            return meta, profile
-
-        tasks: list[DomainBuildTask] = []
-        if config.include_intraday:
-            tasks.append(("minutes", (), build_minutes))
-        if config.events_datasets:
-            tasks.append(("events", (), build_events))
-        if config.text_datasets:
-            tasks.append(("text", (), build_text))
-        tasks.append(("daily", (), build_daily))
-        if config.fundamental_datasets:
-            tasks.append(("fundamentals", (), build_fundamentals))
-        if config.macro_datasets:
-            tasks.append(("macro", (), build_macro))
-        tasks.extend(
-            [
-                ("actions", (), build_actions),
-                ("auction", (), build_auction),
-            ]
-        )
-        task_results = _run_domain_tasks(tasks)
-        for task_name, domain_name, file_name in (
-            ("daily", "daily", "daily.parquet"),
-            ("macro", "macro", "macro.parquet"),
-            ("fundamentals", "fundamentals", "fundamentals.parquet"),
-            ("events", "events", "events.parquet"),
-            ("text", "text", "text_index.parquet"),
-            ("minutes", "intraday_1min", "intraday_1min.parquet"),
-            ("actions", "corporate_actions", "corporate_actions.parquet"),
-            ("auction", "auction", "auction.parquet"),
-        ):
-            if task_name in task_results:
-                domains[domain_name], profiles[file_name] = task_results[task_name]
-        domains["universe_screen"] = {
-            "active": screened is not None,
-            "codes": len(screened) if screened is not None else None,
-            "config": config.to_record()["universe_screen"],
-        }
-
-        manifest = {
-            "snapshot_id": new_id("replay"),
-            "kind": "replay_slot",
-            "label": label,
-            "created_at": utc_now("auto"),
-            "period_start": start_key,
-            "period_end": end_key,
-            "available_from": anchor.isoformat(),
-            "domains": domains,
-            "raw_generation": _raw_generation_identity(raw_generation),
-            "build_profile": {
-                "total_seconds": round(time.perf_counter() - total_started, 3),
-                "domains": profiles,
-            },
-        }
-        # Every column in every written file must classify in the unit
-        # registry before the snapshot becomes consumable.
-        validate_snapshot_units(output_dir, manifest)
-        _write_manifest(output_dir, manifest)
-        return manifest
 
     _AUCTION_COLUMNS = (
         "ts_code", "trade_date", "session", "price", "vol", "amount", "pre_close",
@@ -1428,7 +925,7 @@ class SnapshotBuilder:
             frame = pd.read_parquet(source_path)
             if not frame.empty:
                 frame = apply_open_auction_correction(frame)
-            frame = self._apply_screen(frame, screened)
+            frame = apply_screen(frame, screened)
             return source_path, frame, time.perf_counter() - started
 
         try:
@@ -1637,6 +1134,47 @@ class SnapshotBuilder:
         }
         return minute, meta
 
+    def _build_fundamentals(
+        self,
+        config: SnapshotConfig,
+        cutoff: datetime,
+        floor: pd.Timestamp,
+        screened: frozenset[str] | None,
+        *,
+        keep_first_seen: bool,
+    ) -> tuple[pd.DataFrame, dict[str, object]]:
+        """The PIT fundamental events available from ``floor`` through
+        ``cutoff``. A decision view resolves the first-seen time at its cutoff;
+        a replay slot keeps it (``keep_first_seen``) for the Timeview to gate on."""
+        datasets = tuple(config.fundamental_datasets)
+        nat_counts: dict[str, int] = {}
+        fundamentals = read_fundamental_events(
+            self.fundamental_events_root,
+            cutoff.isoformat(),
+            datasets=datasets,
+            min_available_at=floor.isoformat(),
+            require_partitions=True,
+            nat_counts=nat_counts,
+        )
+        if not keep_first_seen:
+            fundamentals = fundamentals.drop(columns=[FIRST_SEEN_COLUMN], errors="ignore")
+        fundamentals = apply_screen(fundamentals, screened)
+        fundamentals, dataset_columns = _apply_fundamental_exclusions(
+            fundamentals, _fundamental_dataset_columns(self.raw_dir, datasets)
+        )
+        dataset_columns = _declare_present_inventory_columns(fundamentals, dataset_columns)
+        if FIRST_SEEN_COLUMN in fundamentals.columns:
+            # The Timeview's gate column: a first-seen time any dataset's rows may carry.
+            dataset_columns = {dataset: [*columns, FIRST_SEEN_COLUMN] for dataset, columns in dataset_columns.items()}
+        meta: dict[str, object] = {
+            "rows": len(fundamentals),
+            "datasets": list(datasets),
+            "dataset_columns": dataset_columns,
+        }
+        if nat_counts:
+            meta["unparseable_available_at_dropped"] = nat_counts
+        return fundamentals, meta
+
     def _build_available_at_domain(
         self,
         datasets: tuple[str, ...],
@@ -1694,7 +1232,7 @@ class SnapshotBuilder:
             # the window (a ~19M-row union spent hours in one frame[mask]).
             rows_before_screen = len(rows)
             started = time.perf_counter()
-            rows = self._apply_screen(rows, screen)
+            rows = apply_screen(rows, screen)
             screen_seconds = time.perf_counter() - started
             schema = None
             frame = None
@@ -2000,178 +1538,6 @@ class SnapshotBuilder:
         meta = {"rows": len(index), "datasets": list(config.text_datasets), "library_dir": "text_library"}
         return index, meta
 
-    def _screened_codes(self, decision_time: datetime, config: SnapshotConfig) -> frozenset[str] | None:
-        """Research-universe screen, evaluated with decision-time knowledge only.
-
-        Returns None when screening is off. ST status comes from the as-of name
-        (namechange), listing age from stock_basic list_date, cap/price bands
-        from the latest daily_basic row at or before the anchor day. Codes with
-        a missing attribute fail closed for that filter (an unnamed or unpriced
-        code cannot prove eligibility)."""
-        if not config.screening_active():
-            return None
-        universe = self._build_universe(decision_time, industry=False)
-        day = decision_time.strftime("%Y%m%d")
-        keep = universe[["ts_code"]].copy()
-        keep["name"] = universe.get("name")
-        keep["list_date"] = universe.get("list_date")
-        if config.screen_exclude_st:
-            names = keep["name"].fillna("").astype(str).str.upper()
-            keep = keep[(names != "") & ~names.str.contains("ST")]
-        if config.screen_exclude_new_listed_days > 0:
-            cutoff = (decision_time - timedelta(days=config.screen_exclude_new_listed_days)).strftime("%Y%m%d")
-            listed = keep["list_date"].fillna("").astype(str)
-            keep = keep[(listed != "") & (listed <= cutoff)]
-        if config.screen_boards:
-            keep = keep[keep["ts_code"].astype(str).map(board_of).isin(config.screen_boards)]
-        needs_basic = any(
-            value is not None
-            for value in (config.screen_min_circ_mv_yi, config.screen_max_circ_mv_yi,
-                          config.screen_min_price, config.screen_max_price)
-        )
-        if needs_basic:
-            contract = self.contracts["daily_basic"]
-            basic_dates = [
-                d
-                for d in self.store.trade_dates("daily_basic")
-                if d <= day and contract.available_at(datetime.strptime(d, "%Y%m%d").date()) <= decision_time  # noqa: DTZ007 - calendar date, no time of day
-            ]
-            if not basic_dates:
-                raise FileNotFoundError(f"universe screening needs a daily_basic partition at or before {day}")
-            basic = self.store.read_trade_date("daily_basic", basic_dates[-1], columns=["ts_code", "close", "circ_mv"])
-            keep = keep.merge(basic, on="ts_code", how="left")
-            circ_mv_yi = pd.to_numeric(keep["circ_mv"], errors="coerce") / 1e4  # 万元 -> 亿元
-            close = pd.to_numeric(keep["close"], errors="coerce")
-            if config.screen_min_circ_mv_yi is not None:
-                keep = keep[circ_mv_yi.reindex(keep.index) >= config.screen_min_circ_mv_yi]
-            if config.screen_max_circ_mv_yi is not None:
-                keep = keep[circ_mv_yi.reindex(keep.index) <= config.screen_max_circ_mv_yi]
-            if config.screen_min_price is not None:
-                keep = keep[close.reindex(keep.index) >= config.screen_min_price]
-            if config.screen_max_price is not None:
-                keep = keep[close.reindex(keep.index) <= config.screen_max_price]
-        screened = frozenset(keep["ts_code"].astype(str))
-        if not screened:
-            raise ValueError(
-                "universe screening left ZERO eligible codes at the decision anchor - "
-                "loosen the screen_* configuration (this would otherwise surface later "
-                "as an empty replay region)"
-            )
-        return screened
-
-    @staticmethod
-    def _apply_screen(frame: pd.DataFrame, allowed: frozenset[str] | None) -> pd.DataFrame:
-        """Restrict per-stock rows to the screened set.
-
-        Only A-share-coded rows (``\\d{6}.SH/.SZ/.BJ``) are subject to the screen:
-        concept/industry/index rows (``881xxx.TI``, ``BKxxxx.DC``, ``000242.KP``,
-        null ts_code, ...) are market-level context that no stock screen can
-        legitimately empty — screening them against a stock universe silently
-        deleted whole sentiment datasets."""
-        if allowed is None or frame.empty or "ts_code" not in frame.columns:
-            return frame
-        codes = frame["ts_code"].astype(str)
-        is_stock = codes.str.match(r"\d{6}\.(?:SH|SZ|BJ)$")
-        return frame[~is_stock | codes.isin(allowed)].reset_index(drop=True)
-
-    def _build_universe(self, decision_time: datetime, *, industry: bool) -> pd.DataFrame:
-        """Stocks listed as of the decision day (delistings after it included),
-        with their Shenwan level-1 industry when ``industry`` (the decision
-        view's universe; the screen reads names and listing dates only).
-
-        Building from the current L partition alone would drop names delisted
-        later than the decision day and inject survivorship bias. Point-in-time
-        columns: ``name`` is the name in force at the decision day
-        (``names_as_of``), and ``delist_date`` is dropped after filtering --
-        every survivor's delisting is after the decision day, i.e. future
-        information.
-        """
-        day = decision_time.strftime("%Y%m%d")
-        frames = []
-        for status in ("L", "D", "P"):
-            path = self.raw_dir / "stock_basic" / f"list_status={status}.parquet"
-            if path.exists():
-                frames.append(pd.read_parquet(path))
-        if not frames:
-            raise FileNotFoundError(f"missing stock_basic partitions under {self.raw_dir / 'stock_basic'}")
-        basic = pd.concat(frames, ignore_index=True)
-        keep = [col for col in ("ts_code", "exchange", "list_date", "delist_date", "market") if col in basic.columns]
-        universe = basic[keep].copy()
-        universe["ts_code"] = universe["ts_code"].astype(str)
-        universe = universe.drop_duplicates("ts_code", keep="first")
-        if "list_date" in universe.columns:
-            universe = universe[universe["list_date"].fillna("").astype(str) <= day]
-        if "delist_date" in universe.columns:
-            delist = universe["delist_date"].fillna("").astype(str)
-            universe = universe[(delist == "") | (delist == "None") | (delist > day)]
-            universe = universe.drop(columns=["delist_date"])
-        names = names_as_of(pd.read_parquet(self.raw_dir / "namechange" / "namechange.parquet"), day)
-        universe = universe.merge(names[["ts_code", "name"]], on="ts_code", how="left")
-        if industry:
-            universe = universe.merge(self._industry_membership(day), on="ts_code", how="left")
-        return universe.reset_index(drop=True)
-
-    def _industry_membership(self, decision_day: str) -> pd.DataFrame:
-        """As-of SW level-1 membership: in_date <= decision day < out_date.
-
-        Decision days before the SW2021 index switch use the frozen SW2014
-        membership (legacy index_member partitions) so each day is classified
-        by the scheme the market actually used then; later days use the
-        SW2021 scheme (index_member_all partitions). A day the stored
-        membership does not classify is refused (``IndustryMembershipError``)
-        rather than served empty."""
-        if decision_day < SW2021_EFFECTIVE_DAY:
-            membership = self._sw2014_membership(decision_day)
-            source = "index_member with index_classify/src=SW2014"
-        else:
-            membership = self._sw2021_membership(decision_day)
-            source = "index_member_all"
-        if membership.empty:
-            raise IndustryMembershipError(
-                f"the Shenwan membership ({source} under {self.raw_dir}) "
-                f"classifies no stock on {decision_day}: every "
-                "holding would read as unclassified. Download the membership."
-            )
-        return membership
-
-    def _sw2021_membership(self, decision_day: str) -> pd.DataFrame:
-        dataset_dir = self.raw_dir / "index_member_all"
-        if not dataset_dir.exists():
-            return pd.DataFrame()
-        frames = []
-        for path in sorted(dataset_dir.glob("l1_code=*.parquet")):
-            frame = pd.read_parquet(path)
-            cols = [col for col in ("ts_code", "l1_code", "l1_name", "in_date", "out_date") if col in frame.columns]
-            if "ts_code" in cols:
-                frames.append(frame[cols])
-        if not frames:
-            return pd.DataFrame()
-        merged = _membership_as_of(concat_rows(frames), decision_day)
-        return merged.drop_duplicates("ts_code", keep="last")[
-            [col for col in ("ts_code", "l1_code", "l1_name") if col in merged.columns]
-        ]
-
-    def _sw2014_membership(self, decision_day: str) -> pd.DataFrame:
-        dataset_dir = self.raw_dir / "index_member"
-        classify_path = self.raw_dir / "index_classify" / "src=SW2014.parquet"
-        if not dataset_dir.exists() or not classify_path.exists():
-            return pd.DataFrame()
-        frames = [
-            pd.read_parquet(path, columns=["index_code", "con_code", "in_date", "out_date"])
-            for path in sorted(dataset_dir.glob("l1_code=*.parquet"))
-        ]
-        if not frames:
-            return pd.DataFrame()
-        merged = _membership_as_of(concat_rows(frames), decision_day)
-        classify = pd.read_parquet(classify_path, columns=["index_code", "industry_name", "level"])
-        names = classify.loc[classify["level"].astype(str) == "L1", ["index_code", "industry_name"]]
-        merged = merged.merge(names, on="index_code", how="left")
-        merged = merged.rename(columns={"con_code": "ts_code", "index_code": "l1_code", "industry_name": "l1_name"})
-        return merged.drop_duplicates("ts_code", keep="last")[["ts_code", "l1_code", "l1_name"]]
-
-
-SW2021_EFFECTIVE_DAY = "20211213"  # Shenwan indices switched to the 2021 classification on this day
-
 
 # The cninfo announcement id in an anns_d url: ``announcementId=N`` on the
 # detail page, ``finalpage/<date>/N.PDF`` (also .pdf/.JPG) on the file server.
@@ -2279,31 +1645,6 @@ def _require_event_months(
             "today; a month before that start_date needs the job's start_date moved "
             "to it first."
         )
-
-
-def names_as_of(namechange: pd.DataFrame, day: str | pd.Series) -> pd.DataFrame:
-    """The ``namechange`` row of each code in force on ``day`` (``YYYYMMDD``,
-    or a Series giving each row its own day): of its rows announced and
-    started by that day, the one that started last. A row without an
-    announcement date counts from its start.
-
-    namechange carries every code's listing name, so a code without a row is
-    a data gap; the current stock_basic name is never a fallback, as it may be
-    a rename the market had not seen on the day."""
-    announced = namechange["ann_date"].isna() | namechange["ann_date"].astype(str).str.strip().le(day)
-    rows = namechange[announced & namechange["start_date"].astype(str).le(day)]
-    return rows.sort_values("start_date", kind="stable").drop_duplicates("ts_code", keep="last")
-
-
-def _membership_as_of(merged: pd.DataFrame, decision_day: str) -> pd.DataFrame:
-    """The as-of membership rule shared by both SW vintages:
-    in_date <= decision day < out_date; the latest in_date wins on dedup."""
-    if "in_date" in merged.columns:
-        merged = merged[merged["in_date"].fillna("").astype(str) <= decision_day]
-    if "out_date" in merged.columns:
-        out_date = merged["out_date"].fillna("").astype(str)
-        merged = merged[(out_date == "") | (out_date == "None") | (out_date > decision_day)]
-    return merged.sort_values("in_date" if "in_date" in merged.columns else "ts_code")
 
 
 def _stamp_daily_available_at(daily: pd.DataFrame, contract) -> pd.DataFrame:
@@ -2427,11 +1768,6 @@ def _padding_dtype(dataset: str, field: pa.Field) -> str:
         f"{dataset}.{field.name}: no padding dtype for Arrow type {field.type} "
         "that matches what the rows path would write"
     )
-
-
-def _window_start(decision_time: datetime, months: int) -> pd.Timestamp:
-    window_start = (pd.Timestamp(decision_time) - pd.DateOffset(months=months)).tz_localize(None)
-    return window_start.tz_localize(CN_TZ)
 
 
 def load_snapshot_manifest(snapshot_dir: str | Path) -> dict[str, object]:

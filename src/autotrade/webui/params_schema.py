@@ -18,8 +18,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from autotrade.common.records import read_json_object
-from autotrade.environment.data.contracts import BENCHMARK_INDEXES
-from autotrade.environment.data.snapshot import DEFAULT_DATASETS, SELECTABLE_DATASETS
+from autotrade.environment.data.contracts import BENCHMARK_INDEXES, SELECTABLE_DATASETS
+from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS
 from autotrade.environment.llm.model_profiles import LLM_KEYS, MODEL_CHOICES
 from autotrade.environment.llm.openai_compatible import REASONING_EFFORTS
 from autotrade.pipelines.config import (

@@ -16,17 +16,20 @@ import pyarrow.parquet as pq
 import pytest
 
 from autotrade.environment.data import snapshot as snapshot_module
+from autotrade.environment.data.contracts import SELECTABLE_DATASETS
 from autotrade.environment.data.fundamental_events import read_fundamental_events
 from autotrade.environment.data.intraday_bars import aggregate_intraday_bars
 from autotrade.environment.data.snapshot import (
-    DEFAULT_DATASETS,
-    SELECTABLE_DATASETS,
     DividendHistoryError,
     FundamentalCoverageError,
-    IndustryMembershipError,
     SnapshotBuilder,
-    SnapshotConfig,
     load_snapshot_manifest,
+)
+from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS, SnapshotConfig
+from autotrade.environment.data.universe import (
+    IndustryMembershipError,
+    apply_screen,
+    industry_membership,
 )
 from autotrade.environment.replay.timeview import ReplayRows, Timeview
 from autotrade.pipelines.calendar import anchor_before
@@ -395,18 +398,17 @@ class SnapshotBuilderTest(unittest.TestCase):
                 {"l1_code": "801960.SI", "l1_name": "石油石化", "ts_code": "600456.SH", "in_date": "20230101", "out_date": None},
             ]).to_parquet(raw / "index_member_all" / "l1_code=801950.SI.parquet", index=False)
 
-            builder = SnapshotBuilder(raw, Path(tmp) / "missing_events")
-            before = builder._industry_membership("20180702")
+            before = industry_membership(raw, "20180702")
             self.assertEqual(before.iloc[0]["l1_code"], "801020.SI")
             self.assertEqual(before.iloc[0]["l1_name"], "采掘")
             # The last pre-switch day still classifies from the SW2014 row that
             # closes on the switch day itself (out_date exclusive).
-            last_old_day = builder._industry_membership("20211212")
+            last_old_day = industry_membership(raw, "20211212")
             self.assertEqual(last_old_day.iloc[0]["l1_code"], "801020.SI")
-            after = builder._industry_membership("20211213")
+            after = industry_membership(raw, "20211213")
             self.assertEqual(dict(zip(after["ts_code"], after["l1_code"])),
                              {"600123.SH": "801950.SI", "600456.SH": "801950.SI"})
-            moved = builder._industry_membership("20240101")
+            moved = industry_membership(raw, "20240101")
             self.assertEqual(dict(zip(moved["ts_code"], moved["l1_code"])),
                              {"600123.SH": "801950.SI", "600456.SH": "801960.SI"})
             # A day the stored membership classifies nobody on, and a lake
@@ -415,11 +417,10 @@ class SnapshotBuilderTest(unittest.TestCase):
             with self.assertRaisesRegex(
                 IndustryMembershipError, r"classifies no stock on 20110103: .* Download the membership\.$"
             ):
-                builder._industry_membership("20110103")
-            bare = SnapshotBuilder(Path(tmp) / "bare_raw", Path(tmp) / "missing_events")
+                industry_membership(raw, "20110103")
             for day in ("20180702", "20240101"):
                 with self.assertRaisesRegex(IndustryMembershipError, f"classifies no stock on {day}"):
-                    bare._industry_membership(day)
+                    industry_membership(Path(tmp) / "bare_raw", day)
 
     def test_empty_auction_builder_writes_canonical_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -866,8 +867,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertTrue(set(slot_daily["ts_code"].astype(str)) <= {"000001.SZ"})
 
     def test_apply_screen_passes_index_level_rows(self):
-        from autotrade.environment.data.snapshot import SnapshotBuilder
-
         frame = pd.DataFrame(
             [
                 {"ts_code": "000001.SZ", "v": 1},   # screened stock, allowed
@@ -878,7 +877,7 @@ class SnapshotBuilderTest(unittest.TestCase):
                 {"ts_code": None, "v": 6},           # market-level row
             ]
         )
-        kept = SnapshotBuilder._apply_screen(frame, frozenset({"000001.SZ"}))
+        kept = apply_screen(frame, frozenset({"000001.SZ"}))
         self.assertEqual(set(kept["v"]), {1, 3, 4, 5, 6})
 
     def test_replay_slot_available_from_floors_pre_period_rows(self):
@@ -2741,6 +2740,9 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertFalse((out / "events.parquet").exists())
             manifest = load_snapshot_manifest(out)
             self.assertTrue(manifest["domains"]["events"].get("skipped"))
+            # A domain without a file has no file timings either.
+            self.assertNotIn("events.parquet", manifest["build_profile"]["domains"])
+            self.assertIn("intraday_1min.parquet", manifest["build_profile"]["domains"])
 
     def test_forward_unlock_events_survive_the_decision_window(self):
         # IPO lockups announce years ahead: windowing on announcement recency

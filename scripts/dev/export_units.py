@@ -24,9 +24,9 @@ from _bootstrap import add_repo_src
 
 add_repo_src(__file__)
 
-from autotrade.environment.data.snapshot import (
+from autotrade.environment.data.contracts import SELECTABLE_DATASETS
+from autotrade.environment.data.snapshot_config import (
     DEFAULT_DATASETS,
-    SELECTABLE_DATASETS,
     SNAPSHOT_EXCLUDED_COLUMNS,
 )
 from autotrade.environment.data.units import (

@@ -32,7 +32,7 @@ from autotrade.environment.data.contracts import (
     TEXT_DATASET_REFRESH_NODES,
     node_visible_cutoff,
 )
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 
 from .engine import PaperTitlesNotLanded
 

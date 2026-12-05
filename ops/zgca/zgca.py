@@ -226,9 +226,12 @@ def release_exclusions(provider: dict[str, object]) -> list[str]:
     """
 
     _with_project_src()
-    from autotrade.environment.data.contracts import INTRADAY_BARS_DATASETS
+    from autotrade.environment.data.contracts import (
+        INTRADAY_BARS_DATASETS,
+        SELECTABLE_DATASETS,
+    )
     from autotrade.environment.data.intraday_flow import MINUTE_DATASET
-    from autotrade.environment.data.snapshot import SELECTABLE_DATASETS, SnapshotConfig
+    from autotrade.environment.data.snapshot_config import SnapshotConfig
     from autotrade.pipelines.pit_backend import required_release_raw_datasets
 
     record = provider["snapshot_config"]

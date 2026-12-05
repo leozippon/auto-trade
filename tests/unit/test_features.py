@@ -1052,7 +1052,7 @@ class UnitRegistryProjectionTest(unittest.TestCase):
             self.assertIsNone(record["source_unit"], column)
 
     def test_registry_structure_and_selectable_dataset_coverage(self):
-        from autotrade.environment.data.snapshot import SELECTABLE_DATASETS
+        from autotrade.environment.data.contracts import SELECTABLE_DATASETS
         from autotrade.environment.data.units import (
             FIELD_RULES,
             NO_NUMERIC_DATASETS,
@@ -1090,7 +1090,7 @@ class UnitRegistryProjectionTest(unittest.TestCase):
                 self.assertEqual({rule.file for rule in rules}, {file}, dataset)
 
     def test_snapshot_excluded_columns_stay_classified_and_unmixed(self):
-        from autotrade.environment.data.snapshot import SNAPSHOT_EXCLUDED_COLUMNS
+        from autotrade.environment.data.snapshot_config import SNAPSHOT_EXCLUDED_COLUMNS
         from autotrade.environment.data.units import FIELD_RULES, resolve_field
 
         # A column removed from the snapshot is still downloaded and audited,
@@ -1504,7 +1504,7 @@ class UnitRegistryProjectionTest(unittest.TestCase):
         self.assertLess(len(json.dumps(AGENT_UNIT_CONTRACT)), 1200)
 
     def test_units_reference_marks_every_excluded_column_as_out_of_snapshot(self):
-        from autotrade.environment.data.snapshot import SNAPSHOT_EXCLUDED_COLUMNS
+        from autotrade.environment.data.snapshot_config import SNAPSHOT_EXCLUDED_COLUMNS
         from autotrade.environment.data.units import FIELD_RULES
 
         module = self._export_units_module()

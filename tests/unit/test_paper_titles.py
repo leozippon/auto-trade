@@ -11,7 +11,7 @@ import pytest
 
 from autotrade.data_sources.tushare import cron_update
 from autotrade.data_sources.tushare.cron_update import DEFAULT_CONFIG
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.strategy import CN_TZ
 from autotrade.paper.engine import PaperTitlesNotLanded
 from autotrade.paper.orders import render_failure

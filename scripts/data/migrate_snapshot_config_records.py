@@ -45,7 +45,7 @@ from _bootstrap import add_repo_src
 
 add_repo_src(__file__)
 
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 
 RECORD_NAMES = ("provider.json", "contract.json", "book.json")
 # The replay flag of each domain and the dataset list that decides it.

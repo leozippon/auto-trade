@@ -31,7 +31,8 @@ from autotrade.environment.data.pit import (
     canonical_keys,
     observation_path,
 )
-from autotrade.environment.data.snapshot import SnapshotBuilder, SnapshotConfig
+from autotrade.environment.data.snapshot import SnapshotBuilder
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.replay.timeview import Timeview
 from autotrade.pipelines.pit_backend import _open_replay_rows
 from tests.unit.support.snapshot_fixture import (

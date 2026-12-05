@@ -25,7 +25,7 @@ import pytest
 
 from autotrade.environment.artifacts import FilesystemArtifactStore
 from autotrade.environment.broker import BrokerProfile, DailyBroker
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.delisting import ANNOUNCED, Delisting, DelistingTable
 from autotrade.environment.executor import TrustedStrategyExecutor
 from autotrade.environment.replay import null_control, run_daily_replay

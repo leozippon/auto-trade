@@ -48,7 +48,7 @@ from autotrade.environment.data.contracts import (
     TEXT_DATASET_REFRESH_NODES,
     TEXT_NODE,
 )
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.pipelines.pit_backend import required_release_raw_datasets
 
 from .engine import PaperDataNotReady

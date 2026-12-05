@@ -25,7 +25,7 @@ from autotrade.agent.prompts import (
     chinese_duration,
 )
 from autotrade.environment.broker import BrokerProfile
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.sandbox import SandboxSpec
 from tests.unit.support.agent_fixture import RUN_BUDGETS, run_facts

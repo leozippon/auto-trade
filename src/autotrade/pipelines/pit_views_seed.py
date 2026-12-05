@@ -44,7 +44,7 @@ from autotrade.environment.data.contracts import (
     TEXT_DATASET_REFRESH_NODES,
     TEXT_NODE,
 )
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.runtime import chmod_tree, rmtree_keeping_file_modes
 from autotrade.pipelines.calendar import ResearchGeometry, Slot
 from autotrade.pipelines.config import (

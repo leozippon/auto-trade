@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from autotrade.environment.data.snapshot import names_as_of
+from autotrade.environment.data.universe import names_as_of
 
 # ``namechange.change_reason`` of a delisting consolidation period's name.
 CONSOLIDATION_REASON = "退市整理期"

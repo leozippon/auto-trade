@@ -20,6 +20,7 @@ from autotrade.environment.data.contracts import (
     EVENT_DATASET_REFRESH_NODES,
     INTRADAY_FLOW_CONTRACT,
     INTRADAY_STATS_CONTRACT,
+    SELECTABLE_DATASETS,
     event_dataset_visible_cutoff,
 )
 from autotrade.environment.data.intraday_flow import aggregate_intraday_flow
@@ -27,7 +28,7 @@ from autotrade.environment.data.intraday_stats import (
     INTRADAY_STATS_COLUMNS,
     aggregate_intraday_stats,
 )
-from autotrade.environment.data.snapshot import DEFAULT_DATASETS, SELECTABLE_DATASETS
+from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS
 from autotrade.environment.data.units import resolve_field
 from tests.unit.support.snapshot_fixture import MINUTE_GRID, MINUTE_TRADE_DATE
 

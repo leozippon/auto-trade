@@ -28,6 +28,7 @@ from autotrade.environment.data.contracts import (
     MACRO_DATASET_CONTRACTS,
     MACRO_DATASET_REFRESH_NODES,
     REFRESH_NODES,
+    SELECTABLE_DATASETS,
     TEXT_DATASET_REFRESH_NODES,
     TEXT_NODE,
     default_tushare_contracts,
@@ -38,7 +39,6 @@ from autotrade.environment.data.contracts import (
     text_dataset_visible_cutoff,
     visible_cutoff,
 )
-from autotrade.environment.data.snapshot import SELECTABLE_DATASETS
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.strategy import StrategySchedule
 from autotrade.paper.book import PAPER_DECISION_TIMEOUT_SECONDS, PAPER_SHEET_DUE

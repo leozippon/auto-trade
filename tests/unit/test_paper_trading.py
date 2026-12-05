@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from autotrade.environment.broker import BrokerProfile
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.sandbox import DEFAULT_IMAGE, SandboxSpec
 from autotrade.environment.strategy import CN_TZ, StrategySchedule
 from autotrade.paper import DailyPaperEngine, PaperEngineError

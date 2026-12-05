@@ -17,7 +17,7 @@ import pytest
 from autotrade.data_sources.tushare import client as tushare_client
 from autotrade.data_sources.tushare import cron_update, download, versions
 from autotrade.data_sources.tushare import generation as raw_generation
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.strategy import CN_TZ
 from autotrade.paper.engine import PaperDataNotReady
 from autotrade.paper.freshness import require_fresh_release, unready_datasets

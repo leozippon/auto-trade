@@ -43,11 +43,8 @@ from autotrade.environment.data.research_release import (
     ResearchRelease,
     pin_research_release,
 )
-from autotrade.environment.data.snapshot import (
-    SnapshotBuilder,
-    SnapshotConfig,
-    load_snapshot_manifest,
-)
+from autotrade.environment.data.snapshot import SnapshotBuilder, load_snapshot_manifest
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.delisting import DelistingTable
 from autotrade.environment.executor import (
     DockerStrategyExecutor,

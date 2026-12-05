@@ -19,7 +19,8 @@ import pytest
 from autotrade.common.time import utc_now
 from autotrade.environment.artifacts import artifact_fingerprint
 from autotrade.environment.container_stats import ContainerResourceMonitor
-from autotrade.environment.data.snapshot import SnapshotConfig, _write_manifest
+from autotrade.environment.data.snapshot import _write_manifest
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.data.units import validate_snapshot_units
 from autotrade.environment.executor import DockerStrategyExecutor
 from autotrade.environment.runtime import new_id

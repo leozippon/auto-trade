@@ -10,7 +10,8 @@ import pandas as pd
 
 from autotrade.data_sources.tushare import audit, download, specs, stamps, versions
 from autotrade.data_sources.tushare import io as tushare_io
-from autotrade.environment.data.snapshot import SnapshotBuilder, SnapshotConfig
+from autotrade.environment.data.snapshot import SnapshotBuilder
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 
 CN = "Asia/Shanghai"
 

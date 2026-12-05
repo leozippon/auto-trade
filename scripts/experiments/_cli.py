@@ -20,7 +20,7 @@ from pathlib import Path
 from autotrade.common.records import write_json_atomic
 from autotrade.environment.broker import default_permitted_boards
 from autotrade.environment.data.contracts import BENCHMARK_INDEXES
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.llm import MODEL_CHOICES
 from autotrade.environment.sandbox import GpuMode
 from autotrade.pipelines.calendar import GEOMETRY_PARAMETERS

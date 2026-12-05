@@ -13,7 +13,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.runtime import chmod_tree
 from autotrade.environment.strategy import StrategySchedule
 from autotrade.pipelines import pit_backend, pit_views_seed
@@ -814,7 +814,7 @@ def test_prebuild_overrides_build_the_identity_the_experiment_asks_for() -> None
     readings that agree today. Asserted on the record itself, and against the
     default identity, so an override that silently did nothing would fail."""
 
-    from autotrade.environment.data.snapshot import DEFAULT_DATASETS
+    from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS
 
     macro = tuple(DEFAULT_DATASETS["macro"]) + EXTRA_MACRO
     events = tuple(DEFAULT_DATASETS["events"]) + ("stk_surv",)

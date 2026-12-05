@@ -37,7 +37,7 @@ from typing import Any, Union, get_args, get_origin, get_type_hints
 from autotrade.agent.compact import ContextCompactionConfig
 from autotrade.common.ids import EXPERIMENT_ID, is_experiment_id
 from autotrade.environment.broker import BrokerProfile
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.llm.lighting import (
     DEEPSEEK_FLASH_MODEL,
     GPT_ASTRA_MODEL,

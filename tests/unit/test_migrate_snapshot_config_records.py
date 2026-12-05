@@ -6,7 +6,7 @@ import stat
 from pathlib import Path
 
 from autotrade.common.records import write_json_atomic
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from scripts.data import migrate_snapshot_config_records as migrate
 
 CONFIG = SnapshotConfig(events_datasets=(), include_intraday=True)
