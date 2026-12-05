@@ -492,7 +492,7 @@ def test_a_pre_open_book_reads_a_real_pit_window_without_the_session_bars(tmp_pa
     write_fundamental_status(status)
     config = SnapshotConfig(
         events_datasets=(), macro_datasets=("index_daily",), text_datasets=("cctv_news",),
-        fundamental_datasets=("income_vip",), include_intraday=False, include_industry=False,
+        fundamental_datasets=("income_vip",), include_intraday=False,
     )
     seen: dict[str, object] = {}
 
@@ -561,7 +561,7 @@ def test_a_book_shows_its_strategy_the_bars_a_replay_from_its_first_decision_sho
         fundamental_events_status=status,
         snapshot_config=SnapshotConfig(
             events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-            include_intraday=False, include_industry=False,
+            include_intraday=False,
         ),
         start="20211011", trade_date="20211011",
         due_at=datetime(2021, 10, 11, 8, 30, tzinfo=CN_TZ), schedule={},
@@ -601,7 +601,7 @@ def test_late_data_is_refused_before_any_pit_view_is_built(tmp_path: Path):
             fundamental_events_status=status,
             snapshot_config=SnapshotConfig(
                 events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-                include_intraday=False, include_industry=False,
+                include_intraday=False,
             ),
             start="20211011", trade_date="20211011",
             due_at=datetime(2021, 10, 11, 8, 30, tzinfo=CN_TZ), schedule={},
@@ -630,7 +630,7 @@ def test_a_cache_of_its_generation_written_under_another_view_format_is_rebuilt(
     write_fundamental_status(status)
     config = SnapshotConfig(
         events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-        include_intraday=False, include_industry=False,
+        include_intraday=False,
     )
     cache = tmp_path / "paper" / "pit" / "live" / "pit_views"
     stale = cache / "decision" / "20211007T235959+0800" / "manifest.json"
@@ -696,7 +696,7 @@ def test_a_release_holding_a_stale_dataset_is_refused_before_any_pit_view_is_bui
             fundamental_events_status=status,
             snapshot_config=SnapshotConfig(
                 events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-                include_intraday=False, include_industry=False,
+                include_intraday=False,
             ),
             start="20211011", trade_date="20211011",
             due_at=datetime(2021, 10, 11, 8, 30, tzinfo=CN_TZ),

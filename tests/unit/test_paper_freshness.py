@@ -32,7 +32,6 @@ CONFIG = SnapshotConfig(
     text_datasets=("anns_d", "research_report"),
     fundamental_datasets=("income_vip",),
     include_intraday=False,
-    include_industry=False,
 )
 THURSDAY_EVENING = "2026-10-22T15:50:00+00:00"
 FRIDAY_EVENING = "2026-10-23T15:50:00+00:00"  # 23:50, after the 23:35 evening launch

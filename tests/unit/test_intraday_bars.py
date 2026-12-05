@@ -356,9 +356,7 @@ class IntradayBarsViewTest(unittest.TestCase):
             text_datasets=("cctv_news",),
             fundamental_datasets=("income_vip",),
             intraday_trade_days=1,
-            include_industry=False,
             include_intraday=True,
-            replay_include_minutes=True,
         )
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"

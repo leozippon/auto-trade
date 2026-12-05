@@ -42,11 +42,6 @@ def _record(raw_dir: Path, *, events: bool = True) -> dict[str, object]:
         macro_datasets=(),
         text_datasets=(),
         fundamental_datasets=(),
-        replay_include_events=events,
-        replay_include_text=False,
-        replay_include_minutes=False,
-        replay_include_macro=False,
-        replay_include_fundamentals=False,
     )
     return pit_cache_provider_record(
         generation_id="generation_test",
@@ -870,7 +865,6 @@ def test_prebuild_carries_every_snapshot_identity_knob_it_offers() -> None:
     )
     assert prebuilt["datasets"]["text"] == []  # type: ignore[index]
     assert prebuilt["include_intraday"] is True
-    assert prebuilt["replay"]["include_minutes"] is True  # type: ignore[index]
     assert prebuilt["decision_windows"]["macro_months"] == 36  # type: ignore[index]
 
 

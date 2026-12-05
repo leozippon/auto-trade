@@ -84,7 +84,7 @@ def test_a_failed_title_run_refuses_the_decision_after_settling(tmp_path: Path, 
 def test_a_book_without_titles_ignores_the_title_job(tmp_path: Path):
     repo = _repo(tmp_path)
     _record(repo, status="error", returncode=77, end_date="20260927", updated_at="2026-09-27T15:15:03+00:00")
-    for config in (SnapshotConfig(text_datasets=("report_rc",)), SnapshotConfig(replay_include_text=False)):
+    for config in (SnapshotConfig(text_datasets=("report_rc",)), SnapshotConfig(text_datasets=())):
         _decides(repo, "20260928", config)
     assert "公告标题没有落地" in _refused(repo, "20260928")
 

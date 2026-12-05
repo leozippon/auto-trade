@@ -48,7 +48,7 @@ def require_landed_titles(config: SnapshotConfig, inference_at: datetime, repo_r
     success.
     """
 
-    if not (config.replay_include_text and TITLES in config.text_datasets):
+    if TITLES not in config.text_datasets:
         return
     (job,) = TEXT_DATASET_REFRESH_NODES[TITLES]
     # The launch of the run the view's title cutoff stands for. The node runs

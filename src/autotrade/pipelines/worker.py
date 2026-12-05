@@ -940,11 +940,6 @@ def _snapshot_config(params: dict[str, object]) -> SnapshotConfig:
         events_datasets=datasets("events_datasets", include_events, "events"),
         text_datasets=datasets("text_datasets", include_text, "text"),
         include_intraday=include_intraday,
-        replay_include_fundamentals=include_fundamentals,
-        replay_include_macro=include_macro,
-        replay_include_events=include_events,
-        replay_include_text=include_text,
-        replay_include_minutes=include_intraday,
         screen_exclude_st=screen_exclude_st,
         screen_exclude_new_listed_days=nonnegative_int(
             read_param(params, "screen_exclude_new_listed_days"),

@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -102,6 +102,8 @@ _BOARD_TRADING_DATASETS = frozenset(BOARD_TRADING_DATASETS)
 # truncate them; per-row available_at (list date) still enforces PIT.
 MACRO_REGISTRY_DATASETS = frozenset({"fut_basic", "opt_basic", "cb_basic"})
 _REGISTRY_WINDOW_FLOOR = pd.Timestamp("1990-01-01", tz=CN_TZ)
+# Characters of a document's body the text library keeps.
+TEXT_BODY_CHARS = 4000
 
 
 class DividendHistoryError(ValueError):
@@ -121,8 +123,7 @@ class FundamentalCoverageError(ValueError):
 
 
 class IndustryMembershipError(ValueError):
-    """Industry classification is on, but the stored Shenwan membership
-    classifies no stock on the decision day.
+    """The stored Shenwan membership classifies no stock on the decision day.
 
     Served empty, every holding would read as unclassified and a book's top
     industry weight as 1.0."""
@@ -328,12 +329,6 @@ class SnapshotConfig:
     events_datasets: tuple[str, ...] = DEFAULT_DATASETS["events"]
     macro_datasets: tuple[str, ...] = DEFAULT_DATASETS["macro"]
     text_datasets: tuple[str, ...] = DEFAULT_DATASETS["text"]
-    # Newswire knobs, effective only when the opt-in ``news`` dataset is
-    # selected: every src= partition on disk and the full text window. Its
-    # cross-source content dedup always applies — measured 43% of full-window
-    # rows are duplicates (4.56M -> 2.60M, ~0.4GB library).
-    news_sources: tuple[str, ...] = ()  # empty = all sources present on disk
-    news_window_months: int | None = None  # None = follow the text window
     fundamental_datasets: tuple[str, ...] = DEFAULT_DATASETS["fundamentals"]
     # Minute bars are opt-in: they are the single largest domain to build and
     # carry, and a daily/weekly stock strategy reads them only to price an
@@ -341,15 +336,6 @@ class SnapshotConfig:
     # the open and the close and any other execute_at is rejected as
     # ``missing_execution_price``.
     include_intraday: bool = False
-    # No experiment sets these two or the news knobs above (only tests do); they
-    # stay because to_record() keys the PIT view cache on them.
-    include_industry: bool = True
-    text_body_chars: int = 4000
-    replay_include_events: bool = True
-    replay_include_text: bool = True
-    replay_include_minutes: bool = False  # follows include_intraday
-    replay_include_macro: bool = True
-    replay_include_fundamentals: bool = True
     # ---- universe screening (experiment-level research universe) ----
     # Applied to every per-stock domain (universe/daily/minutes/auction/events/
     # fundamentals) at snapshot AND replay-slot build, using only decision-time
@@ -440,13 +426,7 @@ class SnapshotConfig:
                 "text": list(self.text_datasets),
                 "fundamentals": list(self.fundamental_datasets),
             },
-            # Both change what gets built; leaving them out of the record left
-            # snapshots that could not prove which news slice they contained.
-            "news_sources": list(self.news_sources),
-            "news_window_months": self.news_window_months,
             "include_intraday": self.include_intraday,
-            "include_industry": self.include_industry,
-            "text_body_chars": self.text_body_chars,
             "universe_screen": {
                 "exclude_st": self.screen_exclude_st,
                 "exclude_new_listed_days": self.screen_exclude_new_listed_days,
@@ -455,13 +435,6 @@ class SnapshotConfig:
                 "min_price": self.screen_min_price,
                 "max_price": self.screen_max_price,
                 "boards": list(self.screen_boards),
-            },
-            "replay": {
-                "include_events": self.replay_include_events,
-                "include_text": self.replay_include_text,
-                "include_minutes": self.replay_include_minutes,
-                "include_macro": self.replay_include_macro,
-                "include_fundamentals": self.replay_include_fundamentals,
             },
         }
 
@@ -475,7 +448,6 @@ class SnapshotConfig:
         windows = _record_section(top["decision_windows"], "decision_windows", _WINDOW_RECORD_KEYS)
         datasets = _record_section(top["datasets"], "datasets", ("events", "macro", "text", "fundamentals"))
         screen = _record_section(top["universe_screen"], "universe_screen", _SCREEN_RECORD_KEYS)
-        replay = _record_section(top["replay"], "replay", _REPLAY_RECORD_KEYS)
         return cls(
             window_months=windows["daily_months"],
             fundamentals_window_months=windows["fundamentals_months"],
@@ -487,16 +459,7 @@ class SnapshotConfig:
             macro_datasets=tuple(datasets["macro"]),
             text_datasets=tuple(datasets["text"]),
             fundamental_datasets=tuple(datasets["fundamentals"]),
-            news_sources=tuple(top["news_sources"]),
-            news_window_months=top["news_window_months"],
             include_intraday=top["include_intraday"],
-            include_industry=top["include_industry"],
-            text_body_chars=top["text_body_chars"],
-            replay_include_events=replay["include_events"],
-            replay_include_text=replay["include_text"],
-            replay_include_minutes=replay["include_minutes"],
-            replay_include_macro=replay["include_macro"],
-            replay_include_fundamentals=replay["include_fundamentals"],
             screen_exclude_st=screen["exclude_st"],
             screen_exclude_new_listed_days=screen["exclude_new_listed_days"],
             screen_min_circ_mv_yi=screen["min_circ_mv_yi"],
@@ -507,17 +470,7 @@ class SnapshotConfig:
         )
 
 
-_SNAPSHOT_RECORD_KEYS = (
-    "decision_windows",
-    "datasets",
-    "news_sources",
-    "news_window_months",
-    "include_intraday",
-    "include_industry",
-    "text_body_chars",
-    "universe_screen",
-    "replay",
-)
+_SNAPSHOT_RECORD_KEYS = ("decision_windows", "datasets", "include_intraday", "universe_screen")
 _WINDOW_RECORD_KEYS = (
     "daily_months",
     "fundamentals_months",
@@ -535,7 +488,6 @@ _SCREEN_RECORD_KEYS = (
     "max_price",
     "boards",
 )
-_REPLAY_RECORD_KEYS = ("include_events", "include_text", "include_minutes", "include_macro", "include_fundamentals")
 
 
 def _record_section(value: object, name: str, keys: tuple[str, ...]) -> Mapping[str, object]:
@@ -749,7 +701,7 @@ class SnapshotBuilder:
 
         def build_universe(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
             started = time.perf_counter()
-            universe = self._build_universe(decision_time, config)
+            universe = self._build_universe(decision_time, industry=True)
             universe = self._apply_screen(universe, screened)
             profile = _write_with_profile(
                 output_dir / "universe.parquet", universe, build_seconds=time.perf_counter() - started
@@ -1140,16 +1092,16 @@ class SnapshotBuilder:
             return meta, profile
 
         tasks: list[DomainBuildTask] = []
-        if config.replay_include_minutes:
+        if config.include_intraday:
             tasks.append(("minutes", (), build_minutes))
-        if config.replay_include_events:
+        if config.events_datasets:
             tasks.append(("events", (), build_events))
-        if config.replay_include_text:
+        if config.text_datasets:
             tasks.append(("text", (), build_text))
         tasks.append(("daily", (), build_daily))
-        if config.replay_include_fundamentals and config.fundamental_datasets:
+        if config.fundamental_datasets:
             tasks.append(("fundamentals", (), build_fundamentals))
-        if config.replay_include_macro:
+        if config.macro_datasets:
             tasks.append(("macro", (), build_macro))
         tasks.extend(
             [
@@ -1959,22 +1911,11 @@ class SnapshotBuilder:
             if not dataset_dir.exists():
                 raise FileNotFoundError(f"missing configured text dataset: {dataset_dir}")
             if dataset == "news":
-                news_start = window_start
-                if config.news_window_months is not None:
-                    news_start = max(
-                        window_start, pd.Timestamp(decision_time) - pd.DateOffset(months=config.news_window_months)
-                    )
-                if config.news_sources:
-                    source_dirs = [dataset_dir / f"src={source}" for source in config.news_sources]
-                    for source_dir in source_dirs:
-                        if not source_dir.exists():
-                            raise FileNotFoundError(f"missing configured news source: {source_dir}")
-                else:
-                    source_dirs = sorted(p for p in dataset_dir.glob("src=*") if p.is_dir())
+                # One directory per newswire source, every one of them read.
                 source_frames = []
-                for source_dir in source_dirs:
+                for source_dir in sorted(p for p in dataset_dir.glob("src=*") if p.is_dir()):
                     source_rows, _ = self._read_dataset_window(
-                        source_dir, decision_time, news_start, keep_first_seen=keep_first_seen
+                        source_dir, decision_time, window_start, keep_first_seen=keep_first_seen
                     )
                     if not source_rows.empty:
                         source_frames.append(source_rows.assign(src=source_dir.name.split("=", 1)[1]))
@@ -2002,7 +1943,7 @@ class SnapshotBuilder:
             bodies = rows[body_columns[0]].fillna("").astype(str)
             for key in body_columns[1:]:
                 bodies = bodies + "\n" + rows[key].fillna("").astype(str)
-            bodies = bodies.str.slice(0, config.text_body_chars)
+            bodies = bodies.str.slice(0, TEXT_BODY_CHARS)
             # Same-document duplicates collapse to one copy BEFORE text_id
             # assignment: re-ingested rows otherwise get distinct text_ids that
             # occupy bounded retrieval slots and inflate evidence counts
@@ -2015,8 +1956,9 @@ class SnapshotBuilder:
                 filings = _anns_filing_rows(rows)
                 rows, titles, bodies = rows[filings], titles[filings], bodies[filings]
             if dataset == "news":
-                # Cross-source duplicate flashes; identity is the truncated
-                # body content compared directly.
+                # Cross-source duplicate flashes (43% of a full window's
+                # rows, 4.56M -> 2.60M); identity is the truncated body
+                # content compared directly.
                 identity = bodies
             elif dataset == "anns_d":
                 # body = title + url; ts_code keeps joint announcements
@@ -2068,7 +2010,7 @@ class SnapshotBuilder:
         code cannot prove eligibility)."""
         if not config.screening_active():
             return None
-        universe = self._build_universe(decision_time, replace(config, include_industry=False))
+        universe = self._build_universe(decision_time, industry=False)
         day = decision_time.strftime("%Y%m%d")
         keep = universe[["ts_code"]].copy()
         keep["name"] = universe.get("name")
@@ -2132,8 +2074,10 @@ class SnapshotBuilder:
         is_stock = codes.str.match(r"\d{6}\.(?:SH|SZ|BJ)$")
         return frame[~is_stock | codes.isin(allowed)].reset_index(drop=True)
 
-    def _build_universe(self, decision_time: datetime, config: SnapshotConfig) -> pd.DataFrame:
-        """Stocks listed as of the decision day (delistings after it included).
+    def _build_universe(self, decision_time: datetime, *, industry: bool) -> pd.DataFrame:
+        """Stocks listed as of the decision day (delistings after it included),
+        with their Shenwan level-1 industry when ``industry`` (the decision
+        view's universe; the screen reads names and listing dates only).
 
         Building from the current L partition alone would drop names delisted
         later than the decision day and inject survivorship bias. Point-in-time
@@ -2163,9 +2107,8 @@ class SnapshotBuilder:
             universe = universe.drop(columns=["delist_date"])
         names = names_as_of(pd.read_parquet(self.raw_dir / "namechange" / "namechange.parquet"), day)
         universe = universe.merge(names[["ts_code", "name"]], on="ts_code", how="left")
-        if config.include_industry:
-            industry = self._industry_membership(decision_time.strftime("%Y%m%d"))
-            universe = universe.merge(industry, on="ts_code", how="left")
+        if industry:
+            universe = universe.merge(self._industry_membership(day), on="ts_code", how="left")
         return universe.reset_index(drop=True)
 
     def _industry_membership(self, decision_day: str) -> pd.DataFrame:
@@ -2174,9 +2117,9 @@ class SnapshotBuilder:
         Decision days before the SW2021 index switch use the frozen SW2014
         membership (legacy index_member partitions) so each day is classified
         by the scheme the market actually used then; later days use the
-        SW2021 scheme (index_member_all partitions). Called only with
-        classification on, so a day the stored membership does not classify
-        is refused (``IndustryMembershipError``) rather than served empty."""
+        SW2021 scheme (index_member_all partitions). A day the stored
+        membership does not classify is refused (``IndustryMembershipError``)
+        rather than served empty."""
         if decision_day < SW2021_EFFECTIVE_DAY:
             membership = self._sw2014_membership(decision_day)
             source = "index_member with index_classify/src=SW2014"
@@ -2185,8 +2128,8 @@ class SnapshotBuilder:
             source = "index_member_all"
         if membership.empty:
             raise IndustryMembershipError(
-                f"industry classification is on, but the Shenwan membership ({source} "
-                f"under {self.raw_dir}) classifies no stock on {decision_day}: every "
+                f"the Shenwan membership ({source} under {self.raw_dir}) "
+                f"classifies no stock on {decision_day}: every "
                 "holding would read as unclassified. Download the membership."
             )
         return membership

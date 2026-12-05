@@ -970,8 +970,6 @@ def test_worker_maps_data_domain_controls_to_snapshot_config(tmp_path: Path):
     assert config.events_datasets == ("margin", "moneyflow")
     assert config.text_datasets == ("anns_d",)
     assert config.include_intraday is False
-    assert config.replay_include_minutes is False
-    assert config.replay_include_macro is False
     assert config.screen_exclude_st is True
     assert config.screen_exclude_new_listed_days == 90
     assert config.screen_min_circ_mv_yi == 20.0

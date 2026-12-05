@@ -823,11 +823,6 @@ def test_research_pit_provider_reuses_completed_semantic_views(tmp_path: Path) -
             macro_datasets=(),
             text_datasets=(),
             fundamental_datasets=(),
-            replay_include_events=False,
-            replay_include_text=False,
-            replay_include_minutes=False,
-            replay_include_macro=False,
-            replay_include_fundamentals=False,
         ),
     )
 
@@ -1424,7 +1419,7 @@ def test_stash_contract_refuses_changed_config_or_generation(tmp_path: Path) -> 
         replay_manifest=replay_manifest,
     )
 
-    changed_config = SnapshotConfig(text_body_chars=123).to_record()
+    changed_config = SnapshotConfig(intraday_trade_days=5).to_record()
     _write_provider_contract(
         snapshot.parent.parent,
         generation_id="generation_one",
@@ -1654,11 +1649,6 @@ def _provider_with_fake_builder(
             macro_datasets=(),
             text_datasets=(),
             fundamental_datasets=(),
-            replay_include_events=False,
-            replay_include_text=False,
-            replay_include_minutes=False,
-            replay_include_macro=False,
-            replay_include_fundamentals=False,
         ),
     )
     fake = _FakeReplayBuilder(provider.release.generation_id)

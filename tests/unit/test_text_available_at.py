@@ -143,7 +143,7 @@ class InvestorQaAvailableAtTest(unittest.TestCase):
         stamped = stamps.augment_text_frame(frame, specs.TEXT_SPECS["irm_qa_sz"])
         config = SnapshotConfig(
             events_datasets=(), macro_datasets=(), fundamental_datasets=(),
-            text_datasets=("irm_qa_sz",), intraday_trade_days=1, include_industry=False,
+            text_datasets=("irm_qa_sz",), intraday_trade_days=1,
         )
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
