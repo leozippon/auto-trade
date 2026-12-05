@@ -402,8 +402,7 @@ class AgentSessionRunner:
         self.conversation_id = conversation_id or f"conversation_{uuid.uuid4().hex}"
         self.event_sink = event_sink
         self.inbox = inbox
-        # Node ids of the complete Validations: what the budget notices and
-        # ``steps_used`` count.
+        # Node ids of the complete Validations: what the budget notices count.
         self._complete_validation_nodes: set[str] = set()
         self._wrap_up_sent = False
         self._subagent_attempts = 0
@@ -743,7 +742,6 @@ class AgentSessionRunner:
                     {
                         "status": "finished",
                         "llm_calls": self._llm_calls,
-                        "steps_used": len(self._complete_validation_nodes),
                         "finish": finish,
                         "token_usage": token_usage,
                     }

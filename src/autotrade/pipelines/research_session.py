@@ -1883,7 +1883,7 @@ def _agent_event_sink(
             "run_id": run_id,
             **{
                 key: payload[key]
-                for key in ("call_index", "tool", "status", "llm_calls", "steps_used")
+                for key in ("call_index", "tool", "status", "llm_calls")
                 if key in payload
             },
         }
