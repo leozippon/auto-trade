@@ -115,10 +115,6 @@ class StrategyExperimentConfig:
     broker_profile: BrokerProfile = field(default_factory=BrokerProfile)
     execution_mode: ExecutionMode = "sandbox"
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
-    # The strategy's frozen ``models/`` tree, mounted read-only when it has
-    # one. The per-replay state directory is not a configuration knob:
-    # the replay creates it empty and discards it with the run.
-    models_dir: Path | None = None
 
     def __post_init__(self) -> None:
         path = Path(self.strategy_path).resolve()
@@ -127,11 +123,6 @@ class StrategyExperimentConfig:
         if self.execution_mode not in ("sandbox", "trusted"):
             raise ValueError("execution_mode must be sandbox or trusted")
         object.__setattr__(self, "strategy_path", path)
-        if self.models_dir is not None:
-            models = Path(self.models_dir).resolve()
-            if not models.is_dir():
-                raise ValueError(f"models directory does not exist: {models}")
-            object.__setattr__(self, "models_dir", models)
 
 
 def _finite_number(value: object, name: str) -> float:

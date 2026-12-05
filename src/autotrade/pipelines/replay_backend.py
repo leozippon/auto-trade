@@ -118,16 +118,9 @@ class DailyStrategyPipeline:
                 raise TypeError("executor_factory must return a StrategyExecutor")
             return executor
         if self.config.execution_mode == "trusted":
-            return TrustedStrategyExecutor.from_path(
-                self.config.strategy_path,
-                state_dir=state_dir,
-                models_dir=self.config.models_dir,
-            )
+            return TrustedStrategyExecutor.from_path(self.config.strategy_path, state_dir=state_dir)
         return DockerStrategyExecutor(
-            self.config.strategy_path,
-            self.config.sandbox,
-            models_dir=self.config.models_dir,
-            state_dir=state_dir,
+            self.config.strategy_path, self.config.sandbox, state_dir=state_dir
         )
 
 
