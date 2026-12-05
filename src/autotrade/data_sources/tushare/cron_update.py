@@ -231,9 +231,8 @@ def is_sse_open_date(repo_root: Path, raw_dir: str, target_date: str) -> bool:
 
 
 def resolve_event_flow_audit_end_date(ctx: RunContext) -> str:
-    # Only the calendar-offset form exists: no production job ever set an
-    # event-flow-specific end_date_mode, and the drift-guard test pins its
-    # absence from the schedule config (dev-phase removal 2026-08-02).
+    """The job's end date less its ``event_flow_end_extra_offset_days``
+    calendar days."""
     event_flow_end_date = ctx.end_date
     event_extra_offset = int(ctx.job.get("event_flow_end_extra_offset_days", 0))
     if event_extra_offset:

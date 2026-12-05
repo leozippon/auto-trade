@@ -485,8 +485,7 @@ def write_share_float_union(raw_dir: Path, args: argparse.Namespace, report: dic
         # Only NON-capped identities may supersede baseline history, matching
         # the active-side rule: a truncated partition proves nothing about the
         # rows it could not return, so it must not be allowed to delete an
-        # older announcement either. (Previously the active side refused capped
-        # evidence while the baseline side accepted it -- inconsistent.)
+        # older announcement either.
         # An UNDATED active row carries no announcement date at all, so it may
         # only add: letting it supersede would delete the dated generation of
         # the same event and downgrade the baseline's PIT availability.
