@@ -419,7 +419,7 @@ class ContextFitter:
     llm: object
     # The configured output ceiling every fit is measured against.
     max_tokens: int
-    compactor: ContextCompactor | None
+    compactor: ContextCompactor
     result_store: ToolResultStore | None
     record: Callable[[TraceEvent, dict[str, object]], None]
 
@@ -434,8 +434,6 @@ class ContextFitter:
         """Runtime compaction at the threshold, or forced when the next request
         does not fit; returns the conversation and whether it was compacted."""
 
-        if self.compactor is None:
-            return messages, False
         result = self.compactor.compact(
             messages, tools=tools, remaining_seconds=remaining_seconds, force=force
         )

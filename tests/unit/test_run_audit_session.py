@@ -48,7 +48,6 @@ def _options(tmp_path: Path, **overrides: object) -> SimpleNamespace:
         repo_root=tmp_path,
         baseline_strategy=tmp_path / "strategy",
         llm=SimpleNamespace(
-            compact_enabled=True,
             compaction=object(),
             compaction_for=lambda role: object(),
             build_gateway=lambda role, **kwargs: object(),

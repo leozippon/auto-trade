@@ -130,10 +130,23 @@ def test_a_retired_key_is_no_longer_written_but_an_older_file_still_reads() -> N
         "record_failed_attempts": True,
         "data_backend": "pit",
         "developer_mode": "llm",
+        "disable_context_compact": False,
     }
     assert not carried.keys() & _created().keys()
     older = ExperimentParams.from_record({"experiment_id": "experiment_a", **carried})
     assert asdict(older.retired) == carried
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("data_backend", "daily"), ("developer_mode", "baseline"), ("disable_context_compact", True)],
+)
+def test_a_retired_key_that_asks_for_a_behaviour_that_is_gone_is_refused(key: str, value: object) -> None:
+    """Such a file would otherwise run as the one behaviour left, which is not
+    the experiment it describes."""
+
+    with pytest.raises(ValueError, match=rf"experiment parameter {key}={value!r} is no longer supported"):
+        ExperimentParams.from_record({"experiment_id": "experiment_a", key: value})
 
 
 def test_a_reader_takes_the_one_declared_default_for_a_key_the_file_leaves_out() -> None:

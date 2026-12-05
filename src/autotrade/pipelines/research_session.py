@@ -409,8 +409,7 @@ class LLMResearchDeveloper:
         *,
         llm: LLMProxy,
         subagent_llm: LLMProxy,
-        # None: the experiment runs without runtime compaction.
-        compact_llm: LLMProxy | None,
+        compact_llm: LLMProxy,
         context_compaction: ContextCompactionConfig,
         # The children's compaction budget, derived from their own model's
         # window.
@@ -1029,12 +1028,8 @@ class LLMResearchDeveloper:
             budget=shared_budget,
             role="subagent",
         )
-        compact_budgeted = (
-            SessionBudgetLLM(
-                self.compact_llm, budget=shared_budget, role="compact"
-            )
-            if self.compact_llm is not None
-            else None
+        compact_budgeted = SessionBudgetLLM(
+            self.compact_llm, budget=shared_budget, role="compact"
         )
         subagent_tools = ToolRegistry(
             build_subagent_tools(
@@ -1048,15 +1043,11 @@ class LLMResearchDeveloper:
             time_budget=time_budget,
             # The parent's compaction gateway and archive, at the
             # threshold the children's own model window allows.
-            compactor=(
-                ContextCompactor(
-                    compact_budgeted,
-                    self.subagent_compaction,
-                    result_store=search_roots,
-                    trace_ref=run_ref,
-                )
-                if compact_budgeted is not None
-                else None
+            compactor=ContextCompactor(
+                compact_budgeted,
+                self.subagent_compaction,
+                result_store=search_roots,
+                trace_ref=run_ref,
             ),
         )
         return AgentSessionRunner(
@@ -1069,20 +1060,14 @@ class LLMResearchDeveloper:
             ),
             config=AgentSessionConfig(
                 deadline_grace_seconds=request.deadline_grace_seconds,
-                max_llm_calls=request.max_llm_calls,
-                deadline_seconds=request.deadline_seconds,
                 max_response_tokens=self.max_response_tokens,
             ),
-            compactor=(
-                ContextCompactor(
-                    compact_budgeted,
-                    self.context_compaction,
-                    result_store=search_roots,
-                    trace_ref=run_ref,
-                    reference_pack=reference_pack,
-                )
-                if compact_budgeted is not None
-                else None
+            compactor=ContextCompactor(
+                compact_budgeted,
+                self.context_compaction,
+                result_store=search_roots,
+                trace_ref=run_ref,
+                reference_pack=reference_pack,
             ),
             subagent=subagent,
             time_budget=time_budget,
@@ -1320,7 +1305,7 @@ class LLMResearchDeveloper:
                 runtime_env=read_json_object(paths.runtime_env),
                 data_summary=read_json_object(paths.data_summary),
                 context_compaction={
-                    "enabled": self.compact_llm is not None,
+                    "enabled": True,
                     "token_threshold": self.context_compaction.token_threshold,
                     "max_calls": self.context_compaction.max_calls,
                 },
@@ -1898,7 +1883,7 @@ def _agent_event_sink(
             "run_id": run_id,
             **{
                 key: payload[key]
-                for key in ("call_index", "tool", "status", "llm_calls", "steps_used")
+                for key in ("call_index", "tool", "status", "llm_calls")
                 if key in payload
             },
         }

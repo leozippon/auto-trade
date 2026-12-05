@@ -28,7 +28,11 @@ from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.sandbox import SandboxSpec
-from tests.unit.support.agent_fixture import RUN_BUDGETS, run_facts
+from tests.unit.support.agent_fixture import (
+    CONTEXT_COMPACTION_FACTS,
+    RUN_BUDGETS,
+    run_facts,
+)
 
 
 def _data_summary(rows: dict[str, int]) -> dict[str, object]:
@@ -123,12 +127,16 @@ def test_the_signal_screen_path_is_a_fact_only_where_the_mount_exists() -> None:
             manifest=manifest,
             ref_store=store,
             acceptance_rules={},
+            context_compaction=CONTEXT_COMPACTION_FACTS,
+            model_artifacts_empty=True,
             runtime_env={"mode": "docker"},
         )
         local_facts = build_experiment_facts(
             manifest=manifest,
             ref_store=store,
             acceptance_rules={},
+            context_compaction=CONTEXT_COMPACTION_FACTS,
+            model_artifacts_empty=True,
             runtime_env={"mode": "local"},
         )
     screen = docker_facts["source_refs"]["signal_screen_ref"]
@@ -203,6 +211,7 @@ def test_the_facts_say_where_the_session_started() -> None:
     assert node["artifact_contract"]["start"] == {
         "kind": "step_node",
         "node_id": "research__session_ref_a__run_ref_b__valid_002",
+        "model_artifacts_empty": True,
     }
 
 
@@ -220,6 +229,8 @@ def test_the_session_is_told_which_index_it_is_measured_against() -> None:
             manifest={"kind": "research", "broker_profile": BrokerProfile().to_record()},
             ref_store=AgentRefStore(Path(tmp) / "experiment"),
             acceptance_rules={},
+            context_compaction=CONTEXT_COMPACTION_FACTS,
+            model_artifacts_empty=True,
         )
 
 

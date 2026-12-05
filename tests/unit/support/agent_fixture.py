@@ -6,8 +6,8 @@ whose real body replays a candidate; these tests are about the runner, so
 refuses nothing, exactly the surface the runner's terminal rules read.
 ``make_runner`` and ``make_engine`` build a session runner and a sub-agent
 engine over scripted replies, with the budgets the tests share
-(``session_config``, ``subagent_config``): the pipeline hands every session
-its experiment's own, so the classes carry none.
+(``session_config``, ``session_meter``, ``subagent_config``): the pipeline
+hands every session its experiment's own, so the classes carry none.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
+from autotrade.agent.compact import ContextCompactor
 from autotrade.agent.experiment_facts import build_experiment_facts
 from autotrade.agent.runner import AgentSessionConfig, AgentSessionRunner
 from autotrade.agent.subagent import SubAgentConfig, SubAgentEngine
@@ -32,12 +33,15 @@ from autotrade.environment.llm import (
     ToolCall,
 )
 from autotrade.environment.step_tree import StepTree
+from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.environment.tools.base import ToolRegistry, ToolResult, ToolSpec
 from autotrade.pipelines.config import (
     WORKSPACE_STORAGE_ALLOWANCE_BYTES,
     AcceptanceRules,
 )
 from autotrade.pipelines.research_session import (
+    SessionBudgetLLM,
+    SessionCallBudget,
     acceptance_facts,
     research_geometry_record,
 )
@@ -104,15 +108,33 @@ def _scripted(responses: tuple[ProviderResponse, ...], llm: LLMProxy | None) -> 
 
 def session_config(**budgets: object) -> AgentSessionConfig:
     """A session's budgets, roomy enough that a test meets only the one it
-    names: 200 calls in twenty minutes with a ten-minute wrap-up, replies up
-    to the narrowest catalog model's limit."""
+    names: a ten-minute wrap-up, replies up to the narrowest catalog model's
+    limit."""
     values: dict[str, object] = {
         "deadline_grace_seconds": 600.0,
-        "max_llm_calls": 200,
-        "deadline_seconds": 1_200.0,
         "max_response_tokens": MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,
     }
     return AgentSessionConfig(**{**values, **budgets})  # type: ignore[arg-type]
+
+
+def session_meter(
+    max_calls: int = 200, *, time_budget: InferenceTimeBudget | None = None
+) -> SessionCallBudget:
+    """A session's shared call and spend meter: 200 calls in twenty minutes
+    unless named. It counts what goes through a ``SessionBudgetLLM`` bound to
+    it: a test about the call budget wraps its gateways and hands the runner
+    the same meter; any other runner gets one nothing claims from."""
+    return SessionCallBudget(
+        max_calls=max_calls,
+        time_budget=time_budget or InferenceTimeBudget(duration_seconds=1_200.0),
+    )
+
+
+def silent_compactor(meter: SessionCallBudget) -> ContextCompactor:
+    """A default-configured compactor on ``meter`` whose model has no reply:
+    what a runner or an engine gets from these builders, because a test about
+    compaction brings its own."""
+    return ContextCompactor(SessionBudgetLLM(ScriptedLLM([]), budget=meter, role="compact"))
 
 
 def subagent_config(**limits: object) -> SubAgentConfig:
@@ -130,13 +152,24 @@ def make_runner(
     **kwargs: object,
 ) -> AgentSessionRunner:
     """A session runner over ``responses`` (or ``llm``) and ``tools`` under
-    ``config`` (``session_config()`` unless given); any other keyword goes to
-    ``AgentSessionRunner`` unchanged."""
+    ``config`` (``session_config()`` unless given). The session's clock is
+    ``time_budget``, else its ``subagent`` engine's, else twenty minutes.
+    Unless given, ``session_budget`` is a ``session_meter()`` on that clock
+    and ``compactor`` a ``silent_compactor`` on the meter. Any other keyword
+    goes to ``AgentSessionRunner`` unchanged."""
+    time_budget = kwargs.pop("time_budget", None) or getattr(
+        kwargs.get("subagent"), "time_budget", None
+    )
+    meter = kwargs.pop("session_budget", None) or session_meter(time_budget=time_budget)  # type: ignore[arg-type]
+    compactor = kwargs.pop("compactor", None) or silent_compactor(meter)  # type: ignore[arg-type]
     return AgentSessionRunner(
         llm=_scripted(responses, llm),
         tools=ToolRegistry(list(tools)),
         system_prompt=system_prompt,
         config=config or session_config(),
+        session_budget=meter,  # type: ignore[arg-type]
+        time_budget=time_budget or meter.time_budget,  # type: ignore[arg-type,union-attr]
+        compactor=compactor,  # type: ignore[arg-type]
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -150,12 +183,21 @@ def make_engine(
 ) -> SubAgentEngine:
     """A sub-agent engine over ``responses`` (or ``llm``) under ``config``
     (``subagent_config()`` unless given) whose tools default to one
-    ``DeclaredReadOnlyShell``; any other keyword goes to ``SubAgentEngine``
-    unchanged."""
+    ``DeclaredReadOnlyShell``. The children's clock is ``time_budget``, else
+    the ``compactor``'s, else twenty minutes; unless given, ``compactor`` is a
+    ``silent_compactor`` on that clock. A test whose gateways share a meter
+    hands in a compactor on the same meter. Any other keyword goes to
+    ``SubAgentEngine`` unchanged."""
+    time_budget = kwargs.pop("time_budget", None)
+    compactor = kwargs.pop("compactor", None) or silent_compactor(
+        session_meter(time_budget=time_budget)  # type: ignore[arg-type]
+    )
     return SubAgentEngine(
         llm=_scripted(responses, llm),
         tools=ToolRegistry([DeclaredReadOnlyShell()] if tools is None else list(tools)),
         config=config or subagent_config(),
+        time_budget=time_budget or compactor.session_time_budget,  # type: ignore[arg-type,union-attr]
+        compactor=compactor,  # type: ignore[arg-type]
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -184,6 +226,14 @@ RUN_BUDGETS: dict[str, object] = {
     "strategy_state_disk_bytes": 64 * 1024**3,
     "batch_validate_max_concurrency": 3,
     "workspace_storage_bytes": WORKSPACE_STORAGE_ALLOWANCE_BYTES,
+}
+
+
+# The compaction block a session's facts carry, at a current round's values.
+CONTEXT_COMPACTION_FACTS: dict[str, object] = {
+    "enabled": True,
+    "token_threshold": 863_808,
+    "max_calls": 10,
 }
 
 
@@ -228,6 +278,8 @@ def run_facts(
             acceptance_rules=(
                 acceptance_facts(manifest) if acceptance_rules is None else acceptance_rules
             ),
+            context_compaction=CONTEXT_COMPACTION_FACTS,
+            model_artifacts_empty=True,
         )
 
 

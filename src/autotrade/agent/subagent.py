@@ -19,7 +19,6 @@ import threading
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import cast
 
@@ -73,6 +72,7 @@ from .turns import (
     llm_failure_fields,
     new_token_totals,
     observation,
+    run_tool_batch,
     tool_message,
     truncation_observation,
 )
@@ -544,7 +544,7 @@ class SubAgentConfig:
     max_tokens: int
     # Turn budget for a child whose launch omits ``max_turns``; None = only the
     # parent session deadline bounds it. Context is not a bound: a child
-    # compacts at the parent's threshold (``SubAgentEngine.compactor``).
+    # compacts at its own threshold (``SubAgentEngine.compactor``).
     max_turns: int | None = DEFAULT_SUBAGENT_MAX_TURNS
     # Children running at once; further launches queue in the same pool.
     max_concurrent: int = DEFAULT_SUBAGENT_MAX_CONCURRENT
@@ -567,17 +567,17 @@ class SubAgentEngine(SessionTimeBudgetAware):
         llm: LLMProxy,
         tools: ToolRegistry,
         config: SubAgentConfig,
-        time_budget: InferenceTimeBudget | None = None,
+        time_budget: InferenceTimeBudget,
+        compactor: ContextCompactor,
         event_sink: Callable[[TraceEvent, dict[str, object]], None] | None = None,
-        compactor: ContextCompactor | None = None,
     ) -> None:
         self.llm = llm
         self.tools = tools
         self.config = config
         self.event_sink = event_sink
-        # The parent session's compactor (gateway and thresholds); each child
-        # runs a fresh instance of it over its own conversation. The runner
-        # hands its own compactor down when none is given here.
+        # The children's compactor (the session's compaction gateway, at the
+        # threshold the children's own model allows); each child runs a fresh
+        # instance of it over its own conversation.
         self.compactor = compactor
         # Seconds of the shared session budget reserved for the parent alone:
         # a child's deadline is the session's remaining time minus this tail,
@@ -590,17 +590,15 @@ class SubAgentEngine(SessionTimeBudgetAware):
         bindings: list[TimeBudgetBinding] = []
         if isinstance(llm, SessionTimeBudgetAware):
             bindings.append(TimeBudgetBinding("subagent_llm", llm.session_time_budget))
-        if compactor is not None:
-            bindings.append(
-                TimeBudgetBinding("subagent_compactor", compactor.session_time_budget)
-            )
-        self.time_budget = validate_time_budget_bindings(
-            time_budget, tuple(bindings), owner="Sub-agent"
+        bindings.append(
+            TimeBudgetBinding("subagent_compactor", compactor.session_time_budget)
         )
+        validate_time_budget_bindings(time_budget, tuple(bindings), owner="Sub-agent")
+        self.time_budget = time_budget
         self._validate_tools()
 
     @property
-    def session_time_budget(self) -> InferenceTimeBudget | None:
+    def session_time_budget(self) -> InferenceTimeBudget:
         return self.time_budget
 
     def attach_cancel_event(self, event: threading.Event) -> None:
@@ -653,7 +651,7 @@ class SubAgentEngine(SessionTimeBudgetAware):
         context = ContextFitter(
             llm,
             max_tokens=self.config.max_tokens,
-            compactor=self.compactor.fresh() if self.compactor is not None else None,
+            compactor=self.compactor.fresh(),
             result_store=self.tools.result_store(),
             record=lambda event, payload: self._record_context(
                 event,
@@ -1060,8 +1058,6 @@ class SubAgentEngine(SessionTimeBudgetAware):
             )
 
     def _remaining_seconds(self) -> float:
-        if self.time_budget is None:
-            return float("inf")
         return max(self.time_budget.remaining() - self.parent_reserve_seconds, 0.0)
 
     def _provider_tools(self, allowed: frozenset[str]) -> tuple[dict[str, object], ...]:
@@ -1101,29 +1097,14 @@ class SubAgentEngine(SessionTimeBudgetAware):
         )
         if not can_parallel:
             return [run_one(index) for index in range(len(calls))]
-        results: list[tuple[ToolCall, dict[str, object], bool] | None] = [None] * len(
-            calls
-        )
-        interrupt: SessionInterrupt | None = None
-        with ThreadPoolExecutor(max_workers=min(len(calls), 8)) as executor:
-            futures = {
-                executor.submit(run_one, index): index for index in range(len(calls))
-            }
-            for future in as_completed(futures):
-                index = futures[future]
-                try:
-                    results[index] = future.result()
-                except SessionInterrupt as exc:
-                    interrupt = exc
-                except Exception as exc:  # noqa: BLE001 - one call must not drop its siblings
-                    results[index] = (
-                        calls[index],
-                        {"ok": False, "error": safe_error_summary(exc)},
-                        True,
-                    )
-        if interrupt is not None:
-            raise interrupt
-        return [item for item in results if item is not None]
+        return [
+            (call, {"ok": False, "error": safe_error_summary(outcome)}, True)
+            if isinstance(outcome, Exception)
+            else outcome
+            for call, outcome in zip(
+                calls, run_tool_batch(run_one, len(calls)), strict=True
+            )
+        ]
 
     def _deadline_reached(self) -> bool:
         """Whether this child must stop.
@@ -1134,10 +1115,7 @@ class SubAgentEngine(SessionTimeBudgetAware):
         budget once took the parent's whole wrap-up window with it.
         """
 
-        return (
-            self.time_budget is not None
-            and self.time_budget.remaining() <= self.parent_reserve_seconds
-        )
+        return self.time_budget.remaining() <= self.parent_reserve_seconds
 
     def _validate_tools(self) -> None:
         # The role tables are the single allowlist: nesting, backtest, finish

@@ -72,10 +72,10 @@ def build_experiment_facts(
     manifest: Mapping[str, object],
     ref_store: AgentRefStore,
     acceptance_rules: Mapping[str, object],
+    context_compaction: Mapping[str, object],
+    model_artifacts_empty: bool,
     runtime_env: Mapping[str, object] | None = None,
     data_summary: Mapping[str, object] | None = None,
-    context_compaction: Mapping[str, object] | None = None,
-    model_artifacts_empty: bool | None = None,
 ) -> dict[str, object]:
     """Build the short Agent-visible operational-facts projection.
 
@@ -249,7 +249,7 @@ def _execution_policy(data_summary: Mapping[str, object]) -> dict[str, object]:
 def _budget_facts(
     manifest: Mapping[str, object],
     *,
-    context_compaction: Mapping[str, object] | None,
+    context_compaction: Mapping[str, object],
 ) -> dict[str, object]:
     budgets = as_mapping(manifest.get("budgets"))
     return compact_mapping(
@@ -327,7 +327,7 @@ def _budget_facts(
 def _artifact_contract_facts(
     manifest: Mapping[str, object],
     *,
-    model_artifacts_empty: bool | None,
+    model_artifacts_empty: bool,
     acceptance_rules: Mapping[str, object],
 ) -> dict[str, object]:
     start = dict(as_mapping(manifest.get("start")))

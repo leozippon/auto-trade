@@ -145,7 +145,7 @@ class _SessionContext:
     def context_compaction(self) -> dict[str, object]:
         llm = self.options.llm
         return {
-            "enabled": llm.compact_enabled,
+            "enabled": True,
             "token_threshold": llm.compaction.token_threshold,
             "max_calls": llm.compaction.max_calls,
         }

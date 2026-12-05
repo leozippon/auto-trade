@@ -24,7 +24,7 @@ MODEL_CHOICES = (LOCAL_QWEN_MODEL, *_lighting.MODEL_CHOICES)
 class ModelProfile:
     provider: str
     api_key_env: str
-    base_url_env: str | None
+    base_url_env: str
     default_base_url: str
     request_dialect: str
     # List prices the session's API spend cap charges (``pricing``); FREE
@@ -37,7 +37,7 @@ class ModelProfile:
     # long answer short of what the model can give; the gateway lowers it per
     # request to what the window leaves beside the prompt.
     max_output_tokens: int
-    context_window_tokens: int | None = None
+    context_window_tokens: int
 
 
 _VLLM_PROFILE = ModelProfile(
@@ -76,11 +76,8 @@ _PROFILES = (_VLLM_PROFILE, *_LIGHTING_PROFILES.values())
 # it takes this one's reply limit and a compaction threshold derived from its
 # window; the worker replaces both with each role's own once the roles are
 # resolved.
-_NARROWEST_PROFILE = min(
-    (profile for profile in _PROFILES if profile.context_window_tokens is not None),
-    key=lambda profile: cast(int, profile.context_window_tokens),
-)
-MIN_CONTEXT_WINDOW_TOKENS = cast(int, _NARROWEST_PROFILE.context_window_tokens)
+_NARROWEST_PROFILE = min(_PROFILES, key=lambda profile: profile.context_window_tokens)
+MIN_CONTEXT_WINDOW_TOKENS = _NARROWEST_PROFILE.context_window_tokens
 MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS = _NARROWEST_PROFILE.max_output_tokens
 
 # Transient provider failures (HTTP 429/500/503, transport timeouts, an empty
@@ -115,8 +112,8 @@ def gateway_env_names() -> tuple[str, ...]:
 
     names = [_lighting.API_KEY_ALT_ENV]
     for profile in _PROFILES:
-        names += [profile.api_key_env, profile.base_url_env or ""]
-    return tuple(dict.fromkeys(name for name in names if name))
+        names += [profile.api_key_env, profile.base_url_env]
+    return tuple(dict.fromkeys(names))
 
 
 def model_profile(model: str) -> ModelProfile:
@@ -188,11 +185,7 @@ def build_model_gateway(
         )
     key_env = _lighting.LLM_KEY_ENVS[llm_key] if relay else profile.api_key_env
     key = _api_key(key_env, model, env_file, required=require_credentials) or "preflight"
-    base_url = (
-        env_value(profile.base_url_env, env_file)
-        if profile.base_url_env is not None
-        else ""
-    ) or profile.default_base_url
+    base_url = env_value(profile.base_url_env, env_file) or profile.default_base_url
     config = OpenAICompatibleConfig(
         api_key=key,
         provider=profile.provider,

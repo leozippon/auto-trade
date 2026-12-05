@@ -30,7 +30,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -63,8 +63,6 @@ from autotrade.environment.tools.search import trace_read_stub
 from autotrade.environment.trace import TraceEvent
 
 from .compact import (
-    DEFAULT_COMPACTION_TOKEN_THRESHOLD,
-    ContextCompactionConfig,
     ContextCompactor,
     ContextFitter,
     compact_with_summary,
@@ -92,6 +90,7 @@ from .turns import (
     llm_failure_fields,
     new_token_totals,
     observation,
+    run_tool_batch,
     tool_message,
     truncation_observation,
 )
@@ -233,8 +232,9 @@ class AgentInboxHook(Protocol):
 class SessionBudgetMeter(Protocol):
     """The session's shared model-call and API-spend counters, every role and
     earlier attempt included: the pipeline's ``SessionCallBudget``, which
-    charges each response as it lands. The runner only reads them, for the
-    budget notices and the wrap-up."""
+    charges each response as it lands and refuses the gateway's next call
+    once either is spent. The runner only reads them, for the budget notices
+    and the wrap-up; it keeps no call cap of its own."""
 
     calls: int
     max_calls: int
@@ -282,20 +282,13 @@ class AgentSessionConfig:
     # reaching it never interrupts the model; exhausting the budget does
     # (``ResearchSessionRequest.deadline_grace_seconds``).
     deadline_grace_seconds: float
-    max_llm_calls: int
-    deadline_seconds: float
     # The longest reply one call asks for, thinking included: the main
     # model's own maximum (``ModelProfile.max_output_tokens``).
     max_response_tokens: int
 
     def __post_init__(self) -> None:
-        for name in (
-            "max_llm_calls",
-            "deadline_seconds",
-            "max_response_tokens",
-        ):
-            if getattr(self, name) <= 0:
-                raise ValueError(f"{name} must be positive")
+        if self.max_response_tokens <= 0:
+            raise ValueError("max_response_tokens must be positive")
         if self.deadline_grace_seconds < 0:
             raise ValueError("deadline_grace_seconds cannot be negative")
 
@@ -344,10 +337,10 @@ class AgentSessionRunner:
         tools: ToolRegistry,
         system_prompt: str,
         config: AgentSessionConfig,
-        compactor: ContextCompactor | None = None,
+        session_budget: SessionBudgetMeter,
+        time_budget: InferenceTimeBudget,
+        compactor: ContextCompactor,
         subagent: SubAgentEngine | None = None,
-        time_budget: InferenceTimeBudget | None = None,
-        session_budget: SessionBudgetMeter | None = None,
         conversation_id: str | None = None,
         event_sink: Callable[[TraceEvent, dict[str, object]], None] | None = None,
         inbox: AgentInboxHook | None = None,
@@ -358,8 +351,6 @@ class AgentSessionRunner:
         self.tools = tools
         self.system_prompt = system_prompt
         self.config = config
-        # The shared call and spend meter; without one only the time budget
-        # has notices and a wrap-up.
         self.session_budget = session_budget
         self.compactor = compactor
         self.subagent = subagent
@@ -370,10 +361,11 @@ class AgentSessionRunner:
         # compactions as after the runtime compactor's and in a resumed
         # attempt's opening (``research_session``); None without a Pack.
         self.reference_pack = reference_pack
-        # Compaction bookkeeping: the main-loop call count as the events read
-        # it, the call the last compaction reached, and whether the advisory
-        # went out since then.
+        # This conversation's requests so far, the ``call_index`` its trace
+        # records name a call by: an index, not a budget.
         self._llm_calls = 0
+        # Compaction bookkeeping: the call the last compaction reached, and
+        # whether the advisory went out since then.
         self._compacted_through_call = 0
         self._context_notice_sent = False
         self._event_lock = threading.Lock()
@@ -384,11 +376,6 @@ class AgentSessionRunner:
         if self.subagent is not None:
             if self.subagent.event_sink is None:
                 self.subagent.event_sink = self._locked_event_sink
-            if self.subagent.compactor is None and compactor is not None:
-                # Children get the parent's context window discipline: the
-                # same compaction gateway and thresholds, one fresh instance
-                # per child conversation.
-                self.subagent.compactor = compactor
             self.tools.register(AgentTool(self._launch_subagent))
         # The context-window discipline around every main-conversation call;
         # each child runs its own fitter over its own model and compactor.
@@ -402,16 +389,12 @@ class AgentSessionRunner:
         bindings: list[TimeBudgetBinding] = []
         if isinstance(llm, SessionTimeBudgetAware):
             bindings.append(TimeBudgetBinding("main_llm", llm.session_time_budget))
-        if subagent is not None and subagent.session_time_budget is not None:
+        if subagent is not None:
             bindings.append(TimeBudgetBinding("subagent", subagent.session_time_budget))
-        if compactor is not None:
-            bindings.append(
-                TimeBudgetBinding("compactor", compactor.session_time_budget)
-            )
+        bindings.append(TimeBudgetBinding("compactor", compactor.session_time_budget))
         bindings.extend(tools.time_budget_bindings())
-        self.time_budget = validate_time_budget_bindings(
-            time_budget, tuple(bindings), owner="Agent runner"
-        )
+        validate_time_budget_bindings(time_budget, tuple(bindings), owner="Agent runner")
+        self.time_budget = time_budget
         # The tail of the session clock the parent keeps for its wrap-up;
         # children and the parent's waits for them stop there.
         self._child_reserve_seconds = self._child_reserve_for_budget()
@@ -420,8 +403,7 @@ class AgentSessionRunner:
         self.conversation_id = conversation_id or f"conversation_{uuid.uuid4().hex}"
         self.event_sink = event_sink
         self.inbox = inbox
-        # Node ids of the complete Validations: what the budget notices and
-        # ``steps_used`` count.
+        # Node ids of the complete Validations: what the budget notices count.
         self._complete_validation_nodes: set[str] = set()
         self._wrap_up_sent = False
         self._subagent_attempts = 0
@@ -495,9 +477,7 @@ class AgentSessionRunner:
 
         if not instruction.strip():
             raise ValueError("Agent instruction cannot be empty")
-        time_budget = self.time_budget or InferenceTimeBudget(
-            duration_seconds=self.config.deadline_seconds
-        )
+        time_budget = self.time_budget
         budget_total = (
             float(budget_total_seconds)
             if budget_total_seconds is not None
@@ -512,11 +492,9 @@ class AgentSessionRunner:
         ]
         self._usage = new_token_totals()
         self._subagent_totals = None
-        llm_calls = 0
         self._llm_calls = 0
         self._compacted_through_call = 0
         self._context_notice_sent = False
-        accepted_steps = 0
         llm_failure_streak = 0
         malformed_reissue_used = False
         context_overflow_recovery_used = False
@@ -544,16 +522,16 @@ class AgentSessionRunner:
             },
         )
 
-        while llm_calls < self.config.max_llm_calls:
+        while True:
             remaining = time_budget.remaining()
             if remaining <= 0:
                 self._close_session(
-                    {"status": "deadline_exceeded", "llm_calls": llm_calls}
+                    {"status": "deadline_exceeded", "llm_calls": self._llm_calls}
                 )
                 raise AgentSessionBudgetExhausted(
                     "Agent session deadline and wrap-up grace exhausted",
                     conversation_id=self.conversation_id,
-                    llm_calls=llm_calls,
+                    llm_calls=self._llm_calls,
                 )
             provider_tools = self.tools.provider_tools()
             if not self._wrap_up_sent:
@@ -575,7 +553,7 @@ class AgentSessionRunner:
                 self._emit(
                     TraceEvent.LLM_CALL_STARTED,
                     {
-                        "call_index": llm_calls + 1,
+                        "call_index": self._llm_calls + 1,
                         "status": "running",
                         "provider": self.llm.provider,
                         "model": self.llm.model,
@@ -587,20 +565,18 @@ class AgentSessionRunner:
                     tool_choice="auto",
                     max_tokens=output_cap,
                 )
-                llm_calls += 1
-                self._llm_calls = llm_calls
+                self._llm_calls += 1
                 llm_failure_streak = 0
                 malformed_reissue_used = False
             except Exception as exc:
-                llm_calls += 1
-                self._llm_calls = llm_calls
+                self._llm_calls += 1
                 llm_failure_streak += 1
                 error = safe_error_summary(exc)
                 malformed = isinstance(exc, MalformedToolCallError)
                 self._emit(
                     TraceEvent.LLM_CALL,
                     {
-                        "call_index": llm_calls,
+                        "call_index": self._llm_calls,
                         "status": "error",
                         "provider": self.llm.provider,
                         "model": self.llm.model,
@@ -618,46 +594,46 @@ class AgentSessionRunner:
                             llm_failure_streak = 0
                             continue
                     self._close_session(
-                        {"status": "context_window_exceeded", "llm_calls": llm_calls}
+                        {"status": "context_window_exceeded", "llm_calls": self._llm_calls}
                     )
                     raise RuntimeError(
                         "Agent context window cannot be reduced safely"
                     ) from exc
                 if isinstance(exc, TimeoutError) or time_budget.remaining() <= 0:
                     self._close_session(
-                        {"status": "deadline_exceeded", "llm_calls": llm_calls}
+                        {"status": "deadline_exceeded", "llm_calls": self._llm_calls}
                     )
                     raise AgentSessionBudgetExhausted(
                         "Agent session deadline and wrap-up grace exhausted",
                         conversation_id=self.conversation_id,
-                        llm_calls=llm_calls,
+                        llm_calls=self._llm_calls,
                     ) from exc
                 if isinstance(exc, ApiSpendExhausted):
                     self._close_session(
-                        {"status": API_SPEND_EXHAUSTED, "llm_calls": llm_calls}
+                        {"status": API_SPEND_EXHAUSTED, "llm_calls": self._llm_calls}
                     )
                     raise AgentSessionBudgetExhausted(
                         str(exc),
                         finish_reason=API_SPEND_EXHAUSTED,
                         conversation_id=self.conversation_id,
-                        llm_calls=llm_calls,
+                        llm_calls=self._llm_calls,
                     ) from exc
                 if isinstance(exc, CallBudgetExhausted):
                     self._close_session(
                         {
                             "status": "call_budget_exhausted",
-                            "llm_calls": llm_calls,
+                            "llm_calls": self._llm_calls,
                         }
                     )
                     raise AgentSessionBudgetExhausted(
                         "Agent session LLM call budget exhausted",
                         finish_reason=LLM_CALL_BUDGET_EXHAUSTED,
                         conversation_id=self.conversation_id,
-                        llm_calls=llm_calls,
+                        llm_calls=self._llm_calls,
                     ) from exc
                 if llm_failure_streak >= _LLM_FAILURE_CIRCUIT:
                     self._close_session(
-                        {"status": "llm_unavailable", "llm_calls": llm_calls}
+                        {"status": "llm_unavailable", "llm_calls": self._llm_calls}
                     )
                     raise RuntimeError(
                         "Agent language model unavailable after consecutive "
@@ -678,7 +654,7 @@ class AgentSessionRunner:
             self._emit(
                 TraceEvent.LLM_CALL,
                 {
-                    "call_index": llm_calls,
+                    "call_index": self._llm_calls,
                     "status": "ok",
                     **llm_call_fields(self.llm.provider, response),
                 },
@@ -691,7 +667,7 @@ class AgentSessionRunner:
                     self._emit(
                         TraceEvent.OUTPUT_TRUNCATED,
                         {
-                            "call_index": llm_calls,
+                            "call_index": self._llm_calls,
                             "completion_tokens": completion_tokens(response.usage),
                             "max_tokens": output_cap,
                         },
@@ -743,7 +719,7 @@ class AgentSessionRunner:
                 self._emit(
                     TraceEvent.TOOL_CALL,
                     {
-                        "call_index": llm_calls,
+                        "call_index": self._llm_calls,
                         "tool_call_id": call.id,
                         "tool": call.name,
                         "arguments": sanitize_for_log(traced_arguments),
@@ -755,7 +731,6 @@ class AgentSessionRunner:
                     },
                 )
             messages = self._compact_on_request(messages, results)
-            accepted_steps = len(self._complete_validation_nodes)
             for call, _record in results:
                 if call.name in backtests:
                     backtests[call.name] += 1
@@ -767,8 +742,7 @@ class AgentSessionRunner:
                 self._close_session(
                     {
                         "status": "finished",
-                        "llm_calls": llm_calls,
-                        "steps_used": accepted_steps,
+                        "llm_calls": self._llm_calls,
                         "finish": finish,
                         "token_usage": token_usage,
                     }
@@ -776,29 +750,14 @@ class AgentSessionRunner:
                 return AgentSessionResult(
                     conversation_id=self.conversation_id,
                     finish_value=finish,
-                    llm_calls=llm_calls,
+                    llm_calls=self._llm_calls,
                     usage=token_usage,
                 )
             messages = self._apply_inbox(messages, safe_point=apply_point)
 
-        self._close_session(
-            {
-                "status": "call_budget_exhausted",
-                "llm_calls": self.config.max_llm_calls,
-                "steps_used": accepted_steps,
-            }
-        )
-        raise AgentSessionBudgetExhausted(
-            "Agent session LLM call budget exhausted",
-            finish_reason=LLM_CALL_BUDGET_EXHAUSTED,
-            conversation_id=self.conversation_id,
-            llm_calls=self.config.max_llm_calls,
-        )
-
     def _budget_levels(self, remaining: float, total: float) -> list[_BudgetLevel]:
         """Where each session budget stands: the inference time against the
-        whole session budget, and the shared API spend and model calls when the
-        pipeline handed over their meter."""
+        whole session budget, and the shared API spend and model calls."""
 
         levels: list[_BudgetLevel] = []
         if total > 0:
@@ -810,20 +769,19 @@ class AgentSessionRunner:
                 )
             )
         meter = self.session_budget
-        if meter is not None:
-            spend, spend_cap = meter.api_spend_usd, meter.max_api_spend_usd
-            levels.append(
-                _BudgetLevel(
-                    "api_spend", spend / spend_cap, round(max(spend_cap - spend, 0.0), 2)
-                )
+        spend, spend_cap = meter.api_spend_usd, meter.max_api_spend_usd
+        levels.append(
+            _BudgetLevel(
+                "api_spend", spend / spend_cap, round(max(spend_cap - spend, 0.0), 2)
             )
-            levels.append(
-                _BudgetLevel(
-                    "llm_calls",
-                    meter.calls / meter.max_calls,
-                    max(meter.max_calls - meter.calls, 0),
-                )
+        )
+        levels.append(
+            _BudgetLevel(
+                "llm_calls",
+                meter.calls / meter.max_calls,
+                max(meter.max_calls - meter.calls, 0),
             )
+        )
         return levels
 
     def _budget_reading(self, remaining: float, total: float) -> dict[str, object]:
@@ -905,7 +863,6 @@ class AgentSessionRunner:
             notice_indices[level.budget] = index
             if crossed is None:
                 continue
-            complete = len(self._complete_validation_nodes)
             payload: dict[str, object] = {
                 "observation": "budget_notice",
                 "budget": level.budget,
@@ -914,7 +871,6 @@ class AgentSessionRunner:
                 "smoke_backtests": backtests["smoke_backtest"],
                 "validates": backtests["validate"],
                 "tests": backtests["test"],
-                "complete_validations": complete,
             }
             # What the host does once a budget runs out is the prompt's process
             # section and the wrap-up's, not repeated on every notice.
@@ -923,7 +879,7 @@ class AgentSessionRunner:
                 f"{_budget_spent_phrase(level, crossed)}；"
                 f"至今 smoke_backtest {backtests['smoke_backtest']} 次、"
                 f"validate {backtests['validate']} 次、test {backtests['test']} 次、"
-                f"完整 Validation {complete} 个。"
+                f"完整 Validation {len(self._complete_validation_nodes)} 个。"
                 + (f"{advice}。" if advice else "")
             )
             messages.append(
@@ -1034,29 +990,14 @@ class AgentSessionRunner:
             return call, record
 
         if self._is_parallel_batch(calls):
-            slots: list[tuple[ToolCall, dict[str, object]] | None] = [None] * len(
-                calls
-            )
-            interrupt: SessionInterrupt | None = None
-            with ThreadPoolExecutor(max_workers=min(len(calls), 8)) as executor:
-                futures = {
-                    executor.submit(run_one, index): index
-                    for index in range(len(calls))
-                }
-                for future in as_completed(futures):
-                    index = futures[future]
-                    try:
-                        slots[index] = future.result()
-                    except SessionInterrupt as exc:
-                        interrupt = exc
-                    except Exception as exc:  # noqa: BLE001 - one call must not drop its siblings
-                        slots[index] = (
-                            calls[index],
-                            {"ok": False, "error": safe_error_summary(exc)},
-                        )
-            if interrupt is not None:
-                raise interrupt
-            return [item for item in slots if item is not None], None
+            return [
+                (call, {"ok": False, "error": safe_error_summary(outcome)})
+                if isinstance(outcome, Exception)
+                else outcome
+                for call, outcome in zip(
+                    calls, run_tool_batch(run_one, len(calls)), strict=True
+                )
+            ], None
 
         results: list[tuple[ToolCall, dict[str, object]]] = []
         terminal_seen = False
@@ -1104,8 +1045,7 @@ class AgentSessionRunner:
 
         if self._subagent_wait_floor() is None:
             return None
-        remaining = self.time_budget.remaining() if self.time_budget is not None else None
-        if remaining is not None and remaining <= SUBAGENT_TEARDOWN_WAIT_SECONDS:
+        if self.time_budget.remaining() <= SUBAGENT_TEARDOWN_WAIT_SECONDS:
             return None
         with self._subagent_lock:
             picture = self._subagent_live_picture()
@@ -1474,12 +1414,7 @@ class AgentSessionRunner:
         """
 
         reserve = self._child_time_reserve_seconds()
-        total = (
-            self.time_budget.remaining()
-            if self.time_budget is not None
-            else self.config.deadline_seconds
-        )
-        return reserve if reserve < total else 0.0
+        return reserve if reserve < self.time_budget.remaining() else 0.0
 
     def _subagent_wait_floor(self) -> float | None:
         """Remaining seconds at which the parent stops waiting for a child.
@@ -1752,7 +1687,8 @@ class AgentSessionRunner:
         result = compact_with_summary(
             messages,
             summaries[-1],
-            keep_recent_messages=self._compact_keep_recent_messages(),
+            # One tail length for both triggers.
+            keep_recent_messages=self.compactor.config.keep_recent_messages,
             trace_ref=self.trace_ref,
             reference_pack=self.reference_pack,
         )
@@ -1776,13 +1712,6 @@ class AgentSessionRunner:
             self._compacted_through_call = self._llm_calls
             self._context_notice_sent = False
 
-    def _compact_keep_recent_messages(self) -> int:
-        # One tail length for both triggers: the runtime compactor's, when one
-        # is wired, else the dataclass default.
-        if self.compactor is not None:
-            return self.compactor.config.keep_recent_messages
-        return ContextCompactionConfig().keep_recent_messages
-
     def _context_notice(
         self,
         messages: list[ChatMessage],
@@ -1792,11 +1721,7 @@ class AgentSessionRunner:
 
         if self._context_notice_sent:
             return messages
-        threshold = (
-            self.compactor.config.token_threshold
-            if self.compactor is not None
-            else DEFAULT_COMPACTION_TOKEN_THRESHOLD
-        )
+        threshold = self.compactor.config.token_threshold
         estimated = estimate_chat_request_tokens(messages, tools=provider_tools)
         if estimated < COMPACT_ADVISORY_FRACTION * threshold:
             return messages

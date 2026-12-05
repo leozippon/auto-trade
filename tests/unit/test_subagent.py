@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from autotrade.agent import subagent as subagent_module
+from autotrade.agent import turns as turns_module
 from autotrade.agent.prompts import (
     FILE_PATH_RULE,
     PATH_RULES_BULLET,
@@ -38,7 +38,6 @@ from autotrade.agent.subagent import (
     SUBAGENT_ROLES,
     SUBAGENT_STEER_MAX_CHARS,
     SUBAGENT_THINKING_LEVELS,
-    SubAgentEngine,
     allowed_subagent_tools,
     deliver_subagent_report,
     normalize_subagent_thinking,
@@ -81,6 +80,8 @@ from tests.unit.support.agent_fixture import (
     make_engine,
     make_runner,
     session_config,
+    session_meter,
+    silent_compactor,
     subagent_config,
 )
 from tests.unit.support.llm_fixture import FakeTransport, ScriptedLLM
@@ -330,15 +331,15 @@ def test_concurrent_subagents_do_not_drop_each_others_workspace_writes(
     workspace = tmp_path / "agent"
     workspace.mkdir()
     safe = SafeWorkspace(workspace)
-    # One registry over one SafeWorkspace serves every child, as the research
-    # session builds it.
-    tools = ToolRegistry([WriteFileTool(safe), EditFileTool(safe)])
+    # The same tools over one SafeWorkspace serve every child, as the research
+    # session builds them.
+    tools = [WriteFileTool(safe), EditFileTool(safe)]
     barrier = threading.Barrier(2)
     results: dict[str, dict[str, object]] = {}
 
     def run(name: str) -> None:
-        results[name] = SubAgentEngine(
-            llm=_candidate_writer(name, barrier), tools=tools, config=subagent_config()
+        results[name] = make_engine(
+            llm=_candidate_writer(name, barrier), tools=tools
         ).run_with_transcript(f"实现候选 {name}", role="general-purpose")[0]
 
     threads = [threading.Thread(target=run, args=(name,)) for name in ("g20", "h1")]
@@ -382,9 +383,9 @@ def test_later_subagent_write_to_one_path_wins_and_leaves_the_rest(
     workspace = tmp_path / "agent"
     workspace.mkdir()
     safe = SafeWorkspace(workspace)
-    tools = ToolRegistry([WriteFileTool(safe), EditFileTool(safe)])
+    tools = [WriteFileTool(safe), EditFileTool(safe)]
     for name in ("first", "second"):
-        result = SubAgentEngine(
+        result = make_engine(
             llm=ScriptedLLM(
                 [
                     ProviderResponse(
@@ -411,7 +412,6 @@ def test_later_subagent_write_to_one_path_wins_and_leaves_the_rest(
                 ]
             ),
             tools=tools,
-            config=subagent_config(),
         ).run_with_transcript(f"写入 {name}", role="general-purpose")[0]
         assert result["status"] == "completed"
     candidates = workspace / "candidates"
@@ -505,7 +505,7 @@ def test_subagent_and_main_share_one_session_call_budget() -> None:
         scripted, budget=SessionCallBudget(max_calls=1, time_budget=InferenceTimeBudget(duration_seconds=10))
     )
     result = make_engine(
-        llm=budgeted,
+        llm=budgeted, compactor=silent_compactor(budgeted.budget)
     ).run_with_transcript("count rows", role="Explore")[0]
     assert result["status"] == "completed"
     with pytest.raises(RuntimeError, match="budget exhausted"):
@@ -711,7 +711,6 @@ def test_subagent_attempt_counter_resets_on_new_run() -> None:
     runner = make_runner(
         ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
         tools=[finish],
-        config=session_config(max_llm_calls=2),
         subagent=subagent,
     )
     runner._subagent_attempts = 4
@@ -1422,11 +1421,11 @@ def test_parent_text_only_pending_subagent_deadline_does_not_deadlock(
             make_runner(
                 llm=_ParentLLM(),
                 tools=[finish],
-                config=session_config(
-                    deadline_seconds=0.4,
-                    deadline_grace_seconds=0.0,
+                config=session_config(deadline_grace_seconds=0.0),
+                subagent=make_engine(
+                    llm=_GateLLM(started, release),
+                    time_budget=InferenceTimeBudget(duration_seconds=0.4),
                 ),
-                subagent=make_engine(llm=_GateLLM(started, release)),
             ).run("go")
         elapsed = time.monotonic() - t0
         assert parent_calls["n"] == 2
@@ -1596,9 +1595,12 @@ def test_runner_close_cancels_subagent_without_infinite_wait(
         # The whole budget is wrap-up grace, so the session is past its main
         # deadline from the first turn: finishing is the only move left and the
         # in-flight-child refusal is exempt there.
-        config=session_config(deadline_seconds=600.0, deadline_grace_seconds=600.0),
-        subagent=make_engine(llm=BlockingChild(), tools=[shell]),
-        time_budget=InferenceTimeBudget(duration_seconds=600.0),
+        config=session_config(deadline_grace_seconds=600.0),
+        subagent=make_engine(
+            llm=BlockingChild(),
+            tools=[shell],
+            time_budget=InferenceTimeBudget(duration_seconds=600.0),
+        ),
     ).run("go")
     elapsed = time.monotonic() - t0
     # The barrier gave up (0.2s) long before the child could return, so the
@@ -1691,7 +1693,6 @@ def _session_interrupted_in_tool_dispatch(
         tools=[_InterruptingTool()],
         subagent=make_engine(llm=BlockingChild(), tools=[shell]),
         event_sink=event_sink,
-        time_budget=InferenceTimeBudget(duration_seconds=600.0),
     )
 
 
@@ -1787,8 +1788,11 @@ def test_terminal_tool_stops_refusing_once_the_deadline_is_at_hand() -> None:
         return make_runner(
             tools=[_FinishStub("test")],
             system_prompt="session",
-            subagent=make_engine(llm=BlockingChild(), tools=[_NamedTool("read_file")]),
-            time_budget=InferenceTimeBudget(duration_seconds=duration),
+            subagent=make_engine(
+                llm=BlockingChild(),
+                tools=[_NamedTool("read_file")],
+                time_budget=InferenceTimeBudget(duration_seconds=duration),
+            ),
         )
 
     runners = [
@@ -2043,10 +2047,14 @@ def test_backtest_gate_keeps_its_batch_in_order_regardless_of_spec() -> None:
 def test_unfinished_session_end_still_reports_token_usage() -> None:
     # vLLM's usage: prompt tokens but no cache count.
     vllm = {"prompt_tokens": 1_000, "completion_tokens": 10}
+    meter = session_meter(1)
     runner = make_runner(
-        ProviderResponse(content="thinking aloud", usage=vllm),
+        llm=SessionBudgetLLM(
+            ScriptedLLM([ProviderResponse(content="thinking aloud", usage=vllm)]),
+            budget=meter,
+        ),
         tools=[_FinishStub("test")],
-        config=session_config(max_llm_calls=1),
+        session_budget=meter,
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner.event_sink = lambda event, payload: events.append((event, payload))
@@ -2080,15 +2088,19 @@ def test_session_token_usage_totals_cache_reads_misses_writes_and_reasoning() ->
         "completion_tokens": 300,
     }
     vllm = {"prompt_tokens": 1_000, "completion_tokens": 100, "prompt_tokens_details": None}
+    meter = session_meter(3)
     runner = make_runner(
-        llm=ScriptedLLM(
-            [
-                ProviderResponse(content="thinking aloud", usage=usage)
-                for usage in (chat, responses, vllm)
-            ]
+        llm=SessionBudgetLLM(
+            ScriptedLLM(
+                [
+                    ProviderResponse(content="thinking aloud", usage=usage)
+                    for usage in (chat, responses, vllm)
+                ]
+            ),
+            budget=meter,
         ),
         tools=[_FinishStub("test")],
-        config=session_config(max_llm_calls=3),
+        session_budget=meter,
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner.event_sink = lambda event, payload: events.append((event, payload))
@@ -2999,7 +3011,6 @@ def test_child_compacts_at_the_shared_threshold_with_fresh_counters_per_launch()
         compactor=parent_compactor,
         event_sink=lambda event, payload: events.append((event, payload)),
     )
-    assert engine.time_budget is shared.time_budget
     first = engine.run_with_transcript("dig", role="Explore")[0]
     second = engine.run_with_transcript("dig again", role="Explore")[0]
     assert first["summary"] == "first" and second["summary"] == "second"
@@ -3025,15 +3036,9 @@ def test_child_compacts_at_the_shared_threshold_with_fresh_counters_per_launch()
     assert len(compact_llm.calls) == 2 and parent_compactor.compaction_count == 0
 
 
-def test_runner_hands_its_compactor_to_children_and_honours_max_turns() -> None:
-    from autotrade.agent.compact import ContextCompactionConfig, ContextCompactor
-
+def test_a_launch_honours_its_max_turns() -> None:
     shared = SessionCallBudget(
         max_calls=40, time_budget=InferenceTimeBudget(duration_seconds=600)
-    )
-    parent_compactor = ContextCompactor(
-        SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="compact"),
-        ContextCompactionConfig(),
     )
     engine = make_engine(
         llm=SessionBudgetLLM(
@@ -3044,15 +3049,15 @@ def test_runner_hands_its_compactor_to_children_and_honours_max_turns() -> None:
             budget=shared,
             role="subagent",
         ),
+        compactor=silent_compactor(shared),
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
         llm=SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="main"),
-        compactor=parent_compactor,
+        session_budget=shared,
         subagent=engine,
         event_sink=lambda event, payload: events.append((event, payload)),
     )
-    assert engine.compactor is parent_compactor
     started = runner.tools.invoke("agent", {"agent": "Explore", "task": "dig", "max_turns": 3})
     assert started.ok is True
     assert runner._wait_subagent_jobs()[-1]["ok"] is True
@@ -3539,7 +3544,7 @@ def test_child_cut_short_by_worker_shutdown_is_cancelled_not_failed(monkeypatch)
                 "cannot schedule new futures after interpreter shutdown"
             )
 
-    monkeypatch.setattr(subagent_module, "ThreadPoolExecutor", _ShutdownPool)
+    monkeypatch.setattr(turns_module, "ThreadPoolExecutor", _ShutdownPool)
     events: list[tuple[str, dict[str, object]]] = []
     child = ScriptedLLM(
         [
@@ -3795,6 +3800,7 @@ def test_child_thinking_level_reaches_the_budget_wrapped_gateway() -> None:
     events: list[tuple[str, dict[str, object]]] = []
     engine = make_engine(
         llm=budgeted,
+        compactor=silent_compactor(budgeted.budget),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     for level, expected in (
@@ -3862,7 +3868,7 @@ def test_time_budget_notice_states_remaining_minutes_and_backtests() -> None:
     assert [n["used_fraction"] for n in notices] == [0.5, 0.75, 0.9]
     assert [n["remaining_minutes"] for n in notices] == [750.0, 333.3, 83.3]
     assert [n["smoke_backtests"] for n in notices] == [0, 1, 1]
-    assert all(n["validates"] == 0 and n["tests"] == 0 and n["complete_validations"] == 0 for n in notices)
+    assert all(n["validates"] == 0 and n["tests"] == 0 for n in notices)
     delivered = [
         json.loads(str(message.content))
         for message in llm.calls[-1]["messages"]
@@ -4302,6 +4308,7 @@ def test_children_run_on_their_own_gateway_inside_the_shared_session_quota() -> 
     events: list[tuple[str, dict[str, object]]] = []
     engine = make_engine(
         llm=SessionBudgetLLM(child_llm, budget=shared, role="subagent"),
+        compactor=silent_compactor(shared),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     # The engine's context arithmetic follows the child's own window.
@@ -4334,9 +4341,9 @@ def test_children_run_on_their_own_gateway_inside_the_shared_session_quota() -> 
 
 def test_children_compact_at_their_own_models_threshold_not_the_parents() -> None:
     """A child on another model gets a compactor derived from that model's
-    window: the runner keeps the engine's own compactor, the child compacts
-    at its threshold while the parent's compactor and threshold stay as they
-    are, and the child's event records the threshold that applied."""
+    window: the child compacts at its threshold while the parent's compactor
+    and threshold stay as they are, and the child's event records the
+    threshold that applied."""
     from autotrade.agent.compact import ContextCompactionConfig, ContextCompactor
 
     shared = SessionCallBudget(
@@ -4367,12 +4374,11 @@ def test_children_compact_at_their_own_models_threshold_not_the_parents() -> Non
     )
     runner = make_runner(
         llm=SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="main"),
+        session_budget=shared,
         compactor=parent_compactor,
         subagent=engine,
         event_sink=lambda event, payload: events.append((event, payload)),
     )
-    assert engine.compactor is child_compactor
-    assert runner.compactor is parent_compactor
     started = runner.tools.invoke("agent", {"agent": "Explore", "task": "dig"})
     assert started.ok is True
     assert runner._wait_subagent_jobs()[-1]["ok"] is True

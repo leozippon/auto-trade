@@ -4,12 +4,15 @@ each sub-agent's.
 Each loop keeps its own control flow and event names; the messages it
 appends and the trace fields it writes for a completed, failed or truncated
 call are built here, so the two conversations and their traces stay alike.
+A turn's parallel-safe tool calls run at once through here too.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import TypeVar
 
 from autotrade.environment.llm import (
     ChatMessage,
@@ -21,7 +24,10 @@ from autotrade.environment.llm import (
     cached_prompt_tokens,
 )
 from autotrade.environment.runtime import sanitize_for_log
+from autotrade.environment.tools.base import SessionInterrupt
 from autotrade.environment.trace import trace_reasoning
+
+_T = TypeVar("_T")
 
 OUTPUT_TRUNCATED_CONTINUATION = (
     "上一回合的输出在 {limit} token 上限被截断且没有工具调用。"
@@ -54,6 +60,28 @@ def assistant_message(response: ProviderResponse) -> ChatMessage:
         response.tool_calls,
         reasoning_content=response.reasoning_content,
     )
+
+
+def run_tool_batch(run_one: Callable[[int], _T], count: int) -> list[_T | Exception]:
+    """``run_one(0)`` to ``run_one(count - 1)`` at once on up to eight threads,
+    returned in call order. A call that raises leaves its exception in its
+    place, so it does not drop its siblings; a session interrupt is raised
+    once every call has settled."""
+
+    outcomes: dict[int, _T | Exception] = {}
+    interrupt: SessionInterrupt | None = None
+    with ThreadPoolExecutor(max_workers=min(count, 8)) as executor:
+        futures = {executor.submit(run_one, index): index for index in range(count)}
+        for future in as_completed(futures):
+            try:
+                outcomes[futures[future]] = future.result()
+            except SessionInterrupt as exc:
+                interrupt = exc
+            except Exception as exc:  # noqa: BLE001 - one call must not drop its siblings
+                outcomes[futures[future]] = exc
+    if interrupt is not None:
+        raise interrupt
+    return [outcomes[index] for index in range(count)]
 
 
 def tool_message(call_id: str, record: object) -> ChatMessage:
