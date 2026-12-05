@@ -17,14 +17,14 @@ paper the build writes, into a fresh staging directory under
   wheels/                   ``pip download --only-binary=:all: --no-deps`` of the
                             pinned ``wheels``, for this host's Python and platform
                             (the sandbox image's: CPython 3.11, glibc 2.41)
-  weights/<slug>/, data/<slug>/   the ``weights`` and ``dataset`` downloads
+  data/<slug>/              the ``dataset`` downloads
 
 A strip glob is matched (fnmatch, ``*`` crossing ``/``) against each path
 under the repository and every directory above it, so ``data`` drops a whole
 top-level directory. Archives are unpacked with tarfile's ``data`` filter,
 which refuses a member leaving the directory, and nothing downloaded is ever
-executed. Only a file named in sources.json (the PDF, wheels, weights,
-dataset) may exceed FILE_MAX_BYTES; the whole payload may not exceed
+executed. Only a file named in sources.json (the PDF, wheels, dataset)
+may exceed FILE_MAX_BYTES; the whole payload may not exceed
 PACK_MAX_BYTES. A GitHub URL is tried through the proxy prefix
 ZGCA_GITHUB_PROXY names first, as ops/zgca/zgca.py fetches its releases.
 A failed download is tried again after each of RETRY_DELAYS, and so is a PDF
@@ -78,8 +78,7 @@ from autotrade.pipelines.pack_payload import (
 MIB = 2**20
 PACK_MAX_BYTES = 512 * MIB
 FILE_MAX_BYTES = 64 * MIB
-# Checkpoint and weight formats a repository may carry; weights a Pack needs
-# are named in sources.json instead.
+# Checkpoint and weight formats a repository may carry.
 DEFAULT_STRIP = ("*.pt", "*.pth", "*.ckpt", "*.safetensors", "*.bin", "*.h5", "*.hdf5", "*.onnx", "*.tflite", "*.pb")
 # The variable ops/zgca/zgca.py reads (RELEASE_PROXY_ENV): a URL prefix tried before a GitHub URL.
 GITHUB_PROXY_ENV = "ZGCA_GITHUB_PROXY"
@@ -225,13 +224,12 @@ def build(pack: Path, payload: Path, work: Path, download: Download) -> None:
             archive = work / f"{slug}.tar.gz"
             _download(download, f"{entry['repo']}/archive/{entry['commit']}.tar.gz", archive)
             unpack(archive, paper / "repo", [str(glob) for glob in entry["strip"]], dropped)
-        for kind, urls in (("weights", [weight["url"] for weight in entry.get("weights", [])]), ("data", entry.get("dataset", []))):
-            for url in urls:
-                target = payload / kind / slug / _basename(url)
-                if target.exists():
-                    raise FetchError(f"{slug}: two {kind} downloads are named {target.name}")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                _download(download, url, target)
+        for url in entry.get("dataset", []):
+            target = payload / "data" / slug / _basename(url)
+            if target.exists():
+                raise FetchError(f"{slug}: two data downloads are named {target.name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _download(download, url, target)
         requirements.extend(str(wheel) for wheel in entry.get("wheels", []))
     if requirements:
         subprocess.run(

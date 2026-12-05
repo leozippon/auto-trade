@@ -2,7 +2,7 @@
 
 A Pack (``configs/workspace_refs/<pack>/``, an experiment's ``workspace_reference``)
 is tracked and small. A paper Pack also carries what git should not -- the
-paper, its text, the authors' repository at one commit, wheels or weights. It
+paper, its text, the authors' repository at one commit, wheels or data. It
 lists them in ``PAYLOAD.sha256`` (sha256sum format, ``<sha256>  <path under
 refs/>``, sorted bytewise) and keeps them untracked under
 ``data/pack_payloads/<pack>/`` at the same paths; ``sources.json`` beside the
@@ -33,7 +33,7 @@ PAYLOAD_ROOT = PurePosixPath("data/pack_payloads")
 _MANIFEST_LINE = re.compile(r"([0-9a-f]{64})  (.+)")
 # What each sources.json entry must and may carry; read_sources says what each means.
 SOURCE_FIELDS = ("slug", "title", "venue", "paper_url", "repo", "commit", "licence", "data_end", "strip")
-OPTIONAL_SOURCE_FIELDS = ("arxiv", "wheels", "weights", "dataset")
+OPTIONAL_SOURCE_FIELDS = ("arxiv", "wheels", "dataset")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _URL = re.compile(r"https?://\S+")
 _GITHUB_REPO = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -186,8 +186,7 @@ def read_sources(pack: Path) -> list[dict[str, object]]:
     of the paper's evaluation data when that data is financial, else null) and
     ``strip`` (globs dropped from the repository). It may carry ``arxiv`` (a
     versioned id, whose source becomes ``tex/``), ``wheels`` (pinned
-    ``name==version`` strings), ``weights`` (``{"url", "revision"}`` objects,
-    each URL naming its revision) and ``dataset`` (URLs).
+    ``name==version`` strings) and ``dataset`` (URLs).
     """
 
     def refuse(message: str) -> PackPayloadError:
@@ -235,13 +234,6 @@ def read_sources(pack: Path) -> list[dict[str, object]]:
         wheels = entry.get("wheels", [])
         if not isinstance(wheels, list) or not all(_text(wheel, _PINNED_REQUIREMENT) for wheel in wheels):
             raise refuse(f"{slug}: wheels is not a list of name==version requirements")
-        weights = entry.get("weights", [])
-        if not isinstance(weights, list) or not all(
-            isinstance(weight, dict) and weight.keys() == {"url", "revision"}
-            and _text(weight["url"], _URL) and _text(weight["revision"]) and weight["revision"] in weight["url"]
-            for weight in weights
-        ):
-            raise refuse(f"{slug}: weights is not a list of {{url, revision}}, each URL naming its revision")
         dataset = entry.get("dataset", [])
         if not isinstance(dataset, list) or not all(_text(url, _URL) for url in dataset):
             raise refuse(f"{slug}: dataset is not a list of http(s) URLs")
