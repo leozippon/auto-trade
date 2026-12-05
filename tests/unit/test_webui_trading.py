@@ -1199,7 +1199,7 @@ def test_the_consistency_check_reads_as_one_sentence_and_one_caption_chip():
             _js_top_level(script, "function fmtDate("),
             _js_top_level(script, "const TS_FMT ="),
             _js_top_level(script, "function fmtTs("),
-            "const fmtPrice = (v) => v.toFixed(2), fmtAmountOpt = (v) => `¥${v.toFixed(2)}`;",
+            "const fmtPrice = (v) => v.toFixed(2), fmtAmount = (v) => `¥${v.toFixed(2)}`;",
             _js_top_level(script, "function consistencyDifference("),
             _js_top_level(script, "function consistencyChip("),
             (
@@ -1242,19 +1242,19 @@ def test_the_consistency_check_reads_as_one_sentence_and_one_caption_chip():
 def test_prices_keep_their_cents_and_only_large_amounts_abbreviate():
     """A per-share price is never a money amount: the amount formatter rounded a
     38.389185 fill to ¥38. Prices print at cent resolution, and an amount below
-    ¥10,000 keeps its cents, as the Paper orders sheet prints both."""
+    ¥10,000 keeps its cents, as the Paper orders sheet prints both. A missing
+    amount is a dash, never ¥0.00."""
     script = _app_js()
     harness = "\n".join(
         [
             _js_top_level(script, "const CENTS_FMT ="),
             _js_top_level(script, "function fmtAmount("),
             _js_top_level(script, "function fmtPrice("),
-            _js_top_level(script, "function fmtAmountOpt("),
             (
                 "console.log(JSON.stringify(["
                 "fmtPrice(38.389185), fmtPrice(1450.123456), fmtPrice(0), fmtPrice(null),"
                 " fmtPrice(undefined), fmtPrice('n/a'), fmtAmount(5922), fmtAmount(43.5),"
-                " fmtAmount(-881.4), fmtAmount(146250), fmtAmount(2.5e8), fmtAmountOpt(null)]));"
+                " fmtAmount(-881.4), fmtAmount(146250), fmtAmount(2.5e8), fmtAmount(null), fmtAmount(undefined)]));"
             ),
         ]
     )
@@ -1264,14 +1264,14 @@ def test_prices_keep_their_cents_and_only_large_amounts_abbreviate():
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [
         "38.39", "1,450.12", "0.00", "—", "—", "—",
-        "¥5,922.00", "¥43.50", "¥-881.40", "¥14.6万", "¥2.50亿", "—",
+        "¥5,922.00", "¥43.50", "¥-881.40", "¥14.6万", "¥2.50亿", "—", "—",
     ]
     # Every price column goes through the price formatter.
     for name in (
         "paperPositionsPanel", "paperPnlPanel", "paperSheetBody", "paperOrdersTable", "paperHistoryDay", "ordersNode",
     ):
         assert "fmtPrice(" in _js_top_level(script, f"function {name}("), name
-    assert not re.search(r"fmtAmount(Opt)?\(row\.(price|average_cost|last_price|reference_price)\)", script)
+    assert not re.search(r"fmtAmount\(row\.(price|average_cost|last_price|reference_price)\)", script)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node required for the JS formatters")
@@ -1335,7 +1335,7 @@ def test_every_order_row_names_the_window_it_is_placed_in_batch_by_batch():
             _js_top_level(script, "function paperOrdersTable("),
             _js_top_level(script, "function orderClipboardText("),
             "const actionCell = (v) => v, windowCell = (row) => row.window_label, weightCell = (v) => v;",
-            "const fmtShares = (v) => v, fmtPrice = (v) => v, fmtAmountOpt = (v) => v;",
+            "const fmtShares = (v) => v, fmtPrice = (v) => v, fmtAmount = (v) => v;",
             "const actionLabel = (v) => ({ buy: '买入', sell: '卖出' })[v];",
             (
                 "const dataTable = (columns, rows) => ({ columns: columns.map((c) => c.label),"

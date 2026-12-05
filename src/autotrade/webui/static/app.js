@@ -1246,9 +1246,11 @@ const CENTS_FMT = new Intl.NumberFormat("en-US", {
 });
 
 /* A money amount: 万 and 亿 abbreviate the large ones, anything below ¥10,000
-   keeps its cents. Never used for a per-share price, which is fmtPrice. */
+   keeps its cents, and a missing one is "—", never ¥0.00. Never used for a
+   per-share price, which is fmtPrice. */
 function fmtAmount(value) {
-  const n = Number(value) || 0;
+  const n = Number(value);
+  if (value === null || value === undefined || !Number.isFinite(n)) return "—";
   if (Math.abs(n) >= 1e8) return `¥${(n / 1e8).toFixed(2)}亿`;
   if (Math.abs(n) >= 1e4) return `¥${(n / 1e4).toFixed(1)}万`;
   return `¥${CENTS_FMT.format(n)}`;
@@ -7316,13 +7318,6 @@ function tradingBadge(state, error = null) {
   return el("span", { class: `badge state-${badgeState}`, title: error || null }, label);
 }
 
-function fmtAmountOpt(value) {
-  const number = Number(value);
-  return value === null || value === undefined || !Number.isFinite(number)
-    ? "—"
-    : fmtAmount(number);
-}
-
 const SHARES_FMT = new Intl.NumberFormat("en-US");
 
 /* Share counts with separators, as the Paper orders sheet prints them. */
@@ -7724,7 +7719,7 @@ function consistencyDifference(check) {
       : first.level === "fills" && paper && replay
         ? `：${paper.symbol} 模拟账户 ${paper.status} @ ${fmtPrice(paper.price)}，回放 ${replay.status} @ ${fmtPrice(replay.price)}`
         : first.level === "close"
-          ? `：现金差 ${fmtAmountOpt(row.cash_delta)}，总资产差 ${fmtAmountOpt(row.equity_delta)}（回放减模拟账户）`
+          ? `：现金差 ${fmtAmount(row.cash_delta)}，总资产差 ${fmtAmount(row.equity_delta)}（回放减模拟账户）`
           : "";
   const restated = (first.restated || []).length ? `；决策后修订的数据：${first.restated.join("、")}` : "";
   const cause =
@@ -7795,8 +7790,8 @@ function paperConsistencyPanel(payload) {
             mark(row.orders),
             mark(row.fills),
             mark(row.close),
-            fmtAmountOpt(row.cash_delta),
-            fmtAmountOpt(row.equity_delta),
+            fmtAmount(row.cash_delta),
+            fmtAmount(row.equity_delta),
           ]),
         ),
       ),
@@ -7833,7 +7828,7 @@ function paperOrdersTable(sheet, rows) {
       row.name,
       fmtShares(row.quantity),
       fmtPrice(row.reference_price),
-      fmtAmountOpt(row.notional),
+      fmtAmount(row.notional),
       weightCell(weights.has(row.symbol) ? weights.get(row.symbol) : 0, largest),
     ]),
   );
@@ -7893,7 +7888,7 @@ function paperSheetBody(sheet) {
       "div",
       { class: "meta-line section-gap batch-cash" },
       "成交后现金 ",
-      fmtAmountOpt(sheet.cash_after),
+      fmtAmount(sheet.cash_after),
       " ",
       weightCell(sheet.cash_weight, largest).value || "",
     ),
@@ -7921,11 +7916,11 @@ function paperSheetBody(sheet) {
             row.name,
             fmtShares(row.quantity),
             fmtPrice(row.reference_price),
-            fmtAmountOpt(row.value),
+            fmtAmount(row.value),
             weightCell(row.weight, largestWeight(sheet.target)),
           ]),
         )
-      : el("div", { class: "meta-line" }, `空仓 · 现金 ${fmtAmountOpt(sheet.cash_after)}`),
+      : el("div", { class: "meta-line" }, `空仓 · 现金 ${fmtAmount(sheet.cash_after)}`),
   ];
 }
 
@@ -8470,8 +8465,8 @@ function reconciliationTable(rows) {
         outcomeText(row.simulated),
         outcomeText(row.real),
         Number.isFinite(row.price_bp) ? `${row.price_bp > 0 ? "+" : ""}${row.price_bp.toFixed(1)} bp` : "—",
-        { value: fmtAmountOpt(row.price_cost), cls: row.price_cost > 0 ? "neg" : "" },
-        { value: fmtAmountOpt(row.fee_cost), cls: row.fee_cost > 0 ? "neg" : "" },
+        { value: fmtAmount(row.price_cost), cls: row.price_cost > 0 ? "neg" : "" },
+        { value: fmtAmount(row.fee_cost), cls: row.fee_cost > 0 ? "neg" : "" },
         el("span", { class: `stat-chip ${cls}`.trim() }, label),
       ];
     }),
@@ -8525,8 +8520,8 @@ function paperHistoryDay(day) {
               row.symbol,
               actionCell(row.action),
               Number.isFinite(row.quantity) ? `${row.quantity > 0 ? "+" : ""}${fmtShares(row.quantity)}` : "—",
-              { value: fmtAmountOpt(row.cash), cls: signCls(row.cash) },
-              { value: fmtAmountOpt(row.realized_pnl), cls: row.realized_pnl ? signCls(row.realized_pnl) : "" },
+              { value: fmtAmount(row.cash), cls: signCls(row.cash) },
+              { value: fmtAmount(row.realized_pnl), cls: row.realized_pnl ? signCls(row.realized_pnl) : "" },
             ]),
           ),
         ]
@@ -8556,7 +8551,7 @@ function paperHistoryDay(day) {
             actionCell(row.action),
             fmtShares(row.quantity),
             fmtPrice(row.price),
-            fmtAmountOpt(row.cost),
+            fmtAmount(row.cost),
             {
               value: FILL_STATUS_LABELS[row.status] || row.status,
               cls: row.status === "rejected" ? "neg" : "",
@@ -8750,9 +8745,9 @@ function paperPositionsPanel(payload) {
         "div",
         { class: "meta-line" },
         [
-          `总资产 ${fmtAmountOpt(account.equity)}`,
-          `现金 ${fmtAmountOpt(account.cash)}`,
-          `持仓市值 ${fmtAmountOpt(account.market_value)}`,
+          `总资产 ${fmtAmount(account.equity)}`,
+          `现金 ${fmtAmount(account.cash)}`,
+          `持仓市值 ${fmtAmount(account.market_value)}`,
           account.pending_order_count ? `待成交 ${account.pending_order_count} 笔` : null,
         ]
           .filter(Boolean)
@@ -8777,8 +8772,8 @@ function paperPositionsPanel(payload) {
               fmtShares(row.available_quantity),
               fmtPrice(row.average_cost),
               fmtPrice(row.last_price),
-              fmtAmountOpt(row.market_value),
-              { value: fmtAmountOpt(row.pnl), cls: signCls(row.pnl) },
+              fmtAmount(row.market_value),
+              { value: fmtAmount(row.pnl), cls: signCls(row.pnl) },
               weightCell(row.weight, largestWeight(positions)),
             ]),
             { box: "limit section-gap" },
@@ -8807,7 +8802,7 @@ function paperPnlPanel(payload) {
   );
   if (payload.state !== "ok") return panelState(head, payload);
   const panel = el("div", { class: "panel section-gap" }, head);
-  const signed = (value) => ({ value: fmtAmountOpt(value), cls: value ? signCls(value) : "" });
+  const signed = (value) => ({ value: fmtAmount(value), cls: value ? signCls(value) : "" });
   panel.append(
     el(
       "div",
@@ -8850,7 +8845,7 @@ function paperPnlPanel(payload) {
         row.quantity ? fmtShares(row.quantity) : "已清仓",
         fmtPrice(row.average_cost),
         fmtPrice(row.last_price),
-        fmtAmountOpt(row.market_value),
+        fmtAmount(row.market_value),
         signed(row.unrealized_pnl),
         signed(row.realized_pnl),
         fmtAmount(row.commission),
