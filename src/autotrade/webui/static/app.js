@@ -401,39 +401,19 @@ function fmtAge(totalSeconds) {
   return `${Math.floor(seconds / 86400)} 天`;
 }
 
+/* A session's status word and its run time: the recorded wall time once it
+   has one, a clock from its start while it is the current injectable session
+   (ticked with the experiment page's other clocks, armDetailClocks). */
 function sessionDurationNode(detail, session, prefix = "", className = "") {
-  const node = el("span", { class: className });
-  const fixedValue = (session.record || {}).run_wall_seconds;
-  const fixed = Number(fixedValue);
-  const isFixed =
-    fixedValue !== null &&
-    fixedValue !== undefined &&
-    Number.isFinite(fixed) &&
-    fixed >= 0;
+  const fixed = (session.record || {}).run_wall_seconds;
   const status = detail.status || {};
-  const startedAt =
-    status.session_key === session.key
-      ? Date.parse(status.session_started_at || "")
-      : NaN;
-  const isLive = !isFixed && detail.injectable && Number.isFinite(startedAt);
-  const update = () => {
-    const seconds = isFixed
-      ? fixed
-      : isLive
-        ? Math.max(0, (Date.now() - startedAt) / 1000)
+  const time =
+    Number.isFinite(fixed) && fixed >= 0
+      ? fmtDuration(fixed)
+      : detail.injectable && status.session_key === session.key
+        ? elapsedClockNode(status.session_started_at, "", "")
         : null;
-    node.textContent = [prefix, seconds === null ? "" : fmtDuration(seconds)]
-      .filter(Boolean)
-      .join(" · ");
-  };
-  update();
-  if (isLive)
-    liveTimers.push(
-      setInterval(() => {
-        if (node.isConnected) update();
-      }, 1000),
-    );
-  return node;
+  return el("span", { class: className }, prefix, prefix && time ? " · " : null, time);
 }
 
 /* ---------------- utilities ---------------- */
@@ -1737,8 +1717,7 @@ function stopLive() {
 
 function selectStep(key) {
   // In-experiment switches bypass route(): stop the previous step's live timers
-  // (GPU refresh, elapsed clocks) or they accumulate per visit. The process
-  // list is rebuilt with them, so its own clocks keep running.
+  // (GPU refresh, elapsed clocks) or they accumulate per visit.
   stopLive();
   detailView.selectedKey = key;
   const list = processListPanel(detailView.detail, key);
@@ -1747,9 +1726,19 @@ function selectStep(key) {
   const fresh = sessionDetailPanel(detailView.detail, key);
   detailView.rightHost.replaceWith(fresh);
   detailView.rightHost = fresh;
-  // The control panel is not rebuilt here, so its activity clock is re-armed.
-  if (detailView.barHost)
-    liveTimers.push(setInterval(() => tickElapsedClocks(detailView.barHost), 1000));
+  armDetailClocks();
+}
+
+/* One ticker for the experiment page's own clocks, the control panel's
+   activity and the process list's running session, wherever selectStep or
+   rereadDetail has since put either; a step pane ticks its own. */
+function armDetailClocks() {
+  liveTimers.push(
+    setInterval(() => {
+      tickElapsedClocks(detailView.barHost);
+      tickElapsedClocks(detailView.listHost);
+    }, 1000),
+  );
 }
 
 /* ---------------- the experiment's pipeline, as one list of steps ----------------
@@ -3002,8 +2991,7 @@ async function renderDetailPage(experimentId, selectedKey) {
   layout.append(listHost, rightHost);
   container.append(layout);
   $main.replaceChildren(container);
-  if (barHost)
-    liveTimers.push(setInterval(() => tickElapsedClocks(barHost), 1000));
+  armDetailClocks();
   pollTimer = pagePoll(async () => {
     if (hashExperimentId() !== experimentId) return;
     const fresh = await api(
