@@ -62,7 +62,12 @@ from autotrade.pipelines.ledger import research_over
 from autotrade.pipelines.skills import create_skill_library_snapshot
 
 from .public_identity import PublicIdentity
-from .registry import experiment_state, read_ledger_records, worker_log_ref
+from .registry import (
+    experiment_directories,
+    experiment_state,
+    read_ledger_records,
+    worker_log_ref,
+)
 
 # Running-experiment limits, one rule for create and resume: a start is refused when
 # MAX_RUNNING_EXPERIMENTS experiments already run, or when the experiment is a local one
@@ -555,11 +560,7 @@ class ExperimentManager:
         by construction; /api/health surfaces them so a broken control plane
         degrades the reported status instead of hiding behind a green check."""
         broken: list[dict[str, object]] = []
-        if not self.experiments_root.is_dir():
-            return broken
-        for entry in sorted(self.experiments_root.iterdir()):
-            if not entry.is_dir() or entry.name.startswith("."):
-                continue
+        for entry in experiment_directories(self.experiments_root):
             state = experiment_state(entry)
             if state.get("state") == ExperimentState.UNREADABLE:
                 broken.append(

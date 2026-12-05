@@ -855,12 +855,8 @@ def _listing(
     one would prune the summary cache while the other fills it.
     """
 
-    if not root.is_dir():
-        return [], set(), "", 0
     with _LISTING_LOCK:
-        directories = [
-            path for path in root.iterdir() if path.is_dir() and not path.name.startswith(".")
-        ]
+        directories = experiment_directories(root)
         shelved = {path.name for path in directories if experiment_is_archived(path)}
         rows: list[dict[str, object]] = []
         fresh: set[str] = set()
@@ -1221,7 +1217,7 @@ def _experiment_forward_records(root: Path) -> list[tuple[str, Mapping[str, obje
     left out here; the listing flags its experiment unreadable."""
 
     found: list[tuple[str, Mapping[str, object]]] = []
-    for directory in sorted(path for path in root.iterdir() if path.is_dir()):
+    for directory in experiment_directories(root):
         ledger = directory / "ledgers" / "experiment_ledger.jsonl"
         if not ledger.is_file():
             continue
