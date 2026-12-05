@@ -6026,18 +6026,28 @@ function stepTreeRow(
           fmtPct(metrics.total_return),
         )
       : null,
-    Number.isFinite(metrics.sharpe)
-      ? el(
-          "span",
-          { class: "step-chip" },
-          `S ${Number(metrics.sharpe).toFixed(2)}`,
-        )
-      : null,
+    Number.isFinite(metrics.sharpe) ? el("span", { class: "step-chip" }, `S ${fmtSharpe(metrics.sharpe)}`) : null,
     ...badges,
     el("span", { class: "step-time" }, fmtTs(node.created_at)),
     actions,
   );
   return row;
+}
+
+/* What the Step tree states about a node, in its tooltip and its modal:
+   [label, value, sign class]. */
+function stepNodeFacts(node) {
+  const m = node.metrics || {};
+  return [
+    node.session_key ? ["会话", sessionLabel(node.session_key)] : null,
+    ["验证收益", fmtPct(m.total_return), signCls(m.total_return)],
+    ["多头收益", fmtPct(m.long_return)],
+    ["Sharpe", fmtSharpe(m.sharpe)],
+    ["最大回撤", fmtPct(m.max_drawdown)],
+    ["记录时间", fmtTs(node.created_at)],
+    node.registered ? ["定版", "本节点是定版产物"] : null,
+    node.status === "failed" ? ["失败原因", node.error || "—"] : null,
+  ].filter(Boolean);
 }
 
 /* One shared fixed-position tooltip: immune to the tree's overflow clipping
@@ -6049,31 +6059,11 @@ function showStepTip(detail, node, row) {
     tip = el("div", { id: "step-tip" });
     document.body.append(tip);
   }
-  const m = node.metrics || {};
-  const line = (k, v) =>
-    el(
-      "div",
-      { class: "step-tip-line" },
-      el("span", { class: "k" }, `${k}：`),
-      String(v),
-    );
-  tip.innerHTML = "";
-  tip.append(
+  const line = (k, v) => el("div", { class: "step-tip-line" }, el("span", { class: "k" }, `${k}：`), v);
+  tip.replaceChildren(
     el("div", { class: "step-tip-title" }, node.node_id),
-    node.session_key ? line("会话", sessionLabel(node.session_key)) : null,
-    line("验证收益", fmtPct(m.total_return)),
-    line("多头收益", fmtPct(m.long_return)),
-    line(
-      "Sharpe",
-      m.sharpe === undefined || m.sharpe === null
-        ? "—"
-        : Number(m.sharpe).toFixed(2),
-    ),
-    line("最大回撤", fmtPct(m.max_drawdown)),
-    line("记录于", fmtTs(node.created_at)),
-    node.registered ? line("定版", "本节点是定版产物") : null,
-    node.status === "failed" ? line("失败原因", node.error || "—") : null,
-    node.has_snapshot ? null : line("快照", "无（失败尝试不留产物）"),
+    ...stepNodeFacts(node).map(([k, v]) => line(k, v)),
+    ...(node.has_snapshot ? [] : [line("快照", "无（失败尝试不留产物）")]),
   );
   tip.style.display = "block";
   const rect = row.getBoundingClientRect();
@@ -6091,7 +6081,6 @@ function hideStepTip() {
 }
 
 function openStepNodeModal(detail, payload, node) {
-  const m = node.metrics || {};
   const zipUrl = `/api/experiments/${encodeURIComponent(detail.experiment_id)}/steps/${encodeURIComponent(node.node_id)}/source.zip`;
   const body = el(
     "div",
@@ -6100,22 +6089,7 @@ function openStepNodeModal(detail, payload, node) {
       "table",
       { class: "kv" },
       kvRow("节点", node.node_id),
-      node.session_key ? kvRow("会话", sessionLabel(node.session_key)) : null,
-      kvRow(
-        "验证收益",
-        el("span", { class: signCls(m.total_return) }, fmtPct(m.total_return)),
-      ),
-      kvRow("多头收益", fmtPct(m.long_return)),
-      kvRow(
-        "Sharpe",
-        m.sharpe === undefined || m.sharpe === null
-          ? "—"
-          : Number(m.sharpe).toFixed(2),
-      ),
-      kvRow("最大回撤", fmtPct(m.max_drawdown)),
-      kvRow("记录时间", fmtTs(node.created_at)),
-      node.registered ? kvRow("定版", "本节点是定版产物") : null,
-      node.status === "failed" ? kvRow("失败原因", node.error || "—") : null,
+      ...stepNodeFacts(node).map(([k, v, cls]) => kvRow(k, cls ? el("span", { class: cls }, v) : v)),
       kvRow("附件", (node.attachments || []).join("、") || "—"),
       kvRow("revision", el("code", {}, String(node.strategy_ref || "—"))),
     ),
