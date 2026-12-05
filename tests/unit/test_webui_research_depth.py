@@ -340,3 +340,46 @@ setTimeout(() => {
     assert drawn["rows"][3][1] == "—" and drawn["rows"][3][3:] == ["30", "10:00", "1", "1"]
     assert drawn["hovers"] == [None, None, "累计 100 / 1000（10.0%）", "累计 130 / 1000（13.0%）"]
     assert drawn["polls"] == 1
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node required for the JS check")
+def test_a_failed_read_is_shown_not_taken_for_an_empty_answer() -> None:
+    """A Step tree that cannot be read is a failure in its own panel, not an
+    experiment without steps; a parameters dialog whose schema cannot be read
+    says so and lists the record as stored, rather than every setting as
+    metadata under an empty defaults heading."""
+
+    script = APP_JS.read_text(encoding="utf-8")
+    harness = "\n".join(
+        [
+            """
+const node = (tag) => ({
+  tag, nodeType: 1, style: {}, children: [], attrs: {},
+  append(...nodes) { this.children.push(...nodes); },
+  addEventListener() {}, setAttribute(key, value) { this.attrs[key] = value; },
+});
+const document = { createElement: node, createTextNode: (text) => ({ nodeType: 3, text }) };
+const api = async () => { throw new Error("boom"); };
+let shown = null;
+const showModal = (title, body) => { shown = body; };
+const closeModal = () => {};
+""",
+            *(js_function(script, name) for name in ("el", "panelHead", "kvRow", "stepTreePanel")),
+            f"async {js_function(script, 'openParamsModal')}",
+            """
+const text = (item) => item.nodeType === 3 ? item.text : item.children.map(text).join("|");
+const tree = stepTreePanel({ experiment_id: "experiment" });
+await openParamsModal({ experiment_id: "experiment", params: { initial_cash: 200000 } });
+setTimeout(() => console.log(JSON.stringify({ tree: text(tree), params: text(shown) })), 0);
+""",
+        ]
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", harness], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    drawn = json.loads(result.stdout)
+    assert drawn["tree"] == "Step 产物树|读取失败：boom"
+    assert "参数表读取失败：boom" in drawn["params"]
+    assert "默认值（" not in drawn["params"] and "元数据" not in drawn["params"]
+    assert "params.json|initial_cash|200000" in drawn["params"]

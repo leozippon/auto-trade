@@ -3661,12 +3661,15 @@ async function openParamsModal(detail) {
   const params = detail.params || {};
   // The create form only persists values that differ from the defaults, so the
   // full effective configuration = schema defaults overlaid with params.json.
+  // Without the schema nothing tells a setting from a default: the record is
+  // listed as stored, under the failure.
   let schemaFields = [];
+  let schemaError = null;
   try {
     const schema = await api("/api/parameter-schema");
     schemaFields = (schema.groups || []).flatMap((group) => group.fields || []);
-  } catch {
-    /* fall back to explicit params only */
+  } catch (error) {
+    schemaError = error;
   }
   const render = (value) =>
     el(
@@ -3718,13 +3721,16 @@ async function openParamsModal(detail) {
     "div",
     { class: "params-modal-body" },
     el("p", { class: "hint" }, "实际生效值以 run manifest 为准。"),
+    schemaError
+      ? el("div", { class: "hint warn" }, `参数表读取失败：${schemaError.message}；以下为 params.json 原样记录，未区分显式设置与默认值`)
+      : null,
     explicitRows.length
       ? el("h4", {}, `显式设置（${explicitRows.length}）`)
       : null,
     explicitRows.length ? el("table", { class: "kv" }, ...explicitRows) : null,
-    el("h4", {}, `默认值（${defaultRows.length}）`),
-    el("table", { class: "kv" }, ...defaultRows),
-    extraRows.length ? el("h4", {}, "元数据 / 其他") : null,
+    schemaError ? null : el("h4", {}, `默认值（${defaultRows.length}）`),
+    schemaError ? null : el("table", { class: "kv" }, ...defaultRows),
+    extraRows.length ? el("h4", {}, schemaError ? "params.json" : "元数据 / 其他") : null,
     extraRows.length ? el("table", { class: "kv" }, ...extraRows) : null,
   );
   showModal(`创建参数 · ${detail.experiment_id}`, body, [
@@ -5817,13 +5823,17 @@ function toolRowsNode(tools) {
 function stepTreePanel(detail) {
   const host = el("div", {});
   const id = encodeURIComponent(detail.experiment_id);
-  // A tree that cannot be read leaves the host empty rather than the pane in
-  // an error state: the session's own panels below it are unaffected.
-  api(`/api/experiments/${id}/steps`)
-    .catch(() => ({ nodes: [] }))
-    .then((tree) => {
+  // A tree that cannot be read says so in its own panel, never passing for an
+  // experiment with no steps; the session's panels below it are unaffected.
+  api(`/api/experiments/${id}/steps`).then(
+    (tree) => {
       if ((tree.nodes || []).length) host.append(stepTreeSection(detail, tree));
-    });
+    },
+    (error) =>
+      host.append(
+        el("div", { class: "panel" }, panelHead("Step 产物树"), el("div", { class: "hint warn" }, `读取失败：${error.message}`)),
+      ),
+  );
   return host;
 }
 
