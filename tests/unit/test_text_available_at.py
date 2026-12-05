@@ -10,7 +10,8 @@ import pandas as pd
 
 from autotrade.data_sources.tushare import audit, download, specs, stamps, versions
 from autotrade.data_sources.tushare import io as tushare_io
-from autotrade.environment.data.snapshot import SnapshotBuilder, SnapshotConfig
+from autotrade.environment.data.snapshot import SnapshotBuilder
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 
 CN = "Asia/Shanghai"
 
@@ -143,7 +144,7 @@ class InvestorQaAvailableAtTest(unittest.TestCase):
         stamped = stamps.augment_text_frame(frame, specs.TEXT_SPECS["irm_qa_sz"])
         config = SnapshotConfig(
             events_datasets=(), macro_datasets=(), fundamental_datasets=(),
-            text_datasets=("irm_qa_sz",), intraday_trade_days=1, include_industry=False,
+            text_datasets=("irm_qa_sz",), intraday_trade_days=1,
         )
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"

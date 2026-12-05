@@ -17,7 +17,7 @@ import pytest
 from autotrade.data_sources.tushare import client as tushare_client
 from autotrade.data_sources.tushare import cron_update, download, versions
 from autotrade.data_sources.tushare import generation as raw_generation
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.strategy import CN_TZ
 from autotrade.paper.engine import PaperDataNotReady
 from autotrade.paper.freshness import require_fresh_release, unready_datasets
@@ -32,7 +32,6 @@ CONFIG = SnapshotConfig(
     text_datasets=("anns_d", "research_report"),
     fundamental_datasets=("income_vip",),
     include_intraday=False,
-    include_industry=False,
 )
 THURSDAY_EVENING = "2026-10-22T15:50:00+00:00"
 FRIDAY_EVENING = "2026-10-23T15:50:00+00:00"  # 23:50, after the 23:35 evening launch

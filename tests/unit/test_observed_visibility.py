@@ -31,7 +31,8 @@ from autotrade.environment.data.pit import (
     canonical_keys,
     observation_path,
 )
-from autotrade.environment.data.snapshot import SnapshotBuilder, SnapshotConfig
+from autotrade.environment.data.snapshot import SnapshotBuilder
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.replay.timeview import Timeview
 from autotrade.pipelines.pit_backend import _open_replay_rows
 from tests.unit.support.snapshot_fixture import (
@@ -51,7 +52,7 @@ TITLE_KEYS = ["ann_date", "ts_code", "title", "url"]
 INCOME_KEYS = ["ts_code", "ann_date", "f_ann_date", "end_date"]
 CONFIG = SnapshotConfig(
     events_datasets=("stk_holdertrade",), macro_datasets=(), text_datasets=("anns_d",),
-    fundamental_datasets=("income_vip",), include_intraday=False, include_industry=False,
+    fundamental_datasets=("income_vip",), include_intraday=False,
 )
 ANCHOR = datetime(2021, 10, 7, 23, 59, 59, tzinfo=CN_TZ)
 

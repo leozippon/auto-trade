@@ -13,7 +13,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.runtime import chmod_tree
 from autotrade.environment.strategy import StrategySchedule
 from autotrade.pipelines import pit_backend, pit_views_seed
@@ -42,11 +42,6 @@ def _record(raw_dir: Path, *, events: bool = True) -> dict[str, object]:
         macro_datasets=(),
         text_datasets=(),
         fundamental_datasets=(),
-        replay_include_events=events,
-        replay_include_text=False,
-        replay_include_minutes=False,
-        replay_include_macro=False,
-        replay_include_fundamentals=False,
     )
     return pit_cache_provider_record(
         generation_id="generation_test",
@@ -819,7 +814,7 @@ def test_prebuild_overrides_build_the_identity_the_experiment_asks_for() -> None
     readings that agree today. Asserted on the record itself, and against the
     default identity, so an override that silently did nothing would fail."""
 
-    from autotrade.environment.data.snapshot import DEFAULT_DATASETS
+    from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS
 
     macro = tuple(DEFAULT_DATASETS["macro"]) + EXTRA_MACRO
     events = tuple(DEFAULT_DATASETS["events"]) + ("stk_surv",)
@@ -870,7 +865,6 @@ def test_prebuild_carries_every_snapshot_identity_knob_it_offers() -> None:
     )
     assert prebuilt["datasets"]["text"] == []  # type: ignore[index]
     assert prebuilt["include_intraday"] is True
-    assert prebuilt["replay"]["include_minutes"] is True  # type: ignore[index]
     assert prebuilt["decision_windows"]["macro_months"] == 36  # type: ignore[index]
 
 

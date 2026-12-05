@@ -16,7 +16,8 @@ from autotrade.data_sources.tushare.cron_update import DEFAULT_CONFIG, load_conf
 from autotrade.environment.artifacts import artifact_fingerprint
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
-from autotrade.environment.data.snapshot import SnapshotConfig, load_snapshot_manifest
+from autotrade.environment.data.snapshot import load_snapshot_manifest
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.executor import TrustedStrategyExecutor
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.strategy import CN_TZ, StrategySchedule
@@ -383,7 +384,7 @@ def test_a_book_deleted_during_its_check_gets_no_result_and_no_directory(
 
 LAKE_CONFIG = SnapshotConfig(
     events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=(),
-    include_intraday=False, include_industry=False,
+    include_intraday=False,
 )
 # A month of history, fundamentals and two sessions of minute bars. A book
 # whose first decision is 20211011 used to be anchored at 20210930 23:59:59,
@@ -391,7 +392,7 @@ LAKE_CONFIG = SnapshotConfig(
 # of 2021-09-10 18:00 lie between where a month back from each would start.
 EDGE_CONFIG = dataclasses.replace(
     LAKE_CONFIG, window_months=1, fundamental_datasets=("income_vip",), include_intraday=True,
-    replay_include_minutes=True, intraday_trade_days=2,
+    intraday_trade_days=2,
 )
 LAKE_SESSIONS = ("20211011", "20211012", "20211013", "20211014", "20211015")
 UPDATER = load_config(REPO_ROOT / DEFAULT_CONFIG)
@@ -551,8 +552,8 @@ def test_a_book_decides_on_the_view_its_replay_shows_down_to_the_oldest_rows(tmp
     }
 
 
-# A book that reads industries and screens ST names out of its universe.
-ANCHOR_CONFIG = dataclasses.replace(LAKE_CONFIG, include_industry=True, screen_exclude_st=True)
+# A book that screens ST names out of its universe.
+ANCHOR_CONFIG = dataclasses.replace(LAKE_CONFIG, screen_exclude_st=True)
 
 
 def _anchor_lake(root: Path) -> Path:

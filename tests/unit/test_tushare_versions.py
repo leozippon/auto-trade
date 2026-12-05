@@ -14,7 +14,7 @@ import pandas as pd
 
 from autotrade.data_sources.tushare import audit, cron_update, download, specs, versions
 from autotrade.data_sources.tushare import io as tushare_io
-from autotrade.environment.data.snapshot import SELECTABLE_DATASETS
+from autotrade.environment.data.contracts import SELECTABLE_DATASETS
 
 from .support.tushare_fixture import LakeTestCase
 

@@ -23,7 +23,7 @@ from autotrade.agent.experiment_facts import build_experiment_facts
 from autotrade.agent.runner import AgentSessionConfig, AgentSessionRunner
 from autotrade.agent.subagent import SubAgentConfig, SubAgentEngine
 from autotrade.environment.broker import BrokerProfile
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.llm import (
     MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,

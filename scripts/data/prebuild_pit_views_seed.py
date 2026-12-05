@@ -62,7 +62,7 @@ from _bootstrap import add_repo_src
 REPO_ROOT = add_repo_src(__file__)
 
 from autotrade.common.time import utc_now
-from autotrade.environment.data.snapshot import DEFAULT_DATASETS
+from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS
 from autotrade.environment.strategy import StrategySchedule
 from autotrade.pipelines.calendar import GEOMETRY_PARAMETERS
 from autotrade.pipelines.config import (

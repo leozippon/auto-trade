@@ -23,6 +23,7 @@ from autotrade.environment.data.contracts import (
     INTRADAY_BARS_DATASETS,
     INTRADAY_FLOW_CONTRACT,
     LOCALLY_DERIVED_DATASETS,
+    SELECTABLE_DATASETS,
     event_dataset_visible_cutoff,
 )
 from autotrade.environment.data.intraday_bars import (
@@ -35,12 +36,8 @@ from autotrade.environment.data.pit import (
     parquet_write_id,
     to_cn_timestamps,
 )
-from autotrade.environment.data.snapshot import (
-    DEFAULT_DATASETS,
-    SELECTABLE_DATASETS,
-    SnapshotBuilder,
-    SnapshotConfig,
-)
+from autotrade.environment.data.snapshot import SnapshotBuilder
+from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS, SnapshotConfig
 from autotrade.environment.data.units import resolve_field
 from autotrade.environment.replay.timeview import ReplayRows, Timeview
 from autotrade.pipelines.pit_backend import HistoricalMinuteSource
@@ -356,9 +353,7 @@ class IntradayBarsViewTest(unittest.TestCase):
             text_datasets=("cctv_news",),
             fundamental_datasets=("income_vip",),
             intraday_trade_days=1,
-            include_industry=False,
             include_intraday=True,
-            replay_include_minutes=True,
         )
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"

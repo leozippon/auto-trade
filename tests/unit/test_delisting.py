@@ -25,7 +25,7 @@ import pytest
 
 from autotrade.environment.artifacts import FilesystemArtifactStore
 from autotrade.environment.broker import BrokerProfile, DailyBroker
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.delisting import ANNOUNCED, Delisting, DelistingTable
 from autotrade.environment.executor import TrustedStrategyExecutor
 from autotrade.environment.replay import null_control, run_daily_replay
@@ -626,7 +626,7 @@ def test_a_paper_books_market_carries_the_delisting_table_exactly_under_its_rule
             fundamental_events_status=status,
             snapshot_config=SnapshotConfig(
                 events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-                include_intraday=False, include_industry=False,
+                include_intraday=False,
             ),
             schedule=StrategySchedule("day", "08:30"), max_intraday_row_group_rows=2_000_000,
             profile=replace(OLD, delisting_rules=rules),

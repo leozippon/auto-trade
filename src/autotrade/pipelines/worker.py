@@ -17,17 +17,16 @@ from autotrade.environment.artifacts import (
 )
 from autotrade.environment.broker import BrokerProfile, stamped_permitted_boards
 from autotrade.environment.broker_core import BOARDS
-from autotrade.environment.data.contracts import benchmark_index_label
+from autotrade.environment.data.contracts import (
+    SELECTABLE_DATASETS,
+    benchmark_index_label,
+)
 from autotrade.environment.data.research_release import (
     pin_research_release,
     published_research_release,
     require_benchmark_index,
 )
-from autotrade.environment.data.snapshot import (
-    DEFAULT_DATASETS,
-    SELECTABLE_DATASETS,
-    SnapshotConfig,
-)
+from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS, SnapshotConfig
 from autotrade.environment.delisting import DelistingTable
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.llm import (
@@ -940,11 +939,6 @@ def _snapshot_config(params: dict[str, object]) -> SnapshotConfig:
         events_datasets=datasets("events_datasets", include_events, "events"),
         text_datasets=datasets("text_datasets", include_text, "text"),
         include_intraday=include_intraday,
-        replay_include_fundamentals=include_fundamentals,
-        replay_include_macro=include_macro,
-        replay_include_events=include_events,
-        replay_include_text=include_text,
-        replay_include_minutes=include_intraday,
         screen_exclude_st=screen_exclude_st,
         screen_exclude_new_listed_days=nonnegative_int(
             read_param(params, "screen_exclude_new_listed_days"),

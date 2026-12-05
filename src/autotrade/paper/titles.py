@@ -32,7 +32,7 @@ from autotrade.environment.data.contracts import (
     TEXT_DATASET_REFRESH_NODES,
     node_visible_cutoff,
 )
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 
 from .engine import PaperTitlesNotLanded
 
@@ -48,7 +48,7 @@ def require_landed_titles(config: SnapshotConfig, inference_at: datetime, repo_r
     success.
     """
 
-    if not (config.replay_include_text and TITLES in config.text_datasets):
+    if TITLES not in config.text_datasets:
         return
     (job,) = TEXT_DATASET_REFRESH_NODES[TITLES]
     # The launch of the run the view's title cutoff stands for. The node runs

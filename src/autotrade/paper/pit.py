@@ -7,16 +7,12 @@ of the calendar day before the book's first decision (``anchor_before``) and
 one replay slot from that decision through the target session, whose own bars
 do not exist yet (on the first morning the slot holds no bars at all). So
 every decision sees the rows, the as-of universe (names, ST flags, industries,
-the listed set) and the screened universe that replay shows it, but for the
-news once ``news_window_months`` is set: a slot's news reaches back only that
-far from the slot's end, which is the session being decided on Paper and the
-last settled one in a replay of the whole book, so a book older than that
-window sees older news on Paper than in its replay. Views are cached per release
-generation under the book's state root, and a run drops the caches of every
-older generation and rebuilds that of its own generation when an earlier run
-wrote it under another view cache format. A book whose decision view the
-fundamentals audit gate would refuse is refused when it is opened
-(``require_audited_fundamentals``).
+the listed set) and the screened universe that replay shows it. Views are
+cached per release generation under the book's state root, and a run drops
+the caches of every older generation and rebuilds that of its own generation
+when an earlier run wrote it under another view cache format. A book whose
+decision view the fundamentals audit gate would refuse is refused when it is
+opened (``require_audited_fundamentals``).
 """
 
 from __future__ import annotations
@@ -42,10 +38,10 @@ from autotrade.environment.data.research_release import pin_research_release
 from autotrade.environment.data.snapshot import (
     FundamentalAuditScopeError,
     SnapshotBuilder,
-    SnapshotConfig,
     load_snapshot_manifest,
-    names_as_of,
 )
+from autotrade.environment.data.snapshot_config import SnapshotConfig
+from autotrade.environment.data.universe import names_as_of
 from autotrade.environment.delisting import DelistingTable
 from autotrade.environment.replay.engine import StrategyDataView
 from autotrade.environment.replay.market import DailyMarketData

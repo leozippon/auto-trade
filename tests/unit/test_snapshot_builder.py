@@ -16,17 +16,20 @@ import pyarrow.parquet as pq
 import pytest
 
 from autotrade.environment.data import snapshot as snapshot_module
+from autotrade.environment.data.contracts import SELECTABLE_DATASETS
 from autotrade.environment.data.fundamental_events import read_fundamental_events
 from autotrade.environment.data.intraday_bars import aggregate_intraday_bars
 from autotrade.environment.data.snapshot import (
-    DEFAULT_DATASETS,
-    SELECTABLE_DATASETS,
     DividendHistoryError,
     FundamentalCoverageError,
-    IndustryMembershipError,
     SnapshotBuilder,
-    SnapshotConfig,
     load_snapshot_manifest,
+)
+from autotrade.environment.data.snapshot_config import DEFAULT_DATASETS, SnapshotConfig
+from autotrade.environment.data.universe import (
+    IndustryMembershipError,
+    apply_screen,
+    industry_membership,
 )
 from autotrade.environment.replay.timeview import ReplayRows, Timeview
 from autotrade.pipelines.calendar import anchor_before
@@ -85,9 +88,7 @@ CONFIG = SnapshotConfig(
     text_datasets=("cctv_news",),
     fundamental_datasets=("income_vip",),
     intraday_trade_days=1,
-    include_industry=False,
     include_intraday=True,
-    replay_include_minutes=True,
 )
 
 
@@ -397,18 +398,17 @@ class SnapshotBuilderTest(unittest.TestCase):
                 {"l1_code": "801960.SI", "l1_name": "石油石化", "ts_code": "600456.SH", "in_date": "20230101", "out_date": None},
             ]).to_parquet(raw / "index_member_all" / "l1_code=801950.SI.parquet", index=False)
 
-            builder = SnapshotBuilder(raw, Path(tmp) / "missing_events")
-            before = builder._industry_membership("20180702")
+            before = industry_membership(raw, "20180702")
             self.assertEqual(before.iloc[0]["l1_code"], "801020.SI")
             self.assertEqual(before.iloc[0]["l1_name"], "采掘")
             # The last pre-switch day still classifies from the SW2014 row that
             # closes on the switch day itself (out_date exclusive).
-            last_old_day = builder._industry_membership("20211212")
+            last_old_day = industry_membership(raw, "20211212")
             self.assertEqual(last_old_day.iloc[0]["l1_code"], "801020.SI")
-            after = builder._industry_membership("20211213")
+            after = industry_membership(raw, "20211213")
             self.assertEqual(dict(zip(after["ts_code"], after["l1_code"])),
                              {"600123.SH": "801950.SI", "600456.SH": "801950.SI"})
-            moved = builder._industry_membership("20240101")
+            moved = industry_membership(raw, "20240101")
             self.assertEqual(dict(zip(moved["ts_code"], moved["l1_code"])),
                              {"600123.SH": "801950.SI", "600456.SH": "801960.SI"})
             # A day the stored membership classifies nobody on, and a lake
@@ -417,11 +417,10 @@ class SnapshotBuilderTest(unittest.TestCase):
             with self.assertRaisesRegex(
                 IndustryMembershipError, r"classifies no stock on 20110103: .* Download the membership\.$"
             ):
-                builder._industry_membership("20110103")
-            bare = SnapshotBuilder(Path(tmp) / "bare_raw", Path(tmp) / "missing_events")
+                industry_membership(raw, "20110103")
             for day in ("20180702", "20240101"):
                 with self.assertRaisesRegex(IndustryMembershipError, f"classifies no stock on {day}"):
-                    bare._industry_membership(day)
+                    industry_membership(Path(tmp) / "bare_raw", day)
 
     def test_empty_auction_builder_writes_canonical_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -767,7 +766,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=(),
                 include_intraday=False,
-                include_industry=False,
             )
             decision = datetime(2021, 10, 8, 17, 45, tzinfo=CN_TZ)
 
@@ -815,7 +813,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=(),
                 include_intraday=False,
-                include_industry=False,
             )
             decision = datetime(2021, 10, 8, 17, 45, tzinfo=CN_TZ)
 
@@ -870,8 +867,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertTrue(set(slot_daily["ts_code"].astype(str)) <= {"000001.SZ"})
 
     def test_apply_screen_passes_index_level_rows(self):
-        from autotrade.environment.data.snapshot import SnapshotBuilder
-
         frame = pd.DataFrame(
             [
                 {"ts_code": "000001.SZ", "v": 1},   # screened stock, allowed
@@ -882,7 +877,7 @@ class SnapshotBuilderTest(unittest.TestCase):
                 {"ts_code": None, "v": 6},           # market-level row
             ]
         )
-        kept = SnapshotBuilder._apply_screen(frame, frozenset({"000001.SZ"}))
+        kept = apply_screen(frame, frozenset({"000001.SZ"}))
         self.assertEqual(set(kept["v"]), {1, 3, 4, 5, 6})
 
     def test_replay_slot_available_from_floors_pre_period_rows(self):
@@ -988,7 +983,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 macro_window_months=2,
                 text_window_months=1,
                 include_intraday=False,
-                include_industry=False,
             )
 
             manifest = SnapshotBuilder(raw, events_root, status_path).build_decision_snapshot(DECISION, out, config)
@@ -1030,7 +1024,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=("income_vip",),
                 include_intraday=False,
-                include_industry=False,
             )
 
             clean = SnapshotBuilder(raw, events_root, status_path).build_decision_snapshot(
@@ -1100,7 +1093,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=("cctv_news",),
                 fundamental_datasets=("income_vip",),
                 include_intraday=False,
-                include_industry=False,
             )
             manifest = SnapshotBuilder(raw, events_root, status_path).build_decision_snapshot(DECISION, out, config)
             macro = pd.read_parquet(out / "macro.parquet")
@@ -1174,7 +1166,7 @@ class SnapshotBuilderTest(unittest.TestCase):
                 pd.DataFrame([{"quarter": "2021Q3", "gdp": 1.15, "available_at": "2021-10-08 23:59:59+08:00",
                                "available_at_rule": "conservative_date_eod"}]),
             )
-            config = replace(CONFIG, macro_datasets=("cn_gdp", "index_daily"), include_intraday=False, replay_include_minutes=False)
+            config = replace(CONFIG, macro_datasets=("cn_gdp", "index_daily"), include_intraday=False)
             builder = SnapshotBuilder(raw, events_root, status_path)
             anchor_a = dt(2021, 9, 30, 23, 59, 59, tzinfo=CN_TZ)
             snapshot_a = Path(tmp) / "decision_a"
@@ -1219,7 +1211,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             CONFIG,
             macro_datasets=("cn_gdp", "index_weight"),
             include_intraday=False,
-            replay_include_minutes=False,
         )
         out = tmp / f"snap_{decision:%Y%m%d_%H%M}"
         builder = SnapshotBuilder(raw, events_root, tmp / "fundamental_events_status.json")
@@ -1299,7 +1290,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 CONFIG,
                 macro_datasets=("cn_gdp", "index_weight"),
                 include_intraday=False,
-                replay_include_minutes=False,
             )
             builder = SnapshotBuilder(raw, events_root, status_path)
             anchor = datetime(2021, 10, 7, 23, 59, 59, tzinfo=CN_TZ)
@@ -1781,7 +1771,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=("report_rc",),
                 fundamental_datasets=(),
                 include_intraday=False,
-                replay_include_minutes=False,
             )
             out = Path(tmp) / "snap"
             manifest = SnapshotBuilder(raw, Path(tmp) / "fund_events").build_decision_snapshot(DECISION, out, config)
@@ -2180,7 +2169,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertIn("price", union.columns)
             self.assertIn("reason", union.columns)
 
-    def test_news_text_guards_sources_window_and_dedup(self):
+    def test_news_reads_every_source_over_the_text_window_and_dedups_across_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             flash = {"title": "", "channels": "要闻"}
@@ -2193,54 +2182,32 @@ class SnapshotBuilderTest(unittest.TestCase):
                      "available_at_rule": "source:datetime", **flash}
                     for i, content in enumerate(rows)
                 ]).to_parquet(out, index=False)
-            # In-window day: cls carries the flash first; eastmoney repeats one
-            # of them later plus a unique item; sina is NOT a configured source.
+            # cls carries the flash first; eastmoney repeats it later beside
+            # an item of its own; sina is a third source on disk.
             write_news("cls", "20210920", ["A股放量上行", "两融余额创新高"])
             write_news("eastmoney", "20210920", ["A股放量上行", "北向资金净流入"])
-            write_news("sina", "20210920", ["不应出现的来源"])
-            # Outside the 1-month news window (though inside the text window).
-            write_news("cls", "20210601", ["过期快讯"])
+            write_news("sina", "20210920", ["第三个来源的快讯"])
+            # Months before the decision, inside the text window and before it.
+            write_news("cls", "20210601", ["窗口内的旧快讯"])
+            write_news("cls", "20201201", ["窗口之前的快讯"])
             builder = SnapshotBuilder(raw, Path(tmp) / "fund_events_missing")
             config = SnapshotConfig(
                 events_datasets=(), macro_datasets=(), fundamental_datasets=(),
-                text_datasets=("news",), news_sources=("cls", "eastmoney"), news_window_months=1,
-                intraday_trade_days=1, include_industry=False,
+                text_datasets=("news",), intraday_trade_days=1,
             )
             out_dir = Path(tmp) / "text_out"
             out_dir.mkdir()
             window_start = pd.Timestamp("2021-01-01", tz="Asia/Shanghai")
             index, _ = builder._build_text(config, DECISION, window_start, out_dir)
-            news = index[index["dataset"] == "news"]
             bodies = pd.read_parquet(out_dir / "text_library" / "news.parquet")["body"]
             joined = "\n".join(bodies)
-            # Duplicate flash collapsed to the earliest copy; unique rows kept.
-            self.assertEqual(len(news), 3)
+            # The duplicate flash collapses to its earliest copy; every source
+            # and the whole text window are read, nothing before the window.
+            self.assertEqual(len(index[index["dataset"] == "news"]), 5)
             self.assertEqual(int(bodies.duplicated().sum()), 0)
-            self.assertIn("北向资金净流入", joined)
-            # Unconfigured source and beyond-window rows never enter.
-            self.assertNotIn("不应出现的来源", joined)
-            self.assertNotIn("过期快讯", joined)
-            # Default (empty news_sources) discovers every source on disk.
-            all_sources = SnapshotConfig(
-                events_datasets=(), macro_datasets=(), fundamental_datasets=(),
-                text_datasets=("news",), news_window_months=None,
-                intraday_trade_days=1, include_industry=False,
-            )
-            out_all = Path(tmp) / "text_out_all"
-            out_all.mkdir()
-            index_all, _ = builder._build_text(all_sources, DECISION, window_start, out_all)
-            joined_all = "\n".join(pd.read_parquet(out_all / "text_library" / "news.parquet")["body"])
-            self.assertIn("不应出现的来源", joined_all)   # sina now included
-            self.assertIn("过期快讯", joined_all)          # no month clamp
-            self.assertEqual(len(index_all[index_all["dataset"] == "news"]), 5)
-            # A configured source with no raw directory fails fast.
-            bad = SnapshotConfig(
-                events_datasets=(), macro_datasets=(), fundamental_datasets=(),
-                text_datasets=("news",), news_sources=("cls", "missing_src"),
-                intraday_trade_days=1, include_industry=False,
-            )
-            with self.assertRaises(FileNotFoundError):
-                builder._build_text(bad, DECISION, window_start, out_dir)
+            for kept in ("北向资金净流入", "第三个来源的快讯", "窗口内的旧快讯"):
+                self.assertIn(kept, joined)
+            self.assertNotIn("窗口之前的快讯", joined)
 
     def test_announcement_and_major_news_dedup_before_text_id(self):
         # Re-ingested duplicate rows collapse to the earliest copy BEFORE
@@ -2290,7 +2257,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             config = SnapshotConfig(
                 events_datasets=(), macro_datasets=(), fundamental_datasets=(),
                 text_datasets=("anns_d", "major_news"),
-                intraday_trade_days=1, include_industry=False,
+                intraday_trade_days=1,
             )
             out_dir = Path(tmp) / "text_out"
             out_dir.mkdir()
@@ -2415,7 +2382,7 @@ class SnapshotBuilderTest(unittest.TestCase):
         ]
         config = SnapshotConfig(
             events_datasets=(), macro_datasets=(), fundamental_datasets=(), text_datasets=("anns_d",),
-            intraday_trade_days=1, include_industry=False,
+            intraday_trade_days=1,
         )
         decision = datetime(2026, 11, 2, 8, 30, tzinfo=CN_TZ)
         window_start = pd.Timestamp("2015-01-01", tz="Asia/Shanghai")
@@ -2459,7 +2426,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             builder = SnapshotBuilder(raw, Path(tmp) / "fund_events_missing")
             config = SnapshotConfig(
                 events_datasets=(), macro_datasets=(), fundamental_datasets=(),
-                text_datasets=("irm_qa_sh",), intraday_trade_days=1, include_industry=False,
+                text_datasets=("irm_qa_sh",), intraday_trade_days=1,
             )
             out_dir = Path(tmp) / "text_out"
             out_dir.mkdir()
@@ -2484,7 +2451,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=(),
                 intraday_trade_days=1,
-                include_industry=False,
             )
             with self.assertRaises(FileNotFoundError):
                 builder.build_decision_snapshot(DECISION, Path(tmp) / "snap", config)
@@ -2499,7 +2465,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=("income_vip",),
                 include_intraday=False,
-                include_industry=False,
             )
             status_path = Path(tmp) / "fundamental_events_status.json"
             write_fundamental_status(status_path)
@@ -2523,7 +2488,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=("income_vip", "balancesheet_vip"),
                 include_intraday=False,
-                include_industry=False,
             )
 
             with self.assertRaisesRegex(FileNotFoundError, "balancesheet_vip"):
@@ -2543,7 +2507,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=("income_vip",),
                 include_intraday=False,
-                include_industry=False,
             )
 
             with self.assertRaisesRegex(ValueError, "status is required"):
@@ -2674,7 +2637,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=("income_vip",),
                 include_intraday=False,
-                include_industry=False,
             )
 
             with self.assertRaisesRegex(ValueError, "audit window starts at 20260408"):
@@ -2705,7 +2667,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=(),
                 include_intraday=False,
-                include_industry=False,
             )
             builder = SnapshotBuilder(raw, events_root, status_path)
 
@@ -2731,7 +2692,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=("income_vip",),
                 include_intraday=False,
-                include_industry=False,
             )
 
             with self.assertRaisesRegex(ValueError, "does not cover datasets \\['income_vip'\\]"):
@@ -2753,7 +2713,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 text_datasets=(),
                 fundamental_datasets=("income_vip",),
                 include_intraday=False,
-                include_industry=False,
             )
 
             with self.assertRaises(ValueError):
@@ -2781,6 +2740,9 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertFalse((out / "events.parquet").exists())
             manifest = load_snapshot_manifest(out)
             self.assertTrue(manifest["domains"]["events"].get("skipped"))
+            # A domain without a file has no file timings either.
+            self.assertNotIn("events.parquet", manifest["build_profile"]["domains"])
+            self.assertIn("intraday_1min.parquet", manifest["build_profile"]["domains"])
 
     def test_forward_unlock_events_survive_the_decision_window(self):
         # IPO lockups announce years ahead: windowing on announcement recency
@@ -3117,9 +3079,7 @@ class SnapshotConfigRecordTest(unittest.TestCase):
             window_months=24,
             daily_window_months=18,
             text_window_months=6,
-            news_sources=("cls",),
             include_intraday=True,
-            replay_include_minutes=True,
             screen_exclude_st=True,
             screen_min_price=2.0,
             screen_boards=("main", "gem"),

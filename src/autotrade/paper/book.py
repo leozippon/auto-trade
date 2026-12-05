@@ -46,7 +46,7 @@ from autotrade.common.time import CN_TZ, cn_today
 from autotrade.environment.artifacts import artifact_fingerprint
 from autotrade.environment.broker import BrokerProfile, default_permitted_boards
 from autotrade.environment.broker_core import BOARDS
-from autotrade.environment.data.snapshot import SnapshotConfig
+from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.executor import StrategyExecutionError, require_local_image
 from autotrade.environment.pretrained import (
     PretrainedStoreError,

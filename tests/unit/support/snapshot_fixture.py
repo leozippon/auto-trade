@@ -127,6 +127,20 @@ def build_raw(raw: Path) -> None:
             ]
         ),
     )
+    # Shenwan level-1 membership under both classifications: a decision view
+    # classifies its universe by the one in force on its day.
+    write(
+        raw / "index_classify" / "src=SW2014.parquet",
+        pd.DataFrame([{"index_code": "801780.SI", "industry_name": "银行", "level": "L1"}]),
+    )
+    write(
+        raw / "index_member" / "l1_code=801780.SI.parquet",
+        pd.DataFrame([{"index_code": "801780.SI", "con_code": "000001.SZ", "in_date": "19910403", "out_date": None}]),
+    )
+    write(
+        raw / "index_member_all" / "l1_code=801780.SI.parquet",
+        pd.DataFrame([{"l1_code": "801780.SI", "l1_name": "银行", "ts_code": "000001.SZ", "in_date": "19910403", "out_date": None}]),
+    )
 
 
 def write_index_daily(raw: Path, trade_dates: tuple[str, ...]) -> None:
