@@ -361,6 +361,38 @@ def _open_ref_store(directory: Path) -> AgentRefStore:
         raise ManagerError("experiment identity state is unreadable") from exc
 
 
+def create_experiment_record(directory: Path, params: Mapping[str, object], *, repo_root: Path) -> None:
+    """Create a new experiment's directory and the record it starts from: its
+    identity store, the read-only skill-library snapshot every session mounts
+    (resolved once, here, so a library change reaches the next experiment
+    instead of the middle of this one), ``params`` (a stamped create request,
+    :func:`creation_stamps`), an empty control state and the ``created`` status.
+
+    The console's create and the audit entrypoint
+    (``scripts/experiments/run_audit_session.py``) both create through it, each
+    after refusing a directory that exists. A failure part-way leaves no
+    directory and never masks why it failed; the tree can already hold the
+    snapshot's read-only copies, which a plain ``rmtree`` leaves behind.
+    """
+
+    _open_ref_store(directory)
+    hitl = directory / HITL_DIR_NAME
+    hitl.mkdir(parents=True)
+    try:
+        create_skill_library_snapshot(
+            directory, mode=str(params.get("skill_library") or ""), repo_root=repo_root
+        )
+    except Exception:
+        try:
+            _remove_readonly_tree(directory)
+        except OSError:
+            shutil.rmtree(directory, ignore_errors=True)
+        raise
+    write_json_atomic(hitl / PARAMS_NAME, params)
+    write_control(hitl / CONTROL_NAME, ControlState())
+    write_json_atomic(hitl / STATUS_NAME, {"schema_version": 1, "state": ExperimentState.CREATED})
+
+
 class ExperimentManager:
     def __init__(
         self,
@@ -435,40 +467,8 @@ class ExperimentManager:
                 merged.update(creation_stamps(merged))
             except pretrained.PretrainedStoreError as exc:
                 raise ManagerError(str(exc)) from exc
-            _open_ref_store(directory)
-            hitl = directory / HITL_DIR_NAME
-            hitl.mkdir(parents=True)
-            # Skill library is fixed for the life of the experiment: resolve
-            # the curated library once, here, and copy the result in read-only.
-            # Every session then mounts that snapshot, so a library change
-            # reaches the next experiment instead of the middle of this one.
-            try:
-                create_skill_library_snapshot(
-                    directory,
-                    mode=str(merged.get("skill_library") or ""),
-                    repo_root=self.repo_root,
-                )
-            except Exception:
-                self._discard_half_created(directory)
-                raise
-            write_json_atomic(hitl / "params.json", merged)
-            write_control(hitl / "control.json", ControlState())
-            write_json_atomic(
-                hitl / "status.json", {"schema_version": 1, "state": ExperimentState.CREATED}
-            )
+            create_experiment_record(directory, merged, repo_root=self.repo_root)
             return {"experiment_id": experiment_id, **self.start_worker(experiment_id)}
-
-    def _discard_half_created(self, directory: Path) -> None:
-        """Leave no half-created experiment, and never mask why it failed.
-
-        The tree can already hold read-only copies (the skill-library
-        snapshot), which a plain ``rmtree`` leaves behind.
-        """
-
-        try:
-            _remove_readonly_tree(directory)
-        except OSError:
-            shutil.rmtree(directory, ignore_errors=True)
 
     def _preflight(self, merged: dict[str, object], directory: Path) -> None:
         """Reject a bad create in the browser, not minutes later on disk.

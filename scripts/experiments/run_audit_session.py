@@ -10,12 +10,19 @@ The experiment is created from a console create request: ``--request`` names a
 JSON object of create parameters, the request a round file sends for one of its
 experiments or the console's creation form posts. It goes through the console's
 own request checks (an unknown, console-managed or host parameter is refused,
-every required one must be stated) and creation stamps, so the session audited
-here is configured exactly as the same request created in the console. Only what
-a create request cannot carry is a flag: the trusted executor instead of Docker
+every required one must be stated), pre-flight and creation stamps, and the
+experiment directory is created as the console creates one, with the same
+record; an id whose experiment directory exists is refused, and nothing is
+written for a refused request. So the session audited here is configured
+exactly as the same request created in the console. Only what a create request
+cannot carry is a flag: the trusted executor instead of Docker
 (``--local-dev``), another session image (``--sandbox-image``) and a directive
 for this session alone (``--directive-file``). The research session then runs
 directly instead of the session loop; the forward replay never runs here.
+
+The console lists the experiment as created, like one whose worker has not
+started yet: resuming it there runs the rest of the experiment as a console
+worker, so do that only once this session has ended.
 
 A request states its own budget; the console's default is a week. For example,
 ``audit.json``::
@@ -48,8 +55,9 @@ if str(_SCRIPTS) not in sys.path:
 from _bootstrap import add_repo_src
 
 REPO_ROOT = add_repo_src(__file__)
+EXPERIMENTS_ROOT = REPO_ROOT / "experiments"
 
-from autotrade.common.records import read_json_object, write_json_atomic
+from autotrade.common.records import read_json_object
 from autotrade.environment.artifacts import FilesystemArtifactStore
 from autotrade.environment.pretrained import PretrainedStoreError
 from autotrade.environment.sandbox import DEFAULT_IMAGE, GpuMode
@@ -57,8 +65,12 @@ from autotrade.pipelines import ExperimentLedger
 from autotrade.pipelines.experiment import SessionContext
 from autotrade.pipelines.experiment_params import console_request
 from autotrade.pipelines.hitl_state import WEB_CREATE_DEFAULTS, select_gpus
-from autotrade.pipelines.worker import build_experiment_pipeline, load_worker_options
-from autotrade.webui.manager import creation_stamps
+from autotrade.pipelines.worker import (
+    build_experiment_pipeline,
+    load_worker_options,
+    resolve_worker_options,
+)
+from autotrade.webui.manager import create_experiment_record, creation_stamps
 
 
 def audit_params(
@@ -71,7 +83,7 @@ def audit_params(
     params = console_request(
         request,
         defaults=WEB_CREATE_DEFAULTS,
-        experiments_root=str(REPO_ROOT / "experiments"),
+        experiments_root=str(EXPERIMENTS_ROOT),
         work_root=str(REPO_ROOT / ".runtime/sandboxes"),
     )
     if local_dev:
@@ -103,17 +115,20 @@ def main(argv: list[str] | None = None) -> int:
         params = audit_params(
             read_json_object(args.request), local_dev=args.local_dev, sandbox_image=args.sandbox_image
         )
-    except (ValueError, PretrainedStoreError) as exc:
+        experiment_dir = EXPERIMENTS_ROOT / str(params["experiment_id"])
+        if experiment_dir.exists():
+            raise ValueError(f"experiment {experiment_dir.name!r} already exists")
+        resolve_worker_options(params, experiment_dir=experiment_dir, repo_root=REPO_ROOT, preflight=True)
+    except (TypeError, ValueError, PretrainedStoreError) as exc:
         parser.error(str(exc))
     if not args.local_dev:
         _require_docker_image(args.sandbox_image or DEFAULT_IMAGE)
     directive = args.directive_file.read_text(encoding="utf-8") if args.directive_file else ""
 
-    # Written first, then read back through the worker's own loader, so a
-    # resumed or console-inspected run sees exactly this configuration.
-    experiment_dir = Path(str(params["experiments_root"])) / str(params["experiment_id"])
-    (experiment_dir / "hitl").mkdir(parents=True, exist_ok=True)
-    write_json_atomic(experiment_dir / "hitl" / "params.json", params)
+    # Created as the console creates it, then read back through the worker's
+    # own loader, so a resumed or console-inspected run sees exactly this
+    # configuration.
+    create_experiment_record(experiment_dir, params, repo_root=REPO_ROOT)
     options = load_worker_options(experiment_dir, repo_root=REPO_ROOT)
     # No console claims cards for a run started here, so a run that asks for
     # GPUs takes them for its duration from the same selection, and every

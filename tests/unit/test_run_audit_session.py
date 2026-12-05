@@ -95,48 +95,75 @@ def _documented_request() -> dict[str, object]:
 def test_an_audited_experiment_is_created_as_the_console_creates_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One parameter surface: the request in the entrypoint's help, created by
-    the console, writes the params.json the audit writes, every default and
-    creation stamp alike. Only what a request cannot carry differs: the
+    """One parameter surface and one record: the request in the entrypoint's
+    help, created by the console and by the audit, gives the same experiment
+    directory, the same `created` status and the same params.json, every default
+    and creation stamp alike. Only what a request cannot carry differs: the
     executor and the session image the flags name."""
 
     monkeypatch.setattr(manager_module, "utc_now", lambda mode: "2026-12-05T00:00:00+08:00")
-    monkeypatch.setattr(manager_module, "create_skill_library_snapshot", lambda *args, **kwargs: None)
     request = _documented_request()
-    manager = manager_module.ExperimentManager(run_audit_session.REPO_ROOT, tmp_path / "experiments")
+    manager = manager_module.ExperimentManager(run_audit_session.REPO_ROOT, tmp_path / "console")
     with patch.object(manager, "_preflight"), patch.object(manager, "start_worker", return_value={}):
         manager.create_experiment(dict(request))
-    created = read_json_object(tmp_path / "experiments" / str(request["experiment_id"]) / "hitl/params.json")
-    audited = json.loads(
-        json.dumps(run_audit_session.audit_params(request, local_dev=False, sandbox_image=None))
+
+    class SessionNotRun(Exception):
+        pass
+
+    def stop(*args: object, **kwargs: object) -> None:
+        raise SessionNotRun
+
+    monkeypatch.setattr(run_audit_session, "EXPERIMENTS_ROOT", tmp_path / "audit")
+    # The pre-flight reads the seed's release; the session itself is not run.
+    monkeypatch.setattr(run_audit_session, "resolve_worker_options", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_audit_session, "load_worker_options", stop)
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    with pytest.raises(SessionNotRun):
+        run_audit_session.main(["--request", str(path), "--local-dev", "--sandbox-image", "audit-image:test"])
+
+    console, audit = (tmp_path / root / str(request["experiment_id"]) for root in ("console", "audit"))
+    assert sorted(p.relative_to(audit) for p in audit.rglob("*")) == sorted(
+        p.relative_to(console) for p in console.rglob("*")
     )
-    # Where the console keeps its experiments, and its mark on what it created.
-    own = {"experiments_root", "_creation_surface"}
+    assert read_json_object(audit / "hitl/status.json") == read_json_object(console / "hitl/status.json")
+    created, audited = read_json_object(console / "hitl/params.json"), read_json_object(audit / "hitl/params.json")
+    # Where the console keeps its experiments, its mark on what it created, and the flags.
+    own = {"experiments_root", "_creation_surface", "execution_mode", "agent_sandbox_image"}
     assert {k: v for k, v in audited.items() if k not in own} == {
         k: v for k, v in created.items() if k not in own
     }
-    flagged = run_audit_session.audit_params(request, local_dev=True, sandbox_image="audit-image:test")
-    assert (flagged["execution_mode"], flagged["agent_sandbox_image"]) == ("trusted", "audit-image:test")
+    assert (audited["execution_mode"], audited["agent_sandbox_image"]) == ("trusted", "audit-image:test")
 
 
-def test_a_request_the_console_refuses_is_refused_before_anything_is_written(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_a_refused_request_or_an_existing_experiment_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A misspelt parameter, and a host one that only a flag sets, are refused
-    with the console's own message, and no experiment is created."""
+    with the console's own message; so is the id of an experiment that exists,
+    which an audit never rewrites. Nothing is created or changed."""
 
+    root = tmp_path / "experiments"
+    monkeypatch.setattr(run_audit_session, "EXPERIMENTS_ROOT", root)
+    existing = root / "audit_existing_test" / "hitl"
+    existing.mkdir(parents=True)
+    (existing / "params.json").write_text('{"experiment_id": "audit_existing_test"}', encoding="utf-8")
+    (existing / "status.json").write_text('{"schema_version": 1, "state": "completed"}', encoding="utf-8")
+    record = {path: path.read_bytes() for path in existing.iterdir()}
     request = {**_documented_request(), "experiment_id": "audit_refused_test"}
     path = tmp_path / "request.json"
     for extra, message in (
         ({"max_research_minute": 20}, "unknown experiment parameters: max_research_minute"),
         ({"agent_sandbox_image": "x"}, "console-managed parameters are not accepted: agent_sandbox_image"),
+        ({"experiment_id": "audit_existing_test"}, "experiment 'audit_existing_test' already exists"),
     ):
         path.write_text(json.dumps({**request, **extra}), encoding="utf-8")
         with pytest.raises(SystemExit) as refused:
             run_audit_session.main(["--request", str(path)])
         assert refused.value.code == 2
         assert message in capsys.readouterr().err
-    assert not (run_audit_session.REPO_ROOT / "experiments" / "audit_refused_test").exists()
+    assert [entry.name for entry in root.iterdir()] == ["audit_existing_test"]
+    assert {path: path.read_bytes() for path in existing.iterdir()} == record
 
 
 def test_the_one_assembly_builds_every_gateway_by_its_role(
