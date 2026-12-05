@@ -23,13 +23,11 @@ CSI1000 = "000852.SH"
 # ten August-July research years from 2015-08 (``config.DEFAULT_RESEARCH_GEOMETRY``),
 # decision views reaching 132 months back, the ten default fundamentals, the
 # index and Shenwan macro datasets and the announcement titles, with events off
-# (``experiment_params.DataParams``). A round relies on it through
+# (``experiment_params.DataParams``), prebuilt as the console's default seed
+# (``config.DEFAULT_PIT_VIEWS_SEED``). A round relies on it through
 # ``_round.BASE_EXPECTED_DEFAULTS``, which stops the launcher if the console's
-# defaults move. Its seed, the console's default too, is prebuilt at snapshot
-# cache format 17 from release 0ae8461dc6e84294b9f794a19e2d4c1a for research
-# years 5, 6 and 7 (2026-11-10, after the disclosure_date fix).
-FUND_TITLE_TEN_YEAR_PIT_VIEWS_SEED = "data/pit_views_seed_research_10y_fundanns_20261110"
-
+# defaults move.
+#
 # That selection graded against CSI 1000, which drew down 48 % over the
 # eight years from 2017-07, hence the 0.55 equity drawdown limit round 20261005
 # set for the index. The account and the budgets are the round's.

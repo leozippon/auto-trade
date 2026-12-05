@@ -7,10 +7,8 @@ same validation. The provider and session wiring itself lives in
 ``autotrade.pipelines.worker``, which both surfaces then assemble through
 ``worker.build_experiment_pipeline``.
 
-The other two scripts do not use these groups: ``run_experiment.py`` drives a
-single ``DailyStrategyPipeline`` strategy replay rather than a research experiment,
-and ``run_interactive_experiment.py`` only resumes an experiment whose
-parameters already exist.
+``run_interactive_experiment.py`` does not use these groups: it only resumes an
+experiment whose parameters already exist.
 """
 
 from __future__ import annotations

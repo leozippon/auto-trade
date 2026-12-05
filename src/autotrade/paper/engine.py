@@ -85,6 +85,7 @@ from .fills import (
     RealFills,
     adopt,
     mode,
+    pending_orders,
     read_records,
     simulate,
     unresolved,
@@ -323,7 +324,7 @@ class DailyPaperEngine:
             try:
                 state = self._load_state()
                 broker = self._restore_broker(state)
-                pending = self._restore_orders(state)
+                pending = pending_orders(state)
                 records = read_records(self.state_root)
                 self._reconcile_emissions(state)
             except PaperEngineError:
@@ -786,20 +787,6 @@ class DailyPaperEngine:
             # sale owes; empty unless the profile charges it.
             "lots": broker.lot_records(),
         }
-
-    @staticmethod
-    def _restore_orders(state: dict[str, object]) -> list[StrategyOrder]:
-        raw = state.get("pending_orders") or []
-        if not isinstance(raw, list):
-            raise PaperEngineError("persisted pending_orders is invalid")
-        orders: list[StrategyOrder] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                raise PaperEngineError("persisted pending order is invalid")
-            execute_at = datetime.fromisoformat(str(item.get("execute_at")))
-            orders.append(StrategyOrder.from_record(item, inference_at=execute_at))
-        orders.sort(key=lambda item: item.execute_at)
-        return orders
 
     def _queue_emission(self, state: dict[str, object], name: str, payload: dict[str, object]) -> None:
         emissions = list(state.get("emissions") or [])

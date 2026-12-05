@@ -1,9 +1,9 @@
 """Experiment configuration: acceptance semantics, validation, defaults drift.
 
-The three default surfaces — the domain dataclasses, ``hitl_state``'s console
-defaults, and the ``run_experiment`` CLI — must agree; the dataclasses are the
-source of truth. Nothing else prevents a knob from meaning one thing in the
-console and another on the command line.
+The default surfaces — the domain dataclasses, ``hitl_state``'s console
+defaults and the parameter schema — must agree; the dataclasses are the source
+of truth. Nothing else prevents a knob from meaning one thing in the console and
+another in the worker.
 """
 
 from __future__ import annotations
@@ -431,7 +431,7 @@ class ExperimentConfigValidationTest(unittest.TestCase):
 
 
 class DefaultsDriftTest(unittest.TestCase):
-    """The console defaults, the domain dataclasses and the CLI must agree."""
+    """The console defaults and the domain dataclasses must agree."""
 
     def test_console_defaults_match_the_domain_dataclasses(self) -> None:
         for field_obj in fields(ExperimentConfig):
@@ -776,35 +776,6 @@ class DefaultsDriftTest(unittest.TestCase):
         # otherwise creating an experiment produces a worker that refuses it.
         unknown = sorted(set(WEB_CREATE_DEFAULTS) - set(PARAMETERS))
         self.assertEqual(unknown, [])
-
-    def test_cli_defaults_match_the_console_defaults(self) -> None:
-        from scripts.experiments.run_experiment import build_parser
-
-        parser = build_parser()
-        skip = {
-            # Repo-root-resolved path defaults (the console keeps them
-            # repo-relative by design).
-            "raw_dir",
-            "fundamental_events_root",
-            "fundamental_events_status",
-            "experiments_root",
-            "work_root",
-            "template_dir",
-        }
-        mismatches = {}
-        for action in parser._actions:
-            if action.dest not in WEB_CREATE_DEFAULTS or action.dest in skip:
-                continue
-            cli_default = (
-                tuple(action.default)
-                if isinstance(action.default, list)
-                else action.default
-            )
-            expected = WEB_CREATE_DEFAULTS[action.dest]
-            expected = tuple(expected) if isinstance(expected, list) else expected
-            if cli_default != expected:
-                mismatches[action.dest] = (cli_default, expected)
-        self.assertEqual(mismatches, {})
 
 
 RESTORED_CONSOLE_PARAMETERS = (

@@ -41,13 +41,13 @@ COMPUTE_TOOLS = "~/compute/zgca-zenith"
 GIB = 2**30
 # The instance's layout, stated here alone: remote.sh receives it on every
 # call. The repository root is on the instance's persistent personal storage
-# (~/compute/zgca-zenith/README.md, 配额、规格与存储) with the code, the .env,
+# (~/compute/zgca-zenith/README.md, 存储与配额边界) with the code, the .env,
 # the seeds and the experiments, which hard-link a seed and so share its file
 # system; the venv the console and its workers run on sits beside it. The
 # pretrained store and the research releases, read in place and kept on this
 # host, live in <LOCAL_ROOT>/pretrained and <LOCAL_ROOT>/research_releases on
 # the instance's own disk, which also holds its root and Docker's images
-# (~/compute/zgca-zenith/README.md, 火山平台 Docker); the root's
+# (ops/zgca/README.md, 存储布局); the root's
 # data/pretrained and data/research_releases link to them.
 STORAGE = "/personal_fast_storage"
 REMOTE_ROOT = f"{STORAGE}/auto-trade"
@@ -104,9 +104,8 @@ RELEASE_PROXY_ENV = "ZGCA_GITHUB_PROXY"
 # (build arg CUDA_COMPAT_URL), other builds do not. Pinned to the digest of
 # NVIDIA's Debian 12 package index (rechecked 2026-11-21, with the index held
 # to the repository's Release file), after a probe on the instance
-# (~/compute/zgca-zenith/PLATFORM_RECORDS.md, 火山平台 Docker, its GPU 驱动
-# entry); the build checks its download against the digest too (build arg
-# CUDA_COMPAT_SHA256).
+# (ops/zgca/README.md, GPU 驱动); the build checks its download against the
+# digest too (build arg CUDA_COMPAT_SHA256).
 CUDA_COMPAT_URL = "https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-compat-13-0_580.196.07-1_amd64.deb"
 CUDA_COMPAT_NAME = "cuda-compat-13-0_580.196.07-1_amd64.deb"
 CUDA_COMPAT_SHA256 = "d2d3262512046b23215ff197fe79a6ca0d44299ed0e665275ac05bb28b79e4e3"

@@ -282,10 +282,19 @@ def record(
 
 
 def pending_orders(state: Mapping[str, object]) -> list[StrategyOrder]:
-    orders = []
-    for item in state.get("pending_orders") or ():
-        execute_at = datetime.fromisoformat(str(item["execute_at"]))
+    """The orders ``.paper_state.json`` holds for later sessions, by
+    ``execute_at``; ``ValueError`` when the persisted list is malformed."""
+
+    raw = state.get("pending_orders") or []
+    if not isinstance(raw, list):
+        raise ValueError("persisted pending_orders is invalid")
+    orders: list[StrategyOrder] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("persisted pending order is invalid")
+        execute_at = datetime.fromisoformat(str(item.get("execute_at")))
         orders.append(StrategyOrder.from_record(item, inference_at=execute_at))
+    orders.sort(key=lambda order: order.execute_at)
     return orders
 
 
