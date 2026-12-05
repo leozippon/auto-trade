@@ -213,7 +213,7 @@ BASE_OVERRIDES: dict[str, object] = {
     "gpu_count": 0,
     # The researcher's real account, where the CNY 5 minimum commission and lot
     # sizes are a real cost rather than a rounding error.
-    "initial_cash": 100_000,
+    "initial_cash": 200_000,
     # The forward verdict's cost stress. The drawdown limits and the tracking
     # mandate are not stated here: an experiment gets a mandate only by naming its own
     # `tracking_error_cap` (config.acceptance_for). Unnamed drawdowns stay

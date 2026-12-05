@@ -99,7 +99,6 @@ ROUND = Round(
         **FUND_TITLE_TEN_YEAR_CSI1000,
         **BARS30_TEXT_TEN_YEAR_SELECTION,
         "research_years": 7,
-        "initial_cash": 200_000,
         "permitted_boards": ["main", "gem"],
         # The instance's one A100, claimed by the console when it starts the
         # worker; six concurrent replays in `validate`, so the batch of six
