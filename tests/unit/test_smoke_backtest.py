@@ -380,8 +380,10 @@ def test_start_outside_the_research_period_is_refused(tmp_path: Path) -> None:
             tool.invoke({"start": outside})
     with pytest.raises(ToolError, match="must be a YYYYMMDD string"):
         tool.invoke({"start": 20251010})
-    with pytest.raises(ToolError, match="is not a date"):
-        tool.invoke({"start": "not-a-day"})
+    # An impossible calendar date is refused as one, not read as a bound.
+    for garbage in ("not-a-day", "20251032"):
+        with pytest.raises(ToolError, match="is not a date"):
+            tool.invoke({"start": garbage})
 
 
 def test_the_example_a_shape_error_returns_is_a_call_the_tool_accepts(tmp_path: Path) -> None:
