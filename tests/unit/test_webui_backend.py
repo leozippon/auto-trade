@@ -1086,73 +1086,33 @@ class WebuiBackendTest(unittest.TestCase):
             "exp_runtime_root_link", ".runtime", "symbolic-link runtime root"
         )
 
-    def _assert_delete_uses_only_the_derived_sandbox(self, experiment_id: str, *, unreadable: bool) -> None:
-        """A failed worker can leave params.json corrupt or unreadable; its
-        work_root is then never adopted, and only the derived sandbox goes."""
-        directory = self._build_hitl_experiment(experiment_id)
-        write_json_atomic(
-            directory / "hitl/status.json",
-            {"schema_version": 1, "pid": 999_999_999, "state": "failed"},
-        )
-        params_path = directory / "hitl/params.json"
-        explicit = self.repo_root / f"{experiment_id}-explicit-work-root"
-        explicit.mkdir()
-        marker = explicit / "keep.txt"
-        marker.write_text("keep", encoding="utf-8")
-        sandbox = self.repo_root / ".runtime/sandboxes" / experiment_id
-        sandbox.mkdir(parents=True)
-        (sandbox / "runtime.txt").write_text("remove", encoding="utf-8")
-        if unreadable:
-            write_json_atomic(params_path, {"work_root": str(explicit)})
-        else:
-            params_path.write_text(f'{{"work_root": {json.dumps(str(explicit))}, broken', encoding="utf-8")
-        original_read_text = Path.read_text
-
-        def deny_params(path: Path, *args, **kwargs):
-            if unreadable and path == params_path:
-                raise PermissionError("params unreadable")
-            return original_read_text(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", new=deny_params):
-            response = self.client.delete(
-                f"/api/experiments/{experiment_id}",
-                params={"confirm": experiment_id},
-            )
-
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertFalse(directory.exists())
-        self.assertFalse(sandbox.exists())
-        self.assertEqual(response.json()["removed_work_root"], str(sandbox))
-        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
-
-    def test_delete_with_corrupt_params_uses_only_derived_sandbox_path(self) -> None:
-        self._assert_delete_uses_only_the_derived_sandbox("exp_corrupt_params", unreadable=False)
-
-    def test_delete_with_unreadable_params_uses_only_derived_sandbox_path(self) -> None:
-        self._assert_delete_uses_only_the_derived_sandbox("exp_unreadable_params", unreadable=True)
-
-    def test_delete_removes_console_sandbox_tree_under_shared_work_root(self) -> None:
-        # Console-created experiments record the shared sandbox root in
-        # params.json and the worker runs under <work_root>/<experiment_id>.
-        # Deletion must reclaim exactly that subtree and nothing around it.
+    def test_delete_removes_the_derived_sandbox_tree_and_nothing_around_it(self) -> None:
+        """The worker runs under <work_root>/<experiment_id>, so the tree under
+        this repository's sandbox root named by the experiment is its own
+        whatever params.json says (an experiment synced back from another host
+        names that host's root). Exactly that subtree goes: never a sibling,
+        the shared root, or a directory params.json points at."""
         experiment_id = "exp_console_layout"
         directory = self._build_hitl_experiment(experiment_id)
         write_json_atomic(
             directory / "hitl/status.json",
             {"schema_version": 1, "pid": 999_999_999, "state": "failed"},
         )
+        foreign = self.repo_root / "instance_sandboxes"
+        foreign_keep = foreign / experiment_id / "keep.txt"
+        foreign_keep.parent.mkdir(parents=True)
+        foreign_keep.write_text("keep", encoding="utf-8")
         params_path = directory / "hitl/params.json"
-        shared_root = self.repo_root / ".runtime/sandboxes"
         params = json.loads(params_path.read_text(encoding="utf-8"))
-        params["work_root"] = str(shared_root)
+        params["work_root"] = str(foreign)
         write_json_atomic(params_path, params)
+        shared_root = self.repo_root / ".runtime/sandboxes"
         sandbox = shared_root / experiment_id
         (sandbox / "run_0001").mkdir(parents=True)
         (sandbox / "run_0001/runtime.txt").write_text("remove", encoding="utf-8")
-        sibling = shared_root / "exp_other_layout"
-        sibling.mkdir()
-        keep = sibling / "keep.txt"
-        keep.write_text("keep", encoding="utf-8")
+        sibling_keep = shared_root / "exp_other_layout/keep.txt"
+        sibling_keep.parent.mkdir()
+        sibling_keep.write_text("keep", encoding="utf-8")
 
         response = self.client.delete(
             f"/api/experiments/{experiment_id}",
@@ -1164,7 +1124,8 @@ class WebuiBackendTest(unittest.TestCase):
         self.assertFalse(sandbox.exists())
         self.assertFalse(directory.exists())
         self.assertTrue(shared_root.is_dir())
-        self.assertEqual(keep.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(sibling_keep.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(foreign_keep.read_text(encoding="utf-8"), "keep")
 
     def test_delete_rejects_symlink_alias_to_another_experiment(self) -> None:
         target = self.experiments_root / "exp_target"

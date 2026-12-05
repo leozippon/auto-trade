@@ -993,39 +993,15 @@ class ExperimentManager:
                     "sandbox image; delete the account before the experiment"
                 )
             removed_work_root: str | None = None
-            # Deletion does not depend on params.json being readable: a failed
-            # worker can leave it corrupt or inaccessible. The lenient reader
-            # falls back to the deployment-derived sandbox path and, crucially,
-            # never adopts an unreadable file's explicit work_root.
-            params = read_json_object_or_empty(directory / HITL_DIR_NAME / PARAMS_NAME)
-            work_root = params.get("work_root")
-            # work_root is the shared sandbox root: the worker runs this
-            # experiment under work_root/<experiment_id> (pipelines.worker), and
-            # relative values resolve against the repository there. Apply the
-            # same derivation here, then remove that directory only when it is
-            # the validated per-experiment dir under <repo>/.runtime/sandboxes —
-            # never the shared root itself and never a sibling experiment. A
-            # missing or unreadable params.json falls back to that same path.
+            # The worker runs under <work_root>/<experiment_id>, so this
+            # repository's sandbox tree named by the experiment is its own,
+            # whatever root params.json names; only that validated subtree
+            # goes, never the shared root or a sibling.
             expected = _derived_sandbox_tree(self.repo_root, experiment_id)
             if expected is not None:
-                try:
-                    if work_root:
-                        configured = Path(str(work_root))
-                        if not configured.is_absolute():
-                            configured = self.repo_root / configured
-                        work_path = (configured / experiment_id).resolve()
-                    else:
-                        work_path = expected
-                except (OSError, RuntimeError) as exc:
-                    raise ManagerDeleteError(
-                        f"cannot validate configured sandbox path: {type(exc).__name__}: {exc}"
-                    ) from exc
-                if work_path == expected:
-                    if not _remove_sandbox_tree(expected):
-                        raise ManagerDeleteError(
-                            f"sandbox 目录未能完全删除：{expected}"
-                        )
-                    removed_work_root = str(expected)
+                if not _remove_sandbox_tree(expected):
+                    raise ManagerDeleteError(f"sandbox 目录未能完全删除：{expected}")
+                removed_work_root = str(expected)
             # The experiment's own image tags, before the state file naming
             # them goes with the directory.
             removed_image_refs = reclaim_experiment_sandbox_images(directory)
