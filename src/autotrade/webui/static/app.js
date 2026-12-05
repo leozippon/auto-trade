@@ -5449,6 +5449,11 @@ function traceBlockNode(block, index, detail, runRef) {
   return node;
 }
 
+/* A block's head row: its type label, and the time it was recorded. */
+function blockHead(type, label, ts) {
+  return el("div", { class: "head" }, el("span", { class: `type ${type}` }, label), ts ? el("span", {}, fmtTsTime(ts)) : null);
+}
+
 function parentReasoningLabel(detail) {
   const params = (detail && detail.params) || {};
   if (params.no_thinking) return "off";
@@ -5462,14 +5467,7 @@ function renderAgentOutputBlock(node, block, detail) {
   const title = turn
     ? [`第 ${turn} 回合`, model].filter(Boolean).join(" · ")
     : ["Agent", model, effort ? `推理 ${effort}` : ""].filter(Boolean).join(" · ");
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type agent_output" }, title),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead("agent_output", title, block.ts));
   const text = String(block.text || "");
   if (text) node.append(el("div", { class: "llm-content" }, text));
   const contentChars = Number(block.content_chars) || 0;
@@ -5499,15 +5497,7 @@ function renderToolGroupBlock(node, block, index) {
         : toolRowsNode(block.tools),
     key,
   );
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type tool_group" }, "工具"),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-    details,
-  );
+  node.append(blockHead("tool_group", "工具", block.ts), details);
 }
 
 /* `thinking: "inherit"` means the child ran at the parent's effort: show that
@@ -5636,28 +5626,14 @@ function renderSubagentBlock(node, block, detail, runRef) {
 /* A line the trace writer could not encode, or one that exceeded the
    per-event cap: shown as recorded rather than dropped from the projection. */
 function renderRawBlock(node, block) {
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type raw" }, "无法解析的记录"),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead("raw", "无法解析的记录", block.ts));
   const text = String(block.text || "");
   if (text) node.append(el("div", { class: "llm-content" }, text));
 }
 
 /* A wrap-up prompt or an output-truncation notice recorded for the child. */
 function renderMarkerBlock(node, block) {
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type marker" }, String(block.label || "标记")),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead("marker", String(block.label || "标记"), block.ts));
   const text = String(block.text || "");
   if (text) node.append(el("div", { class: "hint" }, text));
 }
@@ -5703,15 +5679,7 @@ function renderNoticeBlock(node, block) {
 }
 
 function renderSummaryBlock(node, block) {
-  const status = String(block.status || "completed");
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: `type subagent ${status}` }, "最终汇报"),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead(`subagent ${String(block.status || "completed")}`, "最终汇报", block.ts));
   const text = String(block.text || "");
   const chars = Number(block.text_chars) || 0;
   node.append(
@@ -5750,14 +5718,7 @@ function toolCallsNode(calls) {
 }
 
 function renderUserBlock(node, block) {
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type user" }, "用户"),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead("user", "用户", block.ts));
   const text = String(block.text || "");
   if (text) node.append(el("div", { class: "llm-content" }, text));
 }
