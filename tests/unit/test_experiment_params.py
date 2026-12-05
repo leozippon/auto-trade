@@ -130,6 +130,7 @@ def test_a_retired_key_is_no_longer_written_but_an_older_file_still_reads() -> N
         "record_failed_attempts": True,
         "data_backend": "pit",
         "developer_mode": "llm",
+        "disable_context_compact": False,
     }
     assert not carried.keys() & _created().keys()
     older = ExperimentParams.from_record({"experiment_id": "experiment_a", **carried})

@@ -19,6 +19,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
+from autotrade.agent.compact import ContextCompactor
 from autotrade.agent.experiment_facts import build_experiment_facts
 from autotrade.agent.runner import AgentSessionConfig, AgentSessionRunner
 from autotrade.agent.subagent import SubAgentConfig, SubAgentEngine
@@ -39,6 +40,7 @@ from autotrade.pipelines.config import (
     AcceptanceRules,
 )
 from autotrade.pipelines.research_session import (
+    SessionBudgetLLM,
     SessionCallBudget,
     acceptance_facts,
     research_geometry_record,
@@ -116,13 +118,16 @@ def session_config(**budgets: object) -> AgentSessionConfig:
     return AgentSessionConfig(**{**values, **budgets})  # type: ignore[arg-type]
 
 
-def session_meter(max_calls: int = 200) -> SessionCallBudget:
-    """A session's shared call and spend meter, 200 calls unless named. It
-    counts what goes through a ``SessionBudgetLLM`` bound to it: a test about
-    the call budget wraps its gateways and hands the runner the same meter;
-    any other runner gets one nothing claims from."""
+def session_meter(
+    max_calls: int = 200, *, time_budget: InferenceTimeBudget | None = None
+) -> SessionCallBudget:
+    """A session's shared call and spend meter: 200 calls in twenty minutes
+    unless named. It counts what goes through a ``SessionBudgetLLM`` bound to
+    it: a test about the call budget wraps its gateways and hands the runner
+    the same meter; any other runner gets one nothing claims from."""
     return SessionCallBudget(
-        max_calls=max_calls, time_budget=InferenceTimeBudget(duration_seconds=1_200.0)
+        max_calls=max_calls,
+        time_budget=time_budget or InferenceTimeBudget(duration_seconds=1_200.0),
     )
 
 
@@ -141,15 +146,28 @@ def make_runner(
     **kwargs: object,
 ) -> AgentSessionRunner:
     """A session runner over ``responses`` (or ``llm``) and ``tools`` under
-    ``config`` (``session_config()`` unless given) and ``session_budget``
-    (``session_meter()`` unless given); any other keyword goes to
+    ``config`` (``session_config()`` unless given). Unless given,
+    ``session_budget`` is a ``session_meter()`` on the session's time budget
+    (``time_budget``, or one of the config's deadline) and ``compactor`` a
+    default-configured one on that meter, whose model has no reply: a test
+    about compaction brings its own. Any other keyword goes to
     ``AgentSessionRunner`` unchanged."""
+    config = config or session_config()
+    meter = kwargs.pop("session_budget", None) or session_meter(
+        time_budget=kwargs.get("time_budget")  # type: ignore[arg-type]
+        or InferenceTimeBudget(duration_seconds=config.deadline_seconds)
+    )
+    compactor = kwargs.pop("compactor", None) or ContextCompactor(
+        SessionBudgetLLM(ScriptedLLM([]), budget=meter, role="compact")  # type: ignore[arg-type]
+    )
     return AgentSessionRunner(
         llm=_scripted(responses, llm),
         tools=ToolRegistry(list(tools)),
         system_prompt=system_prompt,
-        config=config or session_config(),
-        **{"session_budget": session_meter(), **kwargs},  # type: ignore[arg-type]
+        config=config,
+        session_budget=meter,  # type: ignore[arg-type]
+        compactor=compactor,  # type: ignore[arg-type]
+        **kwargs,  # type: ignore[arg-type]
     )
 
 

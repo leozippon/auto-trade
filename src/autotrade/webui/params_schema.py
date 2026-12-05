@@ -599,14 +599,6 @@ _FIELDS: list[dict[str, object]] = [
         "help": "关闭模型推理模式（Agent 主对话与子代理）。",
     },
     {
-        "key": "disable_context_compact",
-        "group": "模型与上下文",
-        "label": "禁用语义压缩",
-        "type": "bool",
-        "advanced": True,
-        "help": "关闭长会话语义上下文压缩。",
-    },
-    {
         "key": "compact_token_threshold",
         "group": "模型与上下文",
         "label": "压缩触发 token 阈值（可选）",

@@ -63,8 +63,6 @@ from autotrade.environment.tools.search import trace_read_stub
 from autotrade.environment.trace import TraceEvent
 
 from .compact import (
-    DEFAULT_COMPACTION_TOKEN_THRESHOLD,
-    ContextCompactionConfig,
     ContextCompactor,
     ContextFitter,
     compact_with_summary,
@@ -341,7 +339,7 @@ class AgentSessionRunner:
         system_prompt: str,
         config: AgentSessionConfig,
         session_budget: SessionBudgetMeter,
-        compactor: ContextCompactor | None = None,
+        compactor: ContextCompactor,
         subagent: SubAgentEngine | None = None,
         time_budget: InferenceTimeBudget | None = None,
         conversation_id: str | None = None,
@@ -379,7 +377,7 @@ class AgentSessionRunner:
         if self.subagent is not None:
             if self.subagent.event_sink is None:
                 self.subagent.event_sink = self._locked_event_sink
-            if self.subagent.compactor is None and compactor is not None:
+            if self.subagent.compactor is None:
                 # Children get the parent's context window discipline: the
                 # same compaction gateway and thresholds, one fresh instance
                 # per child conversation.
@@ -399,10 +397,7 @@ class AgentSessionRunner:
             bindings.append(TimeBudgetBinding("main_llm", llm.session_time_budget))
         if subagent is not None and subagent.session_time_budget is not None:
             bindings.append(TimeBudgetBinding("subagent", subagent.session_time_budget))
-        if compactor is not None:
-            bindings.append(
-                TimeBudgetBinding("compactor", compactor.session_time_budget)
-            )
+        bindings.append(TimeBudgetBinding("compactor", compactor.session_time_budget))
         bindings.extend(tools.time_budget_bindings())
         self.time_budget = validate_time_budget_bindings(
             time_budget, tuple(bindings), owner="Agent runner"
@@ -1726,7 +1721,8 @@ class AgentSessionRunner:
         result = compact_with_summary(
             messages,
             summaries[-1],
-            keep_recent_messages=self._compact_keep_recent_messages(),
+            # One tail length for both triggers.
+            keep_recent_messages=self.compactor.config.keep_recent_messages,
             trace_ref=self.trace_ref,
             reference_pack=self.reference_pack,
         )
@@ -1750,13 +1746,6 @@ class AgentSessionRunner:
             self._compacted_through_call = self._llm_calls
             self._context_notice_sent = False
 
-    def _compact_keep_recent_messages(self) -> int:
-        # One tail length for both triggers: the runtime compactor's, when one
-        # is wired, else the dataclass default.
-        if self.compactor is not None:
-            return self.compactor.config.keep_recent_messages
-        return ContextCompactionConfig().keep_recent_messages
-
     def _context_notice(
         self,
         messages: list[ChatMessage],
@@ -1766,11 +1755,7 @@ class AgentSessionRunner:
 
         if self._context_notice_sent:
             return messages
-        threshold = (
-            self.compactor.config.token_threshold
-            if self.compactor is not None
-            else DEFAULT_COMPACTION_TOKEN_THRESHOLD
-        )
+        threshold = self.compactor.config.token_threshold
         estimated = estimate_chat_request_tokens(messages, tools=provider_tools)
         if estimated < COMPACT_ADVISORY_FRACTION * threshold:
             return messages

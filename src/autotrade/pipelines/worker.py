@@ -117,7 +117,6 @@ class LLMWorkerSettings:
     timeout_seconds: float
     thinking_enabled: bool
     reasoning_effort: str
-    compact_enabled: bool
     # The session parent conversation's compaction budget; ``compaction_for``
     # derives the other conversation roles' from the same knobs.
     compaction: ContextCompactionConfig
@@ -202,12 +201,9 @@ class LLMWorkerSettings:
         if role not in {"main", "subagent"}:
             raise ValueError(f"unknown conversation role: {role}")
         bounds: list[int] = []
-        for bound_role in (role, "compact") if self.compact_enabled else (role,):
-            profile = model_profile(self.model_for(bound_role))
-            if profile.context_window_tokens is None:
-                continue
+        for bound_role in (role, "compact"):
             bound = (
-                profile.context_window_tokens
+                model_profile(self.model_for(bound_role)).context_window_tokens
                 - self.max_tokens_for(bound_role)
                 - COMPACTION_SAFETY_MARGIN_TOKENS
             )
@@ -216,14 +212,9 @@ class LLMWorkerSettings:
                     f"{bound_role} model output budget leaves no context capacity"
                 )
             bounds.append(bound)
-        bound = min(bounds, default=None)
+        bound = min(bounds)
         threshold = self.compact_token_threshold or bound
-        if threshold is None:
-            raise ValueError(
-                "compact_token_threshold is required when no model role declares "
-                "a context window"
-            )
-        if bound is not None and threshold > bound:
+        if threshold > bound:
             raise ValueError(
                 f"compact_token_threshold {threshold:,} exceeds the {role} conversation's "
                 f"bound {bound:,}: the context window of its model and of the compaction "
@@ -591,9 +582,7 @@ def build_experiment_pipeline(
 
     main_gateway = llm or options.llm.build_gateway("main")
     subagent_gateway = llm or options.llm.build_gateway("subagent")
-    compact_gateway = llm or (
-        options.llm.build_gateway("compact") if options.llm.compact_enabled else None
-    )
+    compact_gateway = llm or options.llm.build_gateway("compact")
     snapshots = ResearchPITSnapshotProvider(
         experiment_dir=options.experiment_dir,
         raw_dir=options.raw_dir,
@@ -1004,9 +993,6 @@ def _llm_settings(
         ),
         thinking_enabled=not _strict_bool(read_param(params, "no_thinking"), "no_thinking"),
         reasoning_effort=_reasoning_effort(read_param(params, "reasoning_effort")),
-        compact_enabled=not _strict_bool(
-            read_param(params, "disable_context_compact"), "disable_context_compact"
-        ),
         compaction=compaction,
         compact_token_threshold=configured_threshold,
         # Checked by every role's gateway just below, pre-flight included.

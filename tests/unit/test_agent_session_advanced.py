@@ -1709,7 +1709,7 @@ def test_context_fit_raises_context_overflow_error():
         ScriptedLLM([], context_window_tokens=200),
         max_response_tokens=50,
     )
-    messages = [ChatMessage("user", "x" * 5_000)]
+    messages = [ChatMessage("system", "test"), ChatMessage("user", "x" * 5_000)]
     with pytest.raises(LLMProxyError) as excinfo:
         runner._context.fit(messages, (), 30.0)
     assert is_context_overflow_error(excinfo.value)
@@ -1730,7 +1730,7 @@ def test_context_fit_sends_with_the_gateway_clamp_when_only_the_output_budget_ov
         config=session_config(max_response_tokens=5_000),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
-    messages = [ChatMessage("user", "word " * 3_600)]
+    messages = [ChatMessage("system", "test"), ChatMessage("user", "word " * 3_600)]
     fits, prompt_tokens, _window = context_request_fits(llm, messages, max_tokens=5_000)
     assert not fits
     assert prompt_tokens + CONTEXT_OUTPUT_TOKEN_MARGIN + CONTEXT_OUTPUT_MIN_TOKENS <= window
@@ -1741,9 +1741,10 @@ def test_context_fit_sends_with_the_gateway_clamp_when_only_the_output_budget_ov
         context_window=window,
     )
     assert prompt_fits and clamped == window - prompt_tokens - CONTEXT_OUTPUT_TOKEN_MARGIN
-    # Untouched content: no compactor is attached and there is no tool result
-    # to summarize, so the emergency fit hands back an unedited copy, and the
-    # cap to send is the gateway's clamp, not the configured ceiling.
+    # Untouched content: nothing is older than the tail a compaction keeps
+    # and there is no tool result to summarize, so the emergency fit hands
+    # back an unedited copy, and the cap to send is the gateway's clamp, not
+    # the configured ceiling.
     assert runner._context.fit(messages, (), 30.0) == (messages, clamped)
     ((_event, payload),) = [
         (event, payload) for event, payload in events if event == "context_output_clamped"

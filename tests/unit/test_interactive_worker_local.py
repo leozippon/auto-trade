@@ -150,7 +150,6 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
             "compact_model": "DeepSeek-V4.1-Flash",
             "reasoning_effort": "medium",
             "no_thinking": True,
-            "disable_context_compact": False,
             "compact_token_threshold": 90_000,
             "compact_keep_recent_messages": 10,
             "compact_max_tokens": 1_200,
@@ -175,7 +174,6 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
         settings.model_for("nl")
     assert compact.thinking_enabled is False and compact.reasoning_effort is None
     assert compact.max_tokens == 1_200
-    assert settings.compact_enabled is True
     # The configured 90,000 sits below every role's DeepSeek bound
     # (1,000,000 − output budget − 8,192 margin), so it applies as configured.
     assert settings.compaction.token_threshold == 90_000
@@ -507,7 +505,7 @@ def test_worker_derives_the_compaction_threshold_from_the_model_context(
     assert load_worker_options(experiment, repo_root=repo).llm.compaction.token_threshold == 90_000
 
 
-def test_worker_default_threshold_fits_the_relay_deepseek_and_compaction_can_be_disabled(
+def test_worker_default_threshold_fits_the_relay_deepseek(
     tmp_path: Path,
     monkeypatch,
 ):
@@ -530,10 +528,6 @@ def test_worker_default_threshold_fits_the_relay_deepseek_and_compaction_can_be_
     params.pop("compact_token_threshold")
     path.write_text(json.dumps(params), encoding="utf-8")
     assert load_worker_options(experiment, repo_root=repo).llm.compaction.token_threshold == 607_808
-    params["disable_context_compact"] = True
-    path.write_text(json.dumps(params), encoding="utf-8")
-    disabled = load_worker_options(experiment, repo_root=repo)
-    assert disabled.llm.compact_enabled is False
 
 
 def test_a_console_default_experiment_compacts_gpt6_astra_at_its_maximum(
@@ -577,8 +571,6 @@ def test_a_console_default_experiment_compacts_gpt6_astra_at_its_maximum(
         ValueError, match=r"compact_token_threshold 607,809 exceeds the subagent conversation's bound 607,808"
     ):
         load(compact_token_threshold=607_809)
-    # Compaction may be switched off on gpt-6-astra like on any other model.
-    assert load(compact_token_threshold=None, disable_context_compact=True).compact_enabled is False
 
 
 def test_worker_gives_subagents_their_own_gateway_and_compaction_budget(

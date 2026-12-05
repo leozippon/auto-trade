@@ -227,7 +227,6 @@ class AgentParams:
     llm_key: str = _param("primary")
     reasoning_effort: str = _param("xhigh")
     no_thinking: bool = _param(False)
-    disable_context_compact: bool = _param(False)
     # Null: each conversation role compacts at its bound, its model's and the
     # compaction model's window less the output budget and a margin
     # (``worker.LLMWorkerSettings.compaction_for``). A value is a lower
@@ -275,6 +274,8 @@ class RetiredParams:
     # Every experiment replays the PIT research release under the LLM Agent.
     data_backend: str | None = _host()
     developer_mode: str | None = _host()
+    # Every session compacts its context.
+    disable_context_compact: bool | None = _host()
 
 
 # The console's own value of each required acceptance rule
