@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from autotrade.common.records import as_mapping
 from autotrade.environment.broker_core import STAMP_DUTY_CUTOVER
 from autotrade.environment.dividend_tax import (
     BONUS_SHARE_PAR_CNY,
@@ -87,7 +88,7 @@ def build_experiment_facts(
 
     runtime_env = runtime_env or {}
     data_summary = data_summary or {}
-    snapshot_config = _as_mapping(manifest.get("snapshot_config"))
+    snapshot_config = as_mapping(manifest.get("snapshot_config"))
     benchmark_index = str(manifest["benchmark_index"])
 
     facts: dict[str, object] = {
@@ -108,7 +109,7 @@ def build_experiment_facts(
             "runtime_env_ref": RUNTIME_ENV_REF,
             "data_summary_ref": DATA_SUMMARY_REF,
             "skills_index_ref": str(
-                _as_mapping(manifest.get("skills")).get("index_path")
+                as_mapping(manifest.get("skills")).get("index_path")
                 or "inputs/skills_index.json"
             ),
             # The read-only signal screen is a Docker bind mount outside every
@@ -165,14 +166,14 @@ def _research_geometry(manifest: Mapping[str, object]) -> dict[str, object] | No
     Each year keeps its label and dates; the view its replay starts from
     (``input_window``) follows from the snapshot windows and history floors."""
 
-    geometry = _as_mapping(manifest.get("research"))
+    geometry = as_mapping(manifest.get("research"))
     if not geometry:
         return None
     research_end = str(geometry["research_period"]).split("..")[1]
     years = [
-        {key: value for key, value in _as_mapping(year).items() if key != "input_window"}
+        {key: value for key, value in as_mapping(year).items() if key != "input_window"}
         for year in _as_list(geometry.get("years"))
-        if str(_as_mapping(year)["end"]) <= research_end
+        if str(as_mapping(year)["end"]) <= research_end
     ]
     return {**geometry, "years": years}
 
@@ -202,7 +203,7 @@ def _universe_screen(snapshot_config: Mapping[str, object]) -> dict[str, object]
     A share on all boards, ST names and new listings included), which the
     strategy filters itself."""
 
-    screen = _as_mapping(snapshot_config.get("universe_screen"))
+    screen = as_mapping(snapshot_config.get("universe_screen"))
     return {key: value for key, value in screen.items() if value not in (None, False, 0, [], ())}
 
 
@@ -216,7 +217,7 @@ def _snapshot_windows(snapshot_config: Mapping[str, object]) -> dict[str, object
     execution policy reports as unavailable.
     """
 
-    windows = _as_mapping(snapshot_config.get("decision_windows"))
+    windows = as_mapping(snapshot_config.get("decision_windows"))
     return compact_mapping(
         {
             "daily_months": windows.get("daily_months"),
@@ -250,7 +251,7 @@ def _budget_facts(
     *,
     context_compaction: Mapping[str, object] | None,
 ) -> dict[str, object]:
-    budgets = _as_mapping(manifest.get("budgets"))
+    budgets = as_mapping(manifest.get("budgets"))
     return compact_mapping(
         {
             # Pausable effective reasoning time: the main deadline PLUS the
@@ -329,7 +330,7 @@ def _artifact_contract_facts(
     model_artifacts_empty: bool | None,
     acceptance_rules: Mapping[str, object],
 ) -> dict[str, object]:
-    start = dict(_as_mapping(manifest.get("start")))
+    start = dict(as_mapping(manifest.get("start")))
     start["model_artifacts_empty"] = model_artifacts_empty
     return compact_mapping(
         {
@@ -383,8 +384,8 @@ PERMITTED_BOARDS_RULE = (
 
 
 def _broker_replay_facts(manifest: Mapping[str, object]) -> dict[str, object]:
-    profile = _as_mapping(manifest["broker_profile"])
-    schedule = _as_mapping(manifest.get("schedule"))
+    profile = as_mapping(manifest["broker_profile"])
+    schedule = as_mapping(manifest.get("schedule"))
     boards = profile.get("permitted_boards")
     return compact_mapping(
         {
@@ -428,7 +429,7 @@ def _runtime_tool_facts(
     *,
     manifest: Mapping[str, object],
 ) -> dict[str, object]:
-    sandbox_spec = _as_mapping(runtime_env.get("sandbox_spec")) or _as_mapping(manifest.get("sandbox_spec"))
+    sandbox_spec = as_mapping(runtime_env.get("sandbox_spec")) or as_mapping(manifest.get("sandbox_spec"))
     network = runtime_env.get("network") or sandbox_spec.get("network")
     return compact_mapping(
         {
@@ -455,18 +456,14 @@ def _populated_file_names(data_summary: Mapping[str, object]) -> set[str]:
     """
 
     names: set[str] = set()
-    for view in _as_mapping(data_summary.get("views")).values():
-        for item in _as_list(_as_mapping(view).get("files")):
-            record = _as_mapping(item)
+    for view in as_mapping(data_summary.get("views")).values():
+        for item in _as_list(as_mapping(view).get("files")):
+            record = as_mapping(item)
             path = str(record.get("path") or "")
             rows = record.get("rows")
             if path and isinstance(rows, int) and rows > 0:
                 names.add(path.rsplit("/", 1)[-1])
     return names
-
-
-def _as_mapping(value: object) -> dict[str, object]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _as_list(value: object) -> list[object]:
