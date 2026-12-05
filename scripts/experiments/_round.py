@@ -11,10 +11,10 @@ point.
 
 Two decisions are shared rather than per-round because the console runs rounds
 side by side and their verdicts only compare while they agree: BASE_OVERRIDES
-carries the account, the cost stress and the per-session budgets, and
+carries the account, the cost stress and the model-call budget, and
 BASE_EXPECTED_DEFAULTS pins the console creation defaults every round relies
 on -- the research geometry and dataset selection the default seed was built
-for, and above all the model roles an experiment does not name, so a change of
+for, the research time, and above all the model roles an experiment does not name, so a change of
 the console's model defaults must stop the launcher rather than silently move
 an experiment onto another model, and the residual statistic's level. A round states what it decides for itself in `overrides`,
 and anything it states there stops being an expected default; the rules the
@@ -183,6 +183,8 @@ BASE_EXPECTED_DEFAULTS: dict[str, object] = {
     # Derived from SandboxConfig.fit_timeout_seconds; reference workspaces promise the Agent a
     # fit budget of this size.
     "strategy_fit_timeout_seconds": 3600,
+    # A week of research time for the one research session, spent across every attempt.
+    "max_research_minutes": 10_080,
     "skill_library": "curated",
     "reasoning_effort": "xhigh",
     "inference_time": "08:00",
@@ -219,8 +221,7 @@ BASE_OVERRIDES: dict[str, object] = {
     # `tracking_error_cap` (config.acceptance_for). Unnamed drawdowns stay
     # 0.45 / 0.30; an experiment that wants other bars names them.
     "cost_stress_multiplier": 2.0,
-    # The one research session's budgets, spent across every attempt.
-    "max_research_minutes": 10_080,
+    # The one research session's model calls, spent across every attempt.
     "max_llm_calls": 6400,
 }
 
