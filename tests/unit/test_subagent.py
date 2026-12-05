@@ -81,6 +81,7 @@ from tests.unit.support.agent_fixture import (
     make_engine,
     make_runner,
     session_config,
+    session_meter,
     subagent_config,
 )
 from tests.unit.support.llm_fixture import FakeTransport, ScriptedLLM
@@ -711,7 +712,6 @@ def test_subagent_attempt_counter_resets_on_new_run() -> None:
     runner = make_runner(
         ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
         tools=[finish],
-        config=session_config(max_llm_calls=2),
         subagent=subagent,
     )
     runner._subagent_attempts = 4
@@ -2043,10 +2043,14 @@ def test_backtest_gate_keeps_its_batch_in_order_regardless_of_spec() -> None:
 def test_unfinished_session_end_still_reports_token_usage() -> None:
     # vLLM's usage: prompt tokens but no cache count.
     vllm = {"prompt_tokens": 1_000, "completion_tokens": 10}
+    meter = session_meter(1)
     runner = make_runner(
-        ProviderResponse(content="thinking aloud", usage=vllm),
+        llm=SessionBudgetLLM(
+            ScriptedLLM([ProviderResponse(content="thinking aloud", usage=vllm)]),
+            budget=meter,
+        ),
         tools=[_FinishStub("test")],
-        config=session_config(max_llm_calls=1),
+        session_budget=meter,
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner.event_sink = lambda event, payload: events.append((event, payload))
@@ -2080,15 +2084,19 @@ def test_session_token_usage_totals_cache_reads_misses_writes_and_reasoning() ->
         "completion_tokens": 300,
     }
     vllm = {"prompt_tokens": 1_000, "completion_tokens": 100, "prompt_tokens_details": None}
+    meter = session_meter(3)
     runner = make_runner(
-        llm=ScriptedLLM(
-            [
-                ProviderResponse(content="thinking aloud", usage=usage)
-                for usage in (chat, responses, vllm)
-            ]
+        llm=SessionBudgetLLM(
+            ScriptedLLM(
+                [
+                    ProviderResponse(content="thinking aloud", usage=usage)
+                    for usage in (chat, responses, vllm)
+                ]
+            ),
+            budget=meter,
         ),
         tools=[_FinishStub("test")],
-        config=session_config(max_llm_calls=3),
+        session_budget=meter,
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner.event_sink = lambda event, payload: events.append((event, payload))

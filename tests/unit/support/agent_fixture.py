@@ -6,8 +6,8 @@ whose real body replays a candidate; these tests are about the runner, so
 refuses nothing, exactly the surface the runner's terminal rules read.
 ``make_runner`` and ``make_engine`` build a session runner and a sub-agent
 engine over scripted replies, with the budgets the tests share
-(``session_config``, ``subagent_config``): the pipeline hands every session
-its experiment's own, so the classes carry none.
+(``session_config``, ``session_meter``, ``subagent_config``): the pipeline
+hands every session its experiment's own, so the classes carry none.
 """
 
 from __future__ import annotations
@@ -32,12 +32,14 @@ from autotrade.environment.llm import (
     ToolCall,
 )
 from autotrade.environment.step_tree import StepTree
+from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.environment.tools.base import ToolRegistry, ToolResult, ToolSpec
 from autotrade.pipelines.config import (
     WORKSPACE_STORAGE_ALLOWANCE_BYTES,
     AcceptanceRules,
 )
 from autotrade.pipelines.research_session import (
+    SessionCallBudget,
     acceptance_facts,
     research_geometry_record,
 )
@@ -104,15 +106,24 @@ def _scripted(responses: tuple[ProviderResponse, ...], llm: LLMProxy | None) -> 
 
 def session_config(**budgets: object) -> AgentSessionConfig:
     """A session's budgets, roomy enough that a test meets only the one it
-    names: 200 calls in twenty minutes with a ten-minute wrap-up, replies up
-    to the narrowest catalog model's limit."""
+    names: twenty minutes with a ten-minute wrap-up, replies up to the
+    narrowest catalog model's limit."""
     values: dict[str, object] = {
         "deadline_grace_seconds": 600.0,
-        "max_llm_calls": 200,
         "deadline_seconds": 1_200.0,
         "max_response_tokens": MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,
     }
     return AgentSessionConfig(**{**values, **budgets})  # type: ignore[arg-type]
+
+
+def session_meter(max_calls: int = 200) -> SessionCallBudget:
+    """A session's shared call and spend meter, 200 calls unless named. It
+    counts what goes through a ``SessionBudgetLLM`` bound to it: a test about
+    the call budget wraps its gateways and hands the runner the same meter;
+    any other runner gets one nothing claims from."""
+    return SessionCallBudget(
+        max_calls=max_calls, time_budget=InferenceTimeBudget(duration_seconds=1_200.0)
+    )
 
 
 def subagent_config(**limits: object) -> SubAgentConfig:
@@ -130,14 +141,15 @@ def make_runner(
     **kwargs: object,
 ) -> AgentSessionRunner:
     """A session runner over ``responses`` (or ``llm``) and ``tools`` under
-    ``config`` (``session_config()`` unless given); any other keyword goes to
+    ``config`` (``session_config()`` unless given) and ``session_budget``
+    (``session_meter()`` unless given); any other keyword goes to
     ``AgentSessionRunner`` unchanged."""
     return AgentSessionRunner(
         llm=_scripted(responses, llm),
         tools=ToolRegistry(list(tools)),
         system_prompt=system_prompt,
         config=config or session_config(),
-        **kwargs,  # type: ignore[arg-type]
+        **{"session_budget": session_meter(), **kwargs},  # type: ignore[arg-type]
     )
 
 

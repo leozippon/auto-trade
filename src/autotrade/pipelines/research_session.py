@@ -1069,7 +1069,6 @@ class LLMResearchDeveloper:
             ),
             config=AgentSessionConfig(
                 deadline_grace_seconds=request.deadline_grace_seconds,
-                max_llm_calls=request.max_llm_calls,
                 deadline_seconds=request.deadline_seconds,
                 max_response_tokens=self.max_response_tokens,
             ),

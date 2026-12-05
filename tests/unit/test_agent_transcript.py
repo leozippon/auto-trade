@@ -28,11 +28,12 @@ from autotrade.environment.trace import (
     agent_transcript_dir,
     render_transcript_block,
 )
+from autotrade.pipelines.research_session import SessionBudgetLLM
 from autotrade.pipelines.session_resume import resume_state
 from tests.unit.support.agent_fixture import (
     DeclaredReadOnlyShell,
     make_runner,
-    session_config,
+    session_meter,
     shell_turns,
 )
 from tests.unit.support.llm_fixture import ScriptedLLM
@@ -224,7 +225,6 @@ def test_a_session_whose_trace_reaches_the_cap_stops_there(tmp_path: Path):
         llm=llm,
         tools=[DeclaredReadOnlyShell()],
         system_prompt="inspect",
-        config=session_config(max_llm_calls=40),
         event_sink=writer.emit,
     )
     with pytest.raises(TraceLimitReached):
@@ -262,11 +262,12 @@ def test_a_replys_reasoning_is_recorded_in_the_host_trace_and_nowhere_else(tmp_p
             turn(3, long_reasoning),
         ]
     )
+    meter = session_meter(4)
     runner = make_runner(
-        llm=llm,
+        llm=SessionBudgetLLM(llm, budget=meter),
         tools=[DeclaredReadOnlyShell()],
         system_prompt="inspect",
-        config=session_config(max_llm_calls=4),
+        session_budget=meter,
         event_sink=writer.emit,
     )
     with pytest.raises(AgentSessionBudgetExhausted):
@@ -276,7 +277,9 @@ def test_a_replys_reasoning_is_recorded_in_the_host_trace_and_nowhere_else(tmp_p
         json.loads(line)
         for line in (tmp_path / "artifacts" / "traces" / "run_raw.jsonl").read_text(encoding="utf-8").splitlines()
     ]
-    calls = [event for event in events if event["event_type"] == "llm_call"]
+    calls = [
+        event for event in events if event["event_type"] == "llm_call" and event["status"] == "ok"
+    ]
     assert [call["call_index"] for call in calls] == [1, 2, 3, 4]
     assert calls[0]["reasoning_content"] == "换手率偏高，先查成本；示例 key sk-[redacted]"
     assert "reasoning_content" not in calls[1] and "reasoning_content" not in calls[2]

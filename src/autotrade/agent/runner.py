@@ -233,8 +233,9 @@ class AgentInboxHook(Protocol):
 class SessionBudgetMeter(Protocol):
     """The session's shared model-call and API-spend counters, every role and
     earlier attempt included: the pipeline's ``SessionCallBudget``, which
-    charges each response as it lands. The runner only reads them, for the
-    budget notices and the wrap-up."""
+    charges each response as it lands and refuses the gateway's next call
+    once either is spent. The runner only reads them, for the budget notices
+    and the wrap-up; it keeps no call cap of its own."""
 
     calls: int
     max_calls: int
@@ -282,18 +283,13 @@ class AgentSessionConfig:
     # reaching it never interrupts the model; exhausting the budget does
     # (``ResearchSessionRequest.deadline_grace_seconds``).
     deadline_grace_seconds: float
-    max_llm_calls: int
     deadline_seconds: float
     # The longest reply one call asks for, thinking included: the main
     # model's own maximum (``ModelProfile.max_output_tokens``).
     max_response_tokens: int
 
     def __post_init__(self) -> None:
-        for name in (
-            "max_llm_calls",
-            "deadline_seconds",
-            "max_response_tokens",
-        ):
+        for name in ("deadline_seconds", "max_response_tokens"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
         if self.deadline_grace_seconds < 0:
@@ -344,10 +340,10 @@ class AgentSessionRunner:
         tools: ToolRegistry,
         system_prompt: str,
         config: AgentSessionConfig,
+        session_budget: SessionBudgetMeter,
         compactor: ContextCompactor | None = None,
         subagent: SubAgentEngine | None = None,
         time_budget: InferenceTimeBudget | None = None,
-        session_budget: SessionBudgetMeter | None = None,
         conversation_id: str | None = None,
         event_sink: Callable[[TraceEvent, dict[str, object]], None] | None = None,
         inbox: AgentInboxHook | None = None,
@@ -358,8 +354,6 @@ class AgentSessionRunner:
         self.tools = tools
         self.system_prompt = system_prompt
         self.config = config
-        # The shared call and spend meter; without one only the time budget
-        # has notices and a wrap-up.
         self.session_budget = session_budget
         self.compactor = compactor
         self.subagent = subagent
@@ -370,10 +364,11 @@ class AgentSessionRunner:
         # compactions as after the runtime compactor's and in a resumed
         # attempt's opening (``research_session``); None without a Pack.
         self.reference_pack = reference_pack
-        # Compaction bookkeeping: the main-loop call count as the events read
-        # it, the call the last compaction reached, and whether the advisory
-        # went out since then.
+        # This conversation's requests so far, the ``call_index`` its trace
+        # records name a call by: an index, not a budget.
         self._llm_calls = 0
+        # Compaction bookkeeping: the call the last compaction reached, and
+        # whether the advisory went out since then.
         self._compacted_through_call = 0
         self._context_notice_sent = False
         self._event_lock = threading.Lock()
@@ -512,11 +507,9 @@ class AgentSessionRunner:
         ]
         self._usage = new_token_totals()
         self._subagent_totals = None
-        llm_calls = 0
         self._llm_calls = 0
         self._compacted_through_call = 0
         self._context_notice_sent = False
-        accepted_steps = 0
         llm_failure_streak = 0
         malformed_reissue_used = False
         context_overflow_recovery_used = False
@@ -544,16 +537,16 @@ class AgentSessionRunner:
             },
         )
 
-        while llm_calls < self.config.max_llm_calls:
+        while True:
             remaining = time_budget.remaining()
             if remaining <= 0:
                 self._close_session(
-                    {"status": "deadline_exceeded", "llm_calls": llm_calls}
+                    {"status": "deadline_exceeded", "llm_calls": self._llm_calls}
                 )
                 raise AgentSessionBudgetExhausted(
                     "Agent session deadline and wrap-up grace exhausted",
                     conversation_id=self.conversation_id,
-                    llm_calls=llm_calls,
+                    llm_calls=self._llm_calls,
                 )
             provider_tools = self.tools.provider_tools()
             if not self._wrap_up_sent:
@@ -575,7 +568,7 @@ class AgentSessionRunner:
                 self._emit(
                     TraceEvent.LLM_CALL_STARTED,
                     {
-                        "call_index": llm_calls + 1,
+                        "call_index": self._llm_calls + 1,
                         "status": "running",
                         "provider": self.llm.provider,
                         "model": self.llm.model,
@@ -587,20 +580,18 @@ class AgentSessionRunner:
                     tool_choice="auto",
                     max_tokens=output_cap,
                 )
-                llm_calls += 1
-                self._llm_calls = llm_calls
+                self._llm_calls += 1
                 llm_failure_streak = 0
                 malformed_reissue_used = False
             except Exception as exc:
-                llm_calls += 1
-                self._llm_calls = llm_calls
+                self._llm_calls += 1
                 llm_failure_streak += 1
                 error = safe_error_summary(exc)
                 malformed = isinstance(exc, MalformedToolCallError)
                 self._emit(
                     TraceEvent.LLM_CALL,
                     {
-                        "call_index": llm_calls,
+                        "call_index": self._llm_calls,
                         "status": "error",
                         "provider": self.llm.provider,
                         "model": self.llm.model,
@@ -618,46 +609,46 @@ class AgentSessionRunner:
                             llm_failure_streak = 0
                             continue
                     self._close_session(
-                        {"status": "context_window_exceeded", "llm_calls": llm_calls}
+                        {"status": "context_window_exceeded", "llm_calls": self._llm_calls}
                     )
                     raise RuntimeError(
                         "Agent context window cannot be reduced safely"
                     ) from exc
                 if isinstance(exc, TimeoutError) or time_budget.remaining() <= 0:
                     self._close_session(
-                        {"status": "deadline_exceeded", "llm_calls": llm_calls}
+                        {"status": "deadline_exceeded", "llm_calls": self._llm_calls}
                     )
                     raise AgentSessionBudgetExhausted(
                         "Agent session deadline and wrap-up grace exhausted",
                         conversation_id=self.conversation_id,
-                        llm_calls=llm_calls,
+                        llm_calls=self._llm_calls,
                     ) from exc
                 if isinstance(exc, ApiSpendExhausted):
                     self._close_session(
-                        {"status": API_SPEND_EXHAUSTED, "llm_calls": llm_calls}
+                        {"status": API_SPEND_EXHAUSTED, "llm_calls": self._llm_calls}
                     )
                     raise AgentSessionBudgetExhausted(
                         str(exc),
                         finish_reason=API_SPEND_EXHAUSTED,
                         conversation_id=self.conversation_id,
-                        llm_calls=llm_calls,
+                        llm_calls=self._llm_calls,
                     ) from exc
                 if isinstance(exc, CallBudgetExhausted):
                     self._close_session(
                         {
                             "status": "call_budget_exhausted",
-                            "llm_calls": llm_calls,
+                            "llm_calls": self._llm_calls,
                         }
                     )
                     raise AgentSessionBudgetExhausted(
                         "Agent session LLM call budget exhausted",
                         finish_reason=LLM_CALL_BUDGET_EXHAUSTED,
                         conversation_id=self.conversation_id,
-                        llm_calls=llm_calls,
+                        llm_calls=self._llm_calls,
                     ) from exc
                 if llm_failure_streak >= _LLM_FAILURE_CIRCUIT:
                     self._close_session(
-                        {"status": "llm_unavailable", "llm_calls": llm_calls}
+                        {"status": "llm_unavailable", "llm_calls": self._llm_calls}
                     )
                     raise RuntimeError(
                         "Agent language model unavailable after consecutive "
@@ -678,7 +669,7 @@ class AgentSessionRunner:
             self._emit(
                 TraceEvent.LLM_CALL,
                 {
-                    "call_index": llm_calls,
+                    "call_index": self._llm_calls,
                     "status": "ok",
                     **llm_call_fields(self.llm.provider, response),
                 },
@@ -691,7 +682,7 @@ class AgentSessionRunner:
                     self._emit(
                         TraceEvent.OUTPUT_TRUNCATED,
                         {
-                            "call_index": llm_calls,
+                            "call_index": self._llm_calls,
                             "completion_tokens": completion_tokens(response.usage),
                             "max_tokens": output_cap,
                         },
@@ -743,7 +734,7 @@ class AgentSessionRunner:
                 self._emit(
                     TraceEvent.TOOL_CALL,
                     {
-                        "call_index": llm_calls,
+                        "call_index": self._llm_calls,
                         "tool_call_id": call.id,
                         "tool": call.name,
                         "arguments": sanitize_for_log(traced_arguments),
@@ -755,7 +746,6 @@ class AgentSessionRunner:
                     },
                 )
             messages = self._compact_on_request(messages, results)
-            accepted_steps = len(self._complete_validation_nodes)
             for call, _record in results:
                 if call.name in backtests:
                     backtests[call.name] += 1
@@ -767,8 +757,8 @@ class AgentSessionRunner:
                 self._close_session(
                     {
                         "status": "finished",
-                        "llm_calls": llm_calls,
-                        "steps_used": accepted_steps,
+                        "llm_calls": self._llm_calls,
+                        "steps_used": len(self._complete_validation_nodes),
                         "finish": finish,
                         "token_usage": token_usage,
                     }
@@ -776,29 +766,14 @@ class AgentSessionRunner:
                 return AgentSessionResult(
                     conversation_id=self.conversation_id,
                     finish_value=finish,
-                    llm_calls=llm_calls,
+                    llm_calls=self._llm_calls,
                     usage=token_usage,
                 )
             messages = self._apply_inbox(messages, safe_point=apply_point)
 
-        self._close_session(
-            {
-                "status": "call_budget_exhausted",
-                "llm_calls": self.config.max_llm_calls,
-                "steps_used": accepted_steps,
-            }
-        )
-        raise AgentSessionBudgetExhausted(
-            "Agent session LLM call budget exhausted",
-            finish_reason=LLM_CALL_BUDGET_EXHAUSTED,
-            conversation_id=self.conversation_id,
-            llm_calls=self.config.max_llm_calls,
-        )
-
     def _budget_levels(self, remaining: float, total: float) -> list[_BudgetLevel]:
         """Where each session budget stands: the inference time against the
-        whole session budget, and the shared API spend and model calls when the
-        pipeline handed over their meter."""
+        whole session budget, and the shared API spend and model calls."""
 
         levels: list[_BudgetLevel] = []
         if total > 0:
@@ -810,20 +785,19 @@ class AgentSessionRunner:
                 )
             )
         meter = self.session_budget
-        if meter is not None:
-            spend, spend_cap = meter.api_spend_usd, meter.max_api_spend_usd
-            levels.append(
-                _BudgetLevel(
-                    "api_spend", spend / spend_cap, round(max(spend_cap - spend, 0.0), 2)
-                )
+        spend, spend_cap = meter.api_spend_usd, meter.max_api_spend_usd
+        levels.append(
+            _BudgetLevel(
+                "api_spend", spend / spend_cap, round(max(spend_cap - spend, 0.0), 2)
             )
-            levels.append(
-                _BudgetLevel(
-                    "llm_calls",
-                    meter.calls / meter.max_calls,
-                    max(meter.max_calls - meter.calls, 0),
-                )
+        )
+        levels.append(
+            _BudgetLevel(
+                "llm_calls",
+                meter.calls / meter.max_calls,
+                max(meter.max_calls - meter.calls, 0),
             )
+        )
         return levels
 
     def _budget_reading(self, remaining: float, total: float) -> dict[str, object]:

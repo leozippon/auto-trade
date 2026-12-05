@@ -50,11 +50,14 @@ from autotrade.pipelines.research_session import (
 from autotrade.pipelines.session_tools import SessionValidations, ValidateTool
 from tests.unit.support.acceptance_fixture import RULES
 from tests.unit.support.agent_fixture import (
+    DeclaredReadOnlyShell,
     FakeClock,
     TerminalTool,
     make_engine,
     make_runner,
     session_config,
+    session_meter,
+    shell_turns,
 )
 from tests.unit.support.llm_fixture import ScriptedLLM
 from tests.unit.support.validate_session_fixture import _write_style_sidecar
@@ -229,10 +232,7 @@ def test_backtest_failure_past_wall_deadline_keeps_llm_repair_budget(
             TerminalTool(tree),
         ],
         system_prompt="repair a failed validation and finish",
-        config=session_config(
-            max_llm_calls=3,
-            deadline_seconds=2.0,
-        ),
+        config=session_config(deadline_seconds=2.0),
         time_budget=time_budget,
         event_sink=AgentTraceWriter(
             trace_path, ids={"run_ref": run_ref, "fold_ref": fold_ref}
@@ -351,7 +351,6 @@ def test_a_validation_completing_inside_the_grace_keeps_the_conversation(
         ],
         system_prompt="fold system prompt",
         config=session_config(
-            max_llm_calls=4,
             deadline_seconds=budget_seconds,
             deadline_grace_seconds=grace_seconds,
         ),
@@ -419,7 +418,7 @@ def test_api_spend_notices_then_one_wrap_up_before_the_cap_ends_the_session() ->
     runner = make_runner(
         llm=SessionBudgetLLM(gateway, budget=shared, role="main"),
         tools=[RecordingShell()],
-        config=session_config(max_llm_calls=40, deadline_seconds=100_000.0),
+        config=session_config(deadline_seconds=100_000.0),
         time_budget=time_budget,
         session_budget=shared,
         event_sink=lambda event, payload: events.append((event, payload)),
@@ -476,7 +475,7 @@ def test_model_call_notices_then_the_wrap_up_leave_the_last_call_for_test() -> N
     runner = make_runner(
         llm=SessionBudgetLLM(scripted, budget=shared, role="main"),
         tools=[RecordingShell(), finish],
-        config=session_config(max_llm_calls=10, deadline_seconds=100_000.0),
+        config=session_config(deadline_seconds=100_000.0),
         time_budget=time_budget,
         session_budget=shared,
         event_sink=lambda event, payload: events.append((event, payload)),
@@ -509,7 +508,7 @@ def test_a_test_result_states_where_each_session_budget_stands() -> None:
     runner = make_runner(
         llm=SessionBudgetLLM(scripted, budget=shared, role="main"),
         tools=[RecordingShell(), TerminalTool()],
-        config=session_config(max_llm_calls=8, deadline_seconds=100_000.0),
+        config=session_config(deadline_seconds=100_000.0),
         time_budget=time_budget,
         session_budget=shared,
         event_sink=lambda event, payload: events.append((event, payload)),
@@ -545,7 +544,7 @@ def test_reserve_without_complete_node_keeps_research_and_compaction_available()
     compact_scripted = ScriptedLLM(
         [ProviderResponse(content="## 目标\ncontinue\n\n## 下一步\n- research")]
     )
-    shared = SessionCallBudget(max_calls=4, time_budget=time_budget)
+    shared = SessionCallBudget(max_calls=3, time_budget=time_budget)
     main = SessionBudgetLLM(
         ScheduledTimedLLM(scripted, clock, [5.0, 0.1]), budget=shared
     )
@@ -563,13 +562,10 @@ def test_reserve_without_complete_node_keeps_research_and_compaction_available()
         llm=main,
         tools=[shell],
         system_prompt="research until a validation exists",
-        config=session_config(
-            max_llm_calls=2,
-            deadline_seconds=10.0,
-            max_response_tokens=500,
-        ),
+        config=session_config(deadline_seconds=10.0, max_response_tokens=500),
         compactor=compactor,
         time_budget=time_budget,
+        session_budget=shared,
     )
 
     with pytest.raises(AgentSessionBudgetExhausted, match="call budget"):
@@ -581,6 +577,39 @@ def test_reserve_without_complete_node_keeps_research_and_compaction_available()
         item["function"]["name"] for item in scripted.calls[1]["tools"]
     }
     assert second_tool_names == {"shell"}
+
+
+def test_the_session_meter_is_the_only_call_budget() -> None:
+    """The meter counts what a gateway claimed and refuses the call past its
+    cap; the runner keeps no count of its own to stop on. A request that
+    failed before it reached the gateway (the trace sink, once) therefore
+    costs the session none of its calls."""
+
+    meter = session_meter(3)
+    scripted = ScriptedLLM(shell_turns(5))
+    events: list[tuple[str, dict[str, object]]] = []
+    sink_failures = [OSError("trace sink failed once")]
+
+    def sink(event: str, payload: dict[str, object]) -> None:
+        events.append((event, payload))
+        if event == "llm_call_started" and sink_failures:
+            raise sink_failures.pop()
+
+    runner = make_runner(
+        llm=SessionBudgetLLM(scripted, budget=meter),
+        tools=[DeclaredReadOnlyShell()],
+        session_budget=meter,
+        event_sink=sink,
+    )
+
+    with pytest.raises(AgentSessionBudgetExhausted, match="call budget") as stopped:
+        runner.run("inspect")
+
+    assert len(scripted.calls) == meter.calls == 3
+    # The request that never left, three answered ones, the refused one.
+    assert stopped.value.llm_calls == 5
+    ended = next(payload for event, payload in events if event == "session_end")
+    assert (ended["status"], ended["llm_calls"]) == ("call_budget_exhausted", 5)
 
 
 def test_evaluation_waits_are_refunded_on_success_and_failure() -> None:
@@ -866,7 +895,6 @@ def _reserved_fold_config() -> AgentSessionConfig:
     return session_config(
         deadline_seconds=1000.0,
         deadline_grace_seconds=100.0,
-        max_llm_calls=8,
         max_response_tokens=500,
     )
 

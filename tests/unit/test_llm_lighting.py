@@ -39,10 +39,11 @@ from autotrade.environment.llm.lighting import (
 from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.llm.pricing import TokenPrices
 from autotrade.environment.tools.base import validate_arguments
+from autotrade.pipelines.research_session import SessionBudgetLLM
 from tests.unit.support.agent_fixture import (
     DeclaredReadOnlyShell,
     make_runner,
-    session_config,
+    session_meter,
 )
 from tests.unit.support.llm_fixture import FakeTransport
 
@@ -511,11 +512,12 @@ def test_a_reasoning_summary_is_traced_and_never_sent_back(tmp_path: Path):
         reasoning_effort="xhigh",
     )
     events: list[tuple[str, dict[str, object]]] = []
+    meter = session_meter(2)
     runner = make_runner(
-        llm=proxy,
+        llm=SessionBudgetLLM(proxy, budget=meter),
         tools=[DeclaredReadOnlyShell()],
         system_prompt="inspect",
-        config=session_config(max_llm_calls=2),
+        session_budget=meter,
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     with pytest.raises(AgentSessionBudgetExhausted):
