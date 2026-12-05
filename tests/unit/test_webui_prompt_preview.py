@@ -25,6 +25,7 @@ from autotrade.agent.prompts import (
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.sandbox import SandboxConfig
+from autotrade.environment.trace import AgentTraceWriter
 from autotrade.pipelines.config import (
     DEFAULT_BATCH_VALIDATE_MAX_CONCURRENCY,
     DEFAULT_DEADLINE_GRACE_MINUTES,
@@ -37,7 +38,11 @@ from autotrade.pipelines.hitl_state import (
     build_session_plan,
     write_control,
 )
-from autotrade.webui.prompt_preview import RUNTIME_PLACEHOLDER, build_prompt_preview
+from autotrade.webui.prompt_preview import (
+    RECORDED_NOTE,
+    RUNTIME_PLACEHOLDER,
+    build_prompt_preview,
+)
 from tests.unit.support.acceptance_fixture import NO_SEED, REQUIRED_RULES, TEST_GEOMETRY
 from tests.unit.support.agent_fixture import prompt_facts
 
@@ -277,6 +282,34 @@ def test_the_preview_takes_the_sessions_own_hitl_overrides(tmp_path: Path):
     facts = prompt_facts(_preview_of(directory, repo, SESSION_KEY))
     assert facts["runtime_tools"]["sandbox_gpus"] == NO_SANDBOX_GPUS
     assert facts["budgets"]["max_llm_calls"] == 50
+
+
+def test_a_started_session_shows_its_recorded_opening_and_resolves_nothing(tmp_path: Path):
+    """Until the session starts the preview is the worker's own resolution, so
+    a reference workspace the repository does not hold is refused as the start
+    would refuse it. Once an attempt has reached the Agent the preview is the
+    first attempt's ``session_start`` as recorded: nothing is resolved against
+    the repository, so the missing Pack no longer matters, the draft directive
+    is not in it, and the attempt that resumed the session does not replace it."""
+
+    directory, repo = _experiment(
+        tmp_path, workspace_reference="configs/workspace_refs/retired_pack"
+    )
+    with pytest.raises(ValueError, match="retired_pack is not a directory in the repository"):
+        build_prompt_preview(directory, SESSION_KEY, "", repo_root=repo)
+    traces = directory / "artifacts" / "traces"
+    # Named against the order they ran in: the stamps decide which came first.
+    first = AgentTraceWriter(traces / "run_b.jsonl", ids={"run_id": "run_b"}).emit(
+        "session_start", {"system_prompt": "首次启动的系统提示词", "instruction": "开始研究"}
+    )
+    AgentTraceWriter(traces / "run_a.jsonl", ids={"run_id": "run_a"}).emit(
+        "session_start", {"system_prompt": "续跑的系统提示词", "instruction": "续跑说明"}
+    )
+    preview = build_prompt_preview(directory, SESSION_KEY, "草稿指令", repo_root=repo)
+    prompt = str(preview["prompt"])
+    assert "首次启动的系统提示词" in prompt and prompt.endswith("开始研究")
+    assert "续跑" not in prompt and "草稿指令" not in prompt
+    assert preview["note"] == RECORDED_NOTE.format(started_at=first["ts"])
 
 
 def test_unknown_and_forward_sessions_are_rejected(tmp_path: Path):

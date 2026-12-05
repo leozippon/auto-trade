@@ -18,6 +18,14 @@ snapshot and conversation ids, the gateway's provider, the sandbox runtime
 environment and which PIT files the session's snapshot will carry. Those
 render as ``RUNTIME_PLACEHOLDER`` instead of being invented (the run id stays
 out of the manifest, so no reference is minted for it).
+
+A session that has started is not previewed. What it was started with is on
+record, the ``session_start`` event of its first attempt's trace
+(``traces.first_initial_prompt``), and that text is returned as recorded.
+Assembling it again would present today's prompt code, defaults and repository
+as what the Agent received then, and would need files a finished experiment
+does not keep: its reference workspace may have left the repository with its
+round, its view cache may be pruned.
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ from autotrade.pipelines.hitl_state import (
 )
 
 from .registry import read_ledger_records
+from .traces import first_initial_prompt
 
 if TYPE_CHECKING:
     from autotrade.environment.sandbox import SandboxConfig
@@ -54,6 +63,11 @@ PREVIEW_NOTE = (
     "只有会话启动时才产生的事实（run id、沙箱 runtime env、快照实际挂载的数据）"
     f"显示为 {RUNTIME_PLACEHOLDER}。"
 )
+RECORDED_NOTE = (
+    "该会话已启动：以下是它首次启动（{started_at}）时实际收到的系统提示词与开局消息，"
+    "取自当次 Trace 的 session_start 记录；不是按当前仓库重新装配的预览，草稿指令不在其中。"
+    "之后每次续跑收到的内容记在各自的 Trace 里。"
+)
 
 _SYSTEM_BANNER = "======== 系统提示词（build_system_prompt）========"
 _USER_BANNER = "======== 开局用户消息 ========"
@@ -63,16 +77,23 @@ def build_prompt_preview(
     experiment_dir: Path, session_key: str, directive: str, *, repo_root: Path
 ) -> dict[str, object]:
     """Raises KeyError for an unknown session and ValueError for the forward replay."""
-    # Deferred: pulls the pipeline/worker stack, which the console only needs
-    # when a researcher actually opens a preview.
-    from autotrade.pipelines.worker import load_worker_options
-
     directory = Path(experiment_dir)
     # The same store a session projects its identities through, constructed
     # before anything else so a corrupt experiment fails here exactly as a real
     # session would.
     ref_store = AgentRefStore(directory)
     _require_research_session(directory, session_key)
+    recorded = first_initial_prompt(directory)
+    if recorded is not None:
+        system, instruction = (message["content"] for message in recorded["messages"])  # type: ignore[attr-defined]
+        return {
+            "prompt": _render(system, instruction),
+            "note": RECORDED_NOTE.format(started_at=recorded["started_at"]),
+        }
+    # Deferred: pulls the pipeline/worker stack, which the console only needs
+    # when a researcher actually opens a preview.
+    from autotrade.pipelines.worker import load_worker_options
+
     options = load_worker_options(directory, repo_root=repo_root)
     control = read_control(directory / HITL_DIR_NAME / CONTROL_NAME)
     context = _SessionContext(
@@ -87,8 +108,11 @@ def build_prompt_preview(
         resource_override=control.resource_overrides.get(session_key, {}),
         sandbox_gpu_count=control.gpu_counts.get(session_key),
     )
-    prompt = f"{_SYSTEM_BANNER}\n{system}\n\n{_USER_BANNER}\n{SESSION_DEFAULT_INSTRUCTION}"
-    return {"prompt": prompt, "note": PREVIEW_NOTE}
+    return {"prompt": _render(system, SESSION_DEFAULT_INSTRUCTION), "note": PREVIEW_NOTE}
+
+
+def _render(system: str, instruction: str) -> str:
+    return f"{_SYSTEM_BANNER}\n{system}\n\n{_USER_BANNER}\n{instruction}"
 
 
 @dataclass(frozen=True)
