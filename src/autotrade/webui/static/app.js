@@ -7820,14 +7820,6 @@ function largestWeight(rows) {
   return Math.max(0, ...rows.map((row) => Number(row.weight) || 0));
 }
 
-/* The batches of a sheet, each placed at one sitting in its own window, in
-   placement order. A payload without them is one batch of every order. */
-function sheetGroups(sheet) {
-  return sheet.groups && sheet.groups.length
-    ? sheet.groups
-    : [{ window: null, title: "", how: "", orders: sheet.orders.map((_, index) => index) }];
-}
-
 /* The rows of one batch an operator executes by hand: what to do, where, on
    what, how much, and the weight the line is meant to carry once it fills. */
 function paperOrdersTable(sheet, rows) {
@@ -7874,7 +7866,9 @@ function batchFlows(group) {
    change, so the holdings stay in 当前持仓 alone. */
 function paperSheetBody(sheet) {
   if (!sheet.orders.length) return [el("div", { class: "empty" }, "无订单 · 持仓不变")];
-  const groups = sheetGroups(sheet);
+  // The batches, each placed at one sitting in its own window, in placement
+  // order; the server groups every sheet's orders.
+  const groups = sheet.groups;
   const largest = largestWeight([...sheet.target, { weight: sheet.cash_weight }]);
   return [
     groups.length > 1
@@ -7949,7 +7943,7 @@ function paperSheetBody(sheet) {
    window, one tab-separated line per order that names it again: what a manual
    execution needs and nothing else. */
 function orderClipboardText(sheet) {
-  return sheetGroups(sheet)
+  return sheet.groups
     .map((group) =>
       [
         group.title ? `【${group.title}】` : null,

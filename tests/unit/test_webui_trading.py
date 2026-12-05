@@ -1331,7 +1331,6 @@ def test_every_order_row_names_the_window_it_is_placed_in_batch_by_batch():
     harness = "\n".join(
         [
             _js_top_level(script, "function orderWindowLabel("),
-            _js_top_level(script, "function sheetGroups("),
             _js_top_level(script, "function largestWeight("),
             _js_top_level(script, "function paperOrdersTable("),
             _js_top_level(script, "function orderClipboardText("),
