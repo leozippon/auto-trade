@@ -231,9 +231,8 @@ def is_sse_open_date(repo_root: Path, raw_dir: str, target_date: str) -> bool:
 
 
 def resolve_event_flow_audit_end_date(ctx: RunContext) -> str:
-    # Only the calendar-offset form exists: no production job ever set an
-    # event-flow-specific end_date_mode, and the drift-guard test pins its
-    # absence from the schedule config (dev-phase removal 2026-08-02).
+    """The job's end date less its ``event_flow_end_extra_offset_days``
+    calendar days."""
     event_flow_end_date = ctx.end_date
     event_extra_offset = int(ctx.job.get("event_flow_end_extra_offset_days", 0))
     if event_extra_offset:
@@ -277,12 +276,11 @@ _CHILD_OPERATIONS: dict[str, tuple[str, list[str], tuple[tuple[str, str], ...], 
     "download_event_flow": (DOWNLOAD_SCRIPT, ["download", "--tier", "event_flow"], _WINDOW, True),
     # The job's tier is appended to the words.
     "download_tier": (DOWNLOAD_SCRIPT, ["download", "--tier"], _WINDOW, True),
-    # The share_float step of the evening ``update`` on its own, over the same
-    # window for both date paths.
+    # The share_float step of the evening ``update`` on its own.
     "share_float_complete": (
         DOWNLOAD_SCRIPT,
         ["download-share-float-complete"],
-        (("--ann-start-date", "start"), ("--ann-end-date", "end"), ("--float-start-date", "start"), ("--float-end-date", "end")),
+        (("--ann-start-date", "start"), ("--ann-end-date", "end")),
         True,
     ),
     # The minute layer on its own: its vendor quota must not be able to fail
@@ -948,11 +946,16 @@ def main() -> int:
         unknown = sorted(name for name in args.then if name not in jobs)
         if unknown:
             raise KeyError(f"unknown --then job(s) {unknown}; available={sorted(jobs)}")
-    returncode = _run(args)
     if not args.then:
-        return returncode
+        return _run(args)
     # A failed primary still committed what it wrote, so its audit and rebuild
-    # follow it like a successful one's; the chain returns the first failure.
+    # follow it like a successful one's, one that raised included; the chain
+    # returns the first failure, or ends on the primary's exception.
+    try:
+        returncode = _run(args)
+    except Exception:
+        run_follow_ups(args)
+        raise
     follow_ups = run_follow_ups(args)
     return returncode or follow_ups
 

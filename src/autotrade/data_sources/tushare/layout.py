@@ -136,7 +136,7 @@ def partitions(
                 Partition(directory / f"{spec.loop_param}={safe_partition_value(value)}.parquet", dims={spec.loop_param: value})
                 for value in spec.loop_values
             ]
-        # The board registry's one whole-table file predates the full.parquet name.
+        # A board registry's whole-table file is named after its API; every other is full.parquet.
         name = f"{spec.api_name}.parquet" if spec.api_name in BOARD_TRADING_SPECS else "full.parquet"
         return [Partition(directory / name)]
     if spec.strategy not in _TIME_KEYS:

@@ -392,21 +392,7 @@ class UuidCommitIdentityTest(unittest.TestCase):
     def test_schedule_retains_full_job_set(self) -> None:
         root = Path(__file__).resolve().parents[2]
         config = json.loads((root / "configs/tushare_update_schedule.json").read_text(encoding="utf-8"))
-        # 29 since cn_preopen_text_backfill_0855 was retired (2026-09-10); 30
-        # since the minute layer left cn_evening_full for its own manual job;
-        # 32 with the two research-history backfill jobs (2026-09-24); 31 since
-        # the completed one-shot commit-identity migration job was retired; 32
-        # with the margin available_at repair (2026-10-02); 33 with anns_d's
-        # own official-service job (2026-10-06); 34 with the stk_holdertrade
-        # restatement re-pull (2026-10-20); 35 with the top_list one; 36 with
-        # the stk_limit one (2026-10-21); 37 with the top-10 holder repair; 39
-        # with the stk_holdernumber and repurchase restatement re-pulls; 35
-        # since the four disclosure-table re-pulls became the history_repull
-        # policy and its operator command (2026-10-24); 36 with the weekly
-        # research-release retention; 37 with the standalone share_float
-        # repair (2026-10-27); 38 with the anns_d available_at repair
-        # (2026-11-06).
-        self.assertEqual(len(config["jobs"]), 38)
+        self.assertEqual(len(config["jobs"]), 31)
         for name, tier in (
             ("manual_history_backfill_reference", "reference"),
             ("manual_history_backfill_macro", "macro"),
@@ -414,7 +400,13 @@ class UuidCommitIdentityTest(unittest.TestCase):
             job = config["jobs"][name]
             self.assertEqual((job["operation"], job["tier"]), ("download_tier", tier))
             self.assertEqual(job["extra_args"][:2], ["--history-floor", "20140701"])
-        self.assertIn("--no-include-intraday", config["jobs"]["cn_evening_full"]["extra_args"])
+        # The evening job's nightly command is one the update parser accepts.
+        evening = cron_update.RunContext(
+            config=config, repo_root=root, python="/env/python", job_name="cn_evening_full",
+            job=config["jobs"]["cn_evening_full"], start_date="20261104", end_date="20261204",
+            timezone_name="Asia/Shanghai",
+        )
+        self.assertEqual(download.parse_args(cron_update.build_job_commands(evening)[0][2:]).command, "update")
         self.assertEqual(config["jobs"]["cn_nightly_intraday_minutes"]["operation"], "intraday_by_date")
         # A history re-pull rewrites one dataset's whole history; it must never
         # widen to the other disclosure tables the nightly job shares, and
@@ -464,7 +456,7 @@ class UuidCommitIdentityTest(unittest.TestCase):
         command = cron_update.build_job_commands(share_float)[0]
         self.assertIn("share_float_complete", cron_update.MUTATING_OPERATIONS)
         parsed = download.parse_args(command[2:])
-        self.assertEqual((parsed.command, parsed.ann_start_date, parsed.float_end_date), ("download-share-float-complete", "20260926", "20261026"))
+        self.assertEqual((parsed.command, parsed.ann_start_date, parsed.ann_end_date), ("download-share-float-complete", "20260926", "20261026"))
         self.assertTrue(parsed.rescue_ann_limit_hits and parsed.force and parsed.write_union)
 
     def test_minute_job_runs_the_by_date_updater_as_a_mutating_job(self) -> None:

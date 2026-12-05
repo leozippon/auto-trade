@@ -42,9 +42,6 @@ class ShareFloatTest(LakeTestCase):
             union_output=str(output),
             ann_start_date="20200101",
             ann_end_date="20200102",
-            float_start_date="20200101",
-            float_end_date="20200102",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
 
@@ -81,7 +78,6 @@ class ShareFloatTest(LakeTestCase):
         source = self.raw_dir / "share_float_ann_date" / "ann_date=20200101.parquet"
         args = argparse.Namespace(
             union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            float_start_date="20200101", float_end_date="20200102", skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
 
@@ -114,8 +110,6 @@ class ShareFloatTest(LakeTestCase):
         output = self.raw_dir / "share_float_complete" / "share_float_complete.parquet"
         args = argparse.Namespace(
             union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            float_start_date="20200101", float_end_date="20200102",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
 
@@ -146,8 +140,6 @@ class ShareFloatTest(LakeTestCase):
         tushare_io.write_parquet(source, refreshed, api_name="share_float", params={}, fields=list(refreshed.columns))
         args = argparse.Namespace(
             union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            float_start_date="20200101", float_end_date="20200102",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
 
@@ -175,8 +167,6 @@ class ShareFloatTest(LakeTestCase):
             tushare_io.write_parquet(path, pd.DataFrame(), api_name="share_float", params={}, fields=[])
         args = argparse.Namespace(
             ann_start_date="20200101", ann_end_date="20200103",
-            float_start_date="20200101", float_end_date="20200103",
-            skip_float_date_union=False,
         )
 
         files = [path for path, _ in share_float.share_float_union_files(self.raw_dir, args)]
@@ -200,8 +190,6 @@ class ShareFloatTest(LakeTestCase):
         )
         args = argparse.Namespace(
             union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            float_start_date="20200101", float_end_date="20200102",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
 
@@ -236,8 +224,6 @@ class ShareFloatTest(LakeTestCase):
         tushare_io.write_parquet(rescue, refreshed, api_name="share_float", params={}, fields=list(refreshed.columns))
         args = argparse.Namespace(
             union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            float_start_date="20200101", float_end_date="20200102",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
 
@@ -285,8 +271,6 @@ class ShareFloatTest(LakeTestCase):
         args = argparse.Namespace(
             union_output=str(output),
             ann_start_date="20260701", ann_end_date="20260710",
-            float_start_date="20260701", float_end_date="20280101",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
         report = {}
@@ -338,8 +322,6 @@ class ShareFloatTest(LakeTestCase):
         args = argparse.Namespace(
             union_output=str(output),
             ann_start_date="20260601", ann_end_date="20260731",
-            float_start_date="20260601", float_end_date="20280101",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
         report = {}
@@ -385,8 +367,6 @@ class ShareFloatTest(LakeTestCase):
         args = argparse.Namespace(
             union_output=str(output),
             ann_start_date="20260601", ann_end_date="20260731",
-            float_start_date="20260601", float_end_date="20280101",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
         report = {}
@@ -422,8 +402,6 @@ class ShareFloatTest(LakeTestCase):
         args = argparse.Namespace(
             union_output=str(output),
             ann_start_date="20260701", ann_end_date="20260731",
-            float_start_date="20260601", float_end_date="20280101",
-            skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
         report = {}
@@ -572,8 +550,6 @@ class ShareFloatTest(LakeTestCase):
         args = argparse.Namespace(
             ann_start_date=day, ann_end_date=day, force=True,
             revision_ledger=self.root / "revision_events.jsonl",
-            rescue_universe="candidate", rescue_code=[], rescue_codes_file=None,
-            no_anns_candidates=True, max_codes=None,
         )
         report: dict = {}
         with redirect_stdout(io.StringIO()):
@@ -585,7 +561,7 @@ class ShareFloatTest(LakeTestCase):
         events = [json.loads(line) for line in (self.root / "revision_events.jsonl").read_text().splitlines()]
         self.assertEqual([event["kind"] for event in events], ["restatement"])
 
-        candidates, _ = share_float.select_share_float_rescue_date_codes(self.raw_dir, args, date_param="ann_date", dates=[day])
+        candidates, _ = share_float.select_share_float_rescue_date_codes(self.raw_dir, [day])
         self.assertEqual(set(candidates[day]), {"301716.SZ", "300227.SZ", *old_codes})
 
     def test_capped_staging_reaches_rescue_while_a_real_retraction_stays_staged(self):
@@ -657,7 +633,7 @@ class ShareFloatTest(LakeTestCase):
             args = download.parse_args([
                 "download-share-float-complete", "--raw-dir", str(self.raw_dir),
                 "--ann-start-date", days[0], "--ann-end-date", days[-1],
-                "--rescue-ann-limit-hits", "--no-anns-candidates", "--force",
+                "--rescue-ann-limit-hits", "--force",
                 "--max-rescue-calls", str(max_calls), "--revision-ledger", str(self.root / "revision_events.jsonl"),
             ])
             with (
@@ -774,9 +750,9 @@ class ShareFloatUndatedDuplicateInvariantTest(unittest.TestCase):
         self.assertIn(555.0, kept["float_share"].tolist())
 
     def test_undated_active_row_cannot_supersede_a_dated_baseline_announcement(self) -> None:
-        # The float_date query path returns rows without ann_date. Identity-based
-        # supersession would otherwise delete the DATED baseline generation and
-        # downgrade its availability to the float_date fallback.
+        # An undated row (the provider left ann_date empty) must only add:
+        # identity-based supersession would otherwise delete the DATED baseline
+        # generation and downgrade its availability to the float_date fallback.
         existing = pd.DataFrame([self._row(ann_date="20260630", float_share=1000.0)])
         tushare_io.write_parquet(self.baseline, existing, api_name="share_float", params={},
                              fields=list(existing.columns))
@@ -786,12 +762,11 @@ class ShareFloatUndatedDuplicateInvariantTest(unittest.TestCase):
                              fields=list(undated.columns))
         args = argparse.Namespace(
             union_output=str(self.baseline), ann_start_date="20260601", ann_end_date="20260731",
-            float_start_date="20270712", float_end_date="20270712", skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
         report: dict = {}
 
-        with patch.object(share_float, "share_float_union_files", return_value=[(source, "float_date_existing")]):
+        with patch.object(share_float, "share_float_union_files", return_value=[(source, "undated")]):
             share_float.write_share_float_union(self.raw_dir, args, report)
 
         union = pd.read_parquet(self.baseline)
@@ -813,13 +788,12 @@ class ShareFloatUndatedDuplicateInvariantTest(unittest.TestCase):
                              fields=list(undated.columns))
         args = argparse.Namespace(
             union_output=str(self.baseline), ann_start_date="20260601", ann_end_date="20260731",
-            float_start_date="20270712", float_end_date="20270712", skip_float_date_union=False,
             revision_ledger=common.REVISION_EVENTS_PATH,
         )
         report: dict = {}
 
         with patch.object(share_float, "share_float_union_files",
-            return_value=[(dated_path, "ann_date"), (undated_path, "float_date_existing")],
+            return_value=[(dated_path, "ann_date"), (undated_path, "undated")],
         ):
             share_float.write_share_float_union(self.raw_dir, args, report)
 

@@ -35,9 +35,6 @@
         "--reference-min-interval-seconds",
         "1.00",
         "--refresh-open-window",
-        "--no-include-text",
-        "--no-include-global",
-        "--no-include-intraday",
         "--daily-datasets",
         "daily",
         "adj_factor",
@@ -162,7 +159,7 @@
       "skip_if_already_ok": true
     },
     "cn_nightly_global_full": {
-      "description": "Land the global tier (overseas indices, FX, US treasury rates, economic calendar) every calendar evening. These sources publish through A-share holidays: with the trading-day evening job alone, the first post-holiday session opened on global data up to seven overseas sessions stale (measured National Day 2025). Natural-day window (no end_date_mode); the evening update passes --no-include-global.",
+      "description": "Land the global tier (overseas indices, FX, US treasury rates, economic calendar) every calendar evening. These sources publish through A-share holidays: with the trading-day evening job alone, the first post-holiday session opened on global data up to seven overseas sessions stale (measured National Day 2025). Natural-day window (no end_date_mode); the evening update does not run this tier.",
       "operation": "download_tier",
       "tier": "global",
       "end_date_offset_days": 0,
@@ -381,15 +378,6 @@
       "operation": "prune_releases",
       "skip_if_already_ok": true
     },
-    "manual_macro_coverage_repair": {
-      "description": "Manual (not scheduled): no-force full-window macro-tier re-request. Already-covered partitions skip via coverage sidecars; only genuine gaps download and merge. Run after a coverage incident, optionally with --start-date/--end-date.",
-      "operation": "download_tier",
-      "tier": "macro",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
     "manual_history_backfill_reference": {
       "description": "Manual (not scheduled): lower the research-history floor to 20140701 for index_weight, the reference tier's only floor-clamped dataset, and land its missing years for the seven benchmark indexes. Run with --start-date 20140701 --end-date <the last trade date before the lake's current floor>; every other reference table and every covered year skips. Follow with cn_nightly_full_audit --force-run.",
       "operation": "download_tier",
@@ -454,69 +442,6 @@
       "lock_wait_seconds": 1800,
       "skip_if_already_ok": false
     },
-    "manual_macro_schema_repair": {
-      "description": "Manual (not scheduled): forced full-window re-request of cn_pmi after the vendor answered its declared lowercase field list with its own database schema (uppercase MONTH/PMI... plus ID/CREATE_*/UPDATE_* bookkeeping, first seen 2026-08-13 and flapping since), which left every row without a month key and therefore unstamped. The download now normalizes any response onto the declared contract, so this job republishes the table with its key and availability rule restored.",
-      "operation": "download_tier",
-      "tier": "macro",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "extra_args": [
-        "--datasets",
-        "cn_pmi",
-        "--force"
-      ],
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_global_coverage_repair": {
-      "description": "Manual (not scheduled): no-force full-window global-tier re-request. Already-covered partitions skip via coverage sidecars; only genuine gaps download and merge. Run after a coverage incident, optionally with --start-date/--end-date.",
-      "operation": "download_tier",
-      "tier": "global",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_reference_coverage_repair": {
-      "description": "Manual (not scheduled): no-force full-window reference-tier re-request. Existing catalogs and covered partitions skip (no force keys set); index_weight per-year partitions download only genuine coverage gaps via sidecars. Run after a coverage incident, optionally with --start-date/--end-date.",
-      "operation": "download_tier",
-      "tier": "reference",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_industry_membership_repair": {
-      "description": "Manual (not scheduled): forced re-pull of the Shenwan classification and membership family (index_classify both vintages, index_member_all with is_new=Y/N, frozen SW2014 index_member history). Run after a membership content defect or a vendor backfill revision.",
-      "operation": "download_tier",
-      "tier": "reference",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "extra_args": [
-        "--refresh-reference-datasets",
-        "index_classify",
-        "index_member_all",
-        "index_member"
-      ],
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_fundamental_statements_repair": {
-      "description": "Manual (not scheduled): forced re-pull of the three financial statements (income_vip/balancesheet_vip/cashflow_vip) over --start-date/--end-date. Repairs vendor per-call cap truncation eras (a capped short page silently ends pagination); follow with the PIT event rebuild and the fundamental audit.",
-      "operation": "download_tier",
-      "tier": "fundamental",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "extra_args": [
-        "--datasets",
-        "income_vip",
-        "balancesheet_vip",
-        "cashflow_vip",
-        "--force"
-      ],
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
     "manual_fundamental_restatement_repair": {
       "description": "Manual (not scheduled): forced whole-history re-pull of fina_mainbz_vip (one request per ts_code) after a vendor segment restatement. Every partition is written through the versioned path, so restated partitions keep their superseded versions and the ledger records them. Follow with the fundamental audit.",
       "operation": "download_tier",
@@ -526,22 +451,6 @@
       "extra_args": [
         "--datasets",
         "fina_mainbz_vip",
-        "--force"
-      ],
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_event_caps_repair": {
-      "description": "Manual (not scheduled): forced re-pull of stk_surv/pledge_detail/new_share over --start-date/--end-date. Repairs the measured per-call cap truncation and restamps rows under the current availability rules.",
-      "operation": "download_tier",
-      "tier": "event_flow",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "extra_args": [
-        "--datasets",
-        "stk_surv",
-        "pledge_detail",
-        "new_share",
         "--force"
       ],
       "lock_wait_seconds": 1800,
@@ -594,1062 +503,634 @@
     {
       "dataset": "stock_basic",
       "api": "stock_basic",
-      "domain": "reference",
-      "frequency": "low_frequency",
       "official_update": "基础信息；官方建议本地保存后使用，未标具体入库时刻。",
-      "cron_policy": "daily_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=25"
+      "history_repull": "window_only"
     },
     {
       "dataset": "trade_cal",
       "api": "trade_cal",
-      "domain": "reference",
-      "frequency": "regular",
       "official_update": "交易日历；权限表为定期更新。",
-      "cron_policy": "daily_skip_existing",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=26"
+      "history_repull": "window_only"
     },
     {
       "dataset": "bak_basic",
       "api": "bak_basic",
-      "domain": "reference",
-      "frequency": "trade_date",
       "official_update": "历史每天股票列表；官方未标具体入库时刻。",
-      "cron_policy": "same_day_evening_recent_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=262"
+      "history_repull": "window_only"
     },
     {
       "dataset": "namechange",
       "api": "namechange",
-      "domain": "reference",
-      "frequency": "event_driven",
       "official_update": "股票曾用名；公告驱动，官方未标具体入库时刻。",
-      "cron_policy": "daily_force_refresh_slow",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=100"
+      "history_repull": "window_only"
     },
     {
       "dataset": "index_classify",
       "api": "index_classify",
-      "domain": "reference",
-      "frequency": "low_frequency",
       "official_update": "申万行业分类；全量分类，官方未标具体入库时刻。",
-      "cron_policy": "daily_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=181"
+      "history_repull": "window_only"
     },
     {
       "dataset": "index_member_all",
       "api": "index_member_all",
-      "domain": "reference",
-      "frequency": "low_frequency",
       "official_update": "申万行业成分（SW2021，含 is_new=Y/N 两次拉取覆盖已调出成分）；全量数据，官方未标具体入库时刻。",
-      "cron_policy": "daily_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=335"
+      "history_repull": "window_only"
     },
     {
       "dataset": "index_member",
       "api": "index_member",
-      "domain": "reference",
-      "frequency": "frozen_history",
       "official_update": "申万旧版（SW2014）行业成分；旧口径已于 2021-12-13 关闭，历史冻结。",
-      "cron_policy": "download_once_skip_existing",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=182"
+      "history_repull": "window_only"
     },
     {
       "dataset": "index_basic",
       "api": "index_basic",
-      "domain": "reference",
-      "frequency": "low_frequency",
       "official_update": "指数基础信息目录；官方入库时刻未收录，源端单次调用钳制 8000 行，必须分页取全量。",
-      "cron_policy": "daily_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=94"
+      "history_repull": "window_only"
     },
     {
       "dataset": "index_weight",
       "api": "index_weight",
-      "domain": "reference",
-      "frequency": "monthly",
       "official_update": "核心宽基指数月度成分权重；源端单次调用钳制 7000 行，按 index_code×年分页下载。",
-      "cron_policy": "daily_open_year_coverage_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=96"
+      "history_repull": "window_only"
     },
     {
       "dataset": "daily",
       "api": "daily",
-      "domain": "base_research",
-      "frequency": "trade_date",
       "official_update": "交易日每日15:00-16:00之间入库。",
-      "cron_policy": "same_day_evening_recent_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=27"
+      "history_repull": "window_only"
     },
     {
       "dataset": "adj_factor",
       "api": "adj_factor",
-      "domain": "base_research",
-      "frequency": "trade_date",
       "official_update": "盘前09:15-09:20完成当日复权因子入库。",
-      "cron_policy": "same_day_evening_recent_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=28"
+      "history_repull": "window_only"
     },
     {
       "dataset": "daily_basic",
       "api": "daily_basic",
-      "domain": "base_research",
-      "frequency": "trade_date",
       "official_update": "交易日每日15:00-17:00之间更新。",
-      "cron_policy": "same_day_evening_recent_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=32"
+      "history_repull": "window_only"
     },
     {
       "dataset": "stk_limit",
       "api": "stk_limit",
-      "domain": "base_research",
-      "frequency": "trade_date",
       "official_update": "每个交易日08:40左右更新当日涨跌停价格；权限表记为交易日09:00。",
-      "cron_policy": "same_day_evening_recent_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=183"
+      "history_repull": "window_only"
     },
     {
       "dataset": "stk_auction",
       "api": "stk_auction",
-      "domain": "base_research",
-      "frequency": "trade_date",
       "official_update": "交易日09:27-09:29可获取当日最终开盘集合竞价成交；历史从2025-01-16起可用。",
-      "cron_policy": "same_day_poll_0927_then_retry_0931_and_2332_evening_backfill",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=369"
+      "history_repull": "window_only"
     },
     {
       "dataset": "suspend_d",
       "api": "suspend_d",
-      "domain": "base_research",
-      "frequency": "event_driven",
       "official_update": "不定期。",
-      "cron_policy": "same_day_evening_recent_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=214"
+      "history_repull": "window_only"
     },
     {
       "dataset": "limit_list_d",
       "api": "limit_list_d",
-      "domain": "board_trading",
-      "frequency": "trade_date",
       "official_update": "每日涨跌停、炸板数据；官方页面未标具体入库时刻。",
-      "cron_policy": "same_day_evening_recent_force_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=298"
+      "history_repull": "window_only"
     },
     {
       "dataset": "income_vip",
       "api": "income_vip",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "利润表；权限表为全部历史、实时更新。",
-      "cron_policy": "daily_refresh_latest_6_report_periods",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=33"
+      "history_repull": "window_only"
     },
     {
       "dataset": "balancesheet_vip",
       "api": "balancesheet_vip",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "资产负债表；权限表为全部历史、实时更新。",
-      "cron_policy": "daily_refresh_latest_6_report_periods",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=36"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cashflow_vip",
       "api": "cashflow_vip",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "现金流量表；权限表为全部历史、实时更新。",
-      "cron_policy": "daily_refresh_latest_6_report_periods",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=44"
+      "history_repull": "window_only"
     },
     {
       "dataset": "fina_indicator_vip",
       "api": "fina_indicator_vip",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "财务指标；权限表为全部历史、随财报实时更新。",
-      "cron_policy": "daily_refresh_latest_6_report_periods",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=79"
+      "history_repull": "window_only"
     },
     {
       "dataset": "forecast_vip",
       "api": "forecast_vip",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "业绩预告；权限表为全部历史、实时更新。",
-      "cron_policy": "daily_refresh_latest_3_announcement_months",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=45"
+      "history_repull": "window_only"
     },
     {
       "dataset": "express_vip",
       "api": "express_vip",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "业绩快报；权限表为全部历史、实时更新。",
-      "cron_policy": "daily_refresh_latest_3_announcement_months",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=46"
+      "history_repull": "window_only"
     },
     {
       "dataset": "dividend",
       "api": "dividend",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "分红送股；权限表为全部历史、实时更新。",
-      "cron_policy": "daily_refresh_recent_affected_codes_plus_90d_date_probe",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=103"
+      "history_repull": "window_only"
     },
     {
       "dataset": "fina_audit",
       "api": "fina_audit",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "财务审计意见；权限表为全部历史、随财报实时更新。",
-      "cron_policy": "daily_refresh_recent_affected_codes",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=80"
+      "history_repull": "window_only"
     },
     {
       "dataset": "fina_mainbz_vip",
       "api": "fina_mainbz_vip",
-      "domain": "base_research",
-      "frequency": "filing_realtime",
       "official_update": "主营业务构成；权限表为全部历史、随财报实时更新。",
-      "cron_policy": "daily_refresh_recent_affected_codes",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=81"
+      "history_repull": "window_only"
     },
     {
       "dataset": "disclosure_date",
       "api": "disclosure_date",
-      "domain": "base_research",
-      "frequency": "regular",
       "official_update": "财报披露计划；权限表为全部历史、定期更新。",
-      "cron_policy": "daily_refresh_latest_6_report_periods",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=162"
+      "history_repull": "window_only"
     },
     {
       "dataset": "stk_mins_1min_by_date",
       "api": "stk_mins",
-      "domain": "intraday_minutes",
-      "frequency": "trade_date",
       "official_update": "历史分钟数据每天收盘后处理更新，17:00-21:00之间完成。",
-      "cron_policy": "nightly_job_batched_codes_under_daily_request_quota",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=370"
+      "history_repull": "window_only"
     },
     {
       "dataset": "margin",
       "api": "margin",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "融资融券交易汇总；权限表为每日09:00更新。",
-      "cron_policy": "preopen_force_retry_0905_0915_then_audit_0920",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=58"
+      "history_repull": "window_only"
     },
     {
       "dataset": "margin_detail",
       "api": "margin_detail",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "融资融券交易明细；权限表为每日09:00更新。",
-      "cron_policy": "preopen_force_retry_0905_0915_then_audit_0920",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=59"
+      "history_repull": "window_only"
     },
     {
       "dataset": "margin_secs",
       "api": "margin_secs",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "融资融券标的；官方页面标注每天盘前更新。",
-      "cron_policy": "same_day_preopen_force_retry_0903_0913_plus_evening_margin_backfill",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=326"
+      "history_repull": "window_only"
     },
     {
       "dataset": "top10_holders",
       "api": "top10_holders",
-      "domain": "event_flow",
-      "frequency": "event_driven",
       "official_update": "前十大股东（季频，按公告日增量）；披露期更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "on_restatement",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=61"
+      "history_repull": "on_restatement"
     },
     {
       "dataset": "top10_floatholders",
       "api": "top10_floatholders",
-      "domain": "event_flow",
-      "frequency": "event_driven",
       "official_update": "前十大流通股东（季频，按公告日增量）；披露期更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "on_restatement",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=62"
+      "history_repull": "on_restatement"
     },
     {
       "dataset": "pledge_detail",
       "api": "pledge_detail",
-      "domain": "event_flow",
-      "frequency": "event_driven",
       "official_update": "股权质押明细（按公告日增量）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "on_restatement",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=111"
+      "history_repull": "on_restatement"
     },
     {
       "dataset": "stk_surv",
       "api": "stk_surv",
-      "domain": "event_flow",
-      "frequency": "event_driven",
       "official_update": "机构调研记录；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=275"
+      "history_repull": "window_only"
     },
     {
       "dataset": "new_share",
       "api": "new_share",
-      "domain": "event_flow",
-      "frequency": "event_driven",
       "official_update": "IPO 新股列表（按上市日）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=123"
+      "history_repull": "window_only"
     },
     {
       "dataset": "broker_recommend",
       "api": "broker_recommend",
-      "domain": "macro",
-      "frequency": "event_driven",
       "official_update": "券商月度金股组合；每月初更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=337"
+      "history_repull": "window_only"
     },
     {
       "dataset": "moneyflow",
       "api": "moneyflow",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "个股资金流向；权限表为交易日19:00更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=170"
+      "history_repull": "window_only"
     },
     {
       "dataset": "moneyflow_dc",
       "api": "moneyflow_dc",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "东财个股资金流向；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=339"
+      "history_repull": "window_only"
     },
     {
       "dataset": "moneyflow_ths",
       "api": "moneyflow_ths",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "同花顺个股资金流向；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=344"
+      "history_repull": "window_only"
     },
     {
       "dataset": "moneyflow_ind_dc",
       "api": "moneyflow_ind_dc",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "东财行业/概念板块资金流向；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=343"
+      "history_repull": "window_only"
     },
     {
       "dataset": "moneyflow_ind_ths",
       "api": "moneyflow_ind_ths",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "同花顺行业资金流向；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=341"
+      "history_repull": "window_only"
     },
     {
       "dataset": "moneyflow_cnt_ths",
       "api": "moneyflow_cnt_ths",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "同花顺概念板块资金流向；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=342"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cyq_perf",
       "api": "cyq_perf",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "每日筹码分布汇总（成本分位/获利盘）；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=293"
+      "history_repull": "window_only"
     },
     {
       "dataset": "bak_daily",
       "api": "bak_daily",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "备用日行情（31 派生列）；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=255"
+      "history_repull": "window_only"
     },
     {
       "dataset": "stk_holdernumber",
       "api": "stk_holdernumber",
-      "domain": "event_flow",
-      "frequency": "event_driven",
       "official_update": "股东人数；权限表为不定期更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "on_restatement",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=166"
+      "history_repull": "on_restatement"
     },
     {
       "dataset": "stk_holdertrade",
       "api": "stk_holdertrade",
-      "domain": "event_flow",
-      "frequency": "event_driven",
       "official_update": "股东增减持；权限表为交易日19:00更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "on_restatement",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=175"
+      "history_repull": "on_restatement"
     },
     {
       "dataset": "repurchase",
       "api": "repurchase",
-      "domain": "event_flow",
-      "frequency": "event_driven",
       "official_update": "股票回购；权限表为每日定时更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "on_restatement",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=124"
+      "history_repull": "on_restatement"
     },
     {
       "dataset": "share_float_complete",
       "api": "share_float",
-      "domain": "event_flow",
-      "frequency": "regular",
       "official_update": "限售股解禁；权限表为定期更新。",
-      "cron_policy": "daily_merge_recent_into_canonical",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=160"
+      "history_repull": "window_only"
     },
     {
       "dataset": "block_trade",
       "api": "block_trade",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "大宗交易；权限表为每日21:00更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=161"
+      "history_repull": "window_only"
     },
     {
       "dataset": "intraday_flow",
-      "derived_from": "stk_mins_1min_by_date",
-      "builder": "scripts/data/build_minute_derived.py",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "日频订单流（派生）；本地派生表，没有供应商接口和官方入库时刻；构建在分钟数据落地之后运行。",
-      "cron_policy": "derived_build_after_nightly_minute_job",
       "history_repull": "window_only"
     },
     {
       "dataset": "intraday_stats",
-      "derived_from": "stk_mins_1min_by_date",
-      "builder": "scripts/data/build_minute_derived.py",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "日内收益统计（派生）；本地派生表，没有供应商接口和官方入库时刻；与日频订单流同一构建，在分钟数据落地之后运行。",
-      "cron_policy": "derived_build_after_nightly_minute_job",
       "history_repull": "window_only"
     },
     {
       "dataset": "intraday_bars_5min",
-      "derived_from": "stk_mins_1min_by_date",
-      "builder": "scripts/data/build_minute_derived.py",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "5 分钟线（派生）；本地派生表，由当日 1 分钟线聚合，没有供应商接口和官方入库时刻；与日频订单流同一构建，在分钟数据落地之后运行。",
-      "cron_policy": "derived_build_after_nightly_minute_job",
       "history_repull": "window_only"
     },
     {
       "dataset": "intraday_bars_30min",
-      "derived_from": "stk_mins_1min_by_date",
-      "builder": "scripts/data/build_minute_derived.py",
-      "domain": "event_flow",
-      "frequency": "trade_date",
       "official_update": "30 分钟线（派生）；本地派生表，由当日 1 分钟线聚合，没有供应商接口和官方入库时刻；与日频订单流同一构建，在分钟数据落地之后运行。",
-      "cron_policy": "derived_build_after_nightly_minute_job",
       "history_repull": "window_only"
     },
     {
       "dataset": "kpl_list",
       "api": "kpl_list",
-      "domain": "board_trading",
-      "frequency": "trade_date",
       "official_update": "开盘啦榜单数据；官方页面标注次日08:30更新。",
-      "cron_policy": "next_morning_force_refresh_0850",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=347"
+      "history_repull": "window_only"
     },
     {
       "dataset": "ths_daily",
       "api": "ths_daily",
-      "domain": "macro",
-      "frequency": "trade_date",
       "official_update": "同花顺概念/行业指数日行情；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=260"
+      "history_repull": "window_only"
     },
     {
       "dataset": "limit_step",
       "api": "limit_step",
-      "domain": "board_trading",
-      "frequency": "trade_date",
       "official_update": "涨停股票连板天梯；官方页面未标具体入库时刻。",
-      "cron_policy": "evening_update_plus_preopen_board_force",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=356"
+      "history_repull": "window_only"
     },
     {
       "dataset": "limit_cpt_list",
       "api": "limit_cpt_list",
-      "domain": "board_trading",
-      "frequency": "trade_date",
       "official_update": "涨停最强板块统计；官方页面未标具体入库时刻。",
-      "cron_policy": "evening_update_plus_preopen_board_force",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=357"
+      "history_repull": "window_only"
     },
     {
       "dataset": "limit_list_ths",
       "api": "limit_list_ths",
-      "domain": "board_trading",
-      "frequency": "trade_date",
       "official_update": "同花顺涨跌停榜单；历史从20231101开始，增量每天16:00左右更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=355"
+      "history_repull": "window_only"
     },
     {
       "dataset": "top_list",
       "api": "top_list",
-      "domain": "board_trading",
-      "frequency": "trade_date",
       "official_update": "龙虎榜每日明细；权限表为每日20:00更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=106"
+      "history_repull": "window_only"
     },
     {
       "dataset": "top_inst",
       "api": "top_inst",
-      "domain": "board_trading",
-      "frequency": "trade_date",
       "official_update": "龙虎榜机构明细；权限表为每日20:00更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=107"
+      "history_repull": "window_only"
     },
     {
       "dataset": "hm_list",
       "api": "hm_list",
-      "domain": "board_trading",
-      "frequency": "low_frequency",
       "official_update": "市场游资名录；低频参考表，官方未标具体入库时刻。",
-      "cron_policy": "daily_full_refresh",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=311"
+      "history_repull": "window_only"
     },
     {
       "dataset": "hm_detail",
       "api": "hm_detail",
-      "domain": "board_trading",
-      "frequency": "trade_date",
       "official_update": "游资交易每日明细；数据开始于2022年8月，官方页面未标具体入库时刻。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=312"
+      "history_repull": "window_only"
     },
     {
       "dataset": "ths_hot",
       "api": "ths_hot",
-      "domain": "board_trading",
-      "frequency": "intraday_and_evening",
       "official_update": "同花顺热榜；每日盘中提取4次、收盘后4次，最晚22:00/22:30附近。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=320"
+      "history_repull": "window_only"
     },
     {
       "dataset": "dc_hot",
       "api": "dc_hot",
-      "domain": "board_trading",
-      "frequency": "intraday_and_evening",
       "official_update": "东方财富热榜；每日盘中提取4次、收盘后4次，最晚22:00/22:30附近。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=321"
+      "history_repull": "window_only"
     },
     {
       "dataset": "irm_qa_sh",
       "api": "irm_qa_sh",
-      "domain": "text_evidence",
-      "frequency": "trade_date",
       "official_update": "上证e互动董秘问答；随发布滚动更新。中转权限 2026-09-10 失效，经官方服务以 TUSHARE_TOKEN_TMP 拉取（cn_nightly_text_full）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=366"
+      "history_repull": "window_only"
     },
     {
       "dataset": "irm_qa_sz",
       "api": "irm_qa_sz",
-      "domain": "text_evidence",
-      "frequency": "trade_date",
       "official_update": "深交所互动易董秘问答；随发布滚动更新。中转权限 2026-09-10 失效，经官方服务以 TUSHARE_TOKEN_TMP 拉取（cn_nightly_text_full）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=367"
+      "history_repull": "window_only"
     },
     {
       "dataset": "anns_d",
       "api": "anns_d",
-      "domain": "text_evidence",
-      "frequency": "event_driven",
       "official_update": "全量公告；官方页面提供发布时间字段rec_time，未标固定入库时刻。中转权限 2026-09-10 失效后，自 2026-10-06 起经官方服务以 TUSHARE_TOKEN_TMP 拉取（cn_nightly_anns_full）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=176"
+      "history_repull": "window_only"
     },
     {
       "dataset": "major_news",
       "api": "major_news",
-      "domain": "text_evidence",
-      "frequency": "near_realtime",
       "official_update": "新闻通讯；官方页面提供pub_time，未标固定入库时刻。中转仅有 40 次/天赠送试用额度，经官方服务以 TUSHARE_TOKEN_TMP 拉取（cn_nightly_text_full）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=195"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cctv_news",
       "api": "cctv_news",
-      "domain": "text_evidence",
-      "frequency": "daily",
       "official_update": "新闻联播文字稿；按日期提取，官方未标具体入库时刻。中转权限 2026-09-10 失效，经官方服务以 TUSHARE_TOKEN_TMP 拉取（cn_nightly_text_full）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=154"
+      "history_repull": "window_only"
     },
     {
       "dataset": "npr",
       "api": "npr",
-      "domain": "text_evidence",
-      "frequency": "event_driven",
       "official_update": "国家政策法规库；官方页面提供pubtime，未标固定入库时刻。中转权限 2026-09-10 失效，经官方服务以 TUSHARE_TOKEN_TMP 拉取（cn_nightly_text_full）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=406"
+      "history_repull": "window_only"
     },
     {
       "dataset": "research_report",
       "api": "research_report",
-      "domain": "text_evidence",
-      "frequency": "daily",
       "official_update": "券商研究报告；增量每天两次更新。中转权限 2026-09-10 失效，经官方服务以 TUSHARE_TOKEN_TMP 拉取（cn_nightly_text_full）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=415"
+      "history_repull": "window_only"
     },
     {
       "dataset": "report_rc",
       "api": "report_rc",
-      "domain": "text_evidence",
-      "frequency": "daily",
       "official_update": "卖方盈利预测；每天19:00-22:00更新当日数据。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=292"
+      "history_repull": "window_only"
     },
     {
       "dataset": "news",
       "api": "news",
-      "domain": "text_evidence",
-      "frequency": "near_realtime",
       "official_update": "新闻快讯；官方页面提供datetime，未标固定入库时刻。中转权限 2026-09-10 失效，经官方服务以 TUSHARE_TOKEN_TMP 拉取（cn_nightly_text_full）。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://www.tushare.pro/document/41?doc_id=143"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cn_schedule",
       "api": "cn_schedule",
-      "domain": "macro_context",
-      "frequency": "monthly",
       "official_update": "中国经济数据发布日程；持续更新中。",
-      "cron_policy": "daily_refresh_current_month",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=461"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cn_gdp",
       "api": "cn_gdp",
-      "domain": "macro_context",
-      "frequency": "quarterly",
       "official_update": "GDP；官方页面未标固定入库时刻，按国家统计局发布节奏。",
-      "cron_policy": "daily_skip_existing_and_refresh_open_periods",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=227"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cn_cpi",
       "api": "cn_cpi",
-      "domain": "macro_context",
-      "frequency": "monthly",
       "official_update": "CPI；官方页面未标固定入库时刻，按统计数据发布节奏。",
-      "cron_policy": "daily_skip_existing_and_refresh_open_months",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=228"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cn_ppi",
       "api": "cn_ppi",
-      "domain": "macro_context",
-      "frequency": "monthly",
       "official_update": "PPI；官方页面未标固定入库时刻，按统计数据发布节奏。",
-      "cron_policy": "daily_skip_existing_and_refresh_open_months",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=229"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cn_pmi",
       "api": "cn_pmi",
-      "domain": "macro_context",
-      "frequency": "monthly",
       "official_update": "PMI；官方页面未标固定入库时刻，按统计数据发布节奏。",
-      "cron_policy": "daily_skip_existing_and_refresh_open_months",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=325"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cn_m",
       "api": "cn_m",
-      "domain": "macro_context",
-      "frequency": "monthly",
       "official_update": "货币供应量；官方页面未标固定入库时刻，按央行发布节奏。",
-      "cron_policy": "daily_skip_existing_and_refresh_open_months",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=242"
+      "history_repull": "window_only"
     },
     {
       "dataset": "sf_month",
       "api": "sf_month",
-      "domain": "macro_context",
-      "frequency": "monthly",
       "official_update": "社会融资规模；官方页面未标固定入库时刻，按央行发布节奏。",
-      "cron_policy": "daily_skip_existing_and_refresh_open_months",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=310"
+      "history_repull": "window_only"
     },
     {
       "dataset": "shibor",
       "api": "shibor",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "SHIBOR利率；权限表为每日12:00。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=202"
+      "history_repull": "window_only"
     },
     {
       "dataset": "shibor_quote",
       "api": "shibor_quote",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "SHIBOR报价；权限表为每日12:00。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=203"
+      "history_repull": "window_only"
     },
     {
       "dataset": "shibor_lpr",
       "api": "shibor_lpr",
-      "domain": "macro_context",
-      "frequency": "daily_or_monthly",
       "official_update": "LPR贷款基础利率；权限表为每日12:00。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=151"
+      "history_repull": "window_only"
     },
     {
       "dataset": "repo_daily",
       "api": "repo_daily",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "债券回购日行情；官方页面未标具体入库时刻。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=256"
+      "history_repull": "window_only"
     },
     {
       "dataset": "us_tycr",
       "api": "us_tycr",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "美国国债收益率曲线；官方页面未标具体入库时刻。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=218"
+      "history_repull": "window_only"
     },
     {
       "dataset": "us_trycr",
       "api": "us_trycr",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "美国实际收益率曲线；官方页面未标具体入库时刻。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=219"
+      "history_repull": "window_only"
     },
     {
       "dataset": "us_tbr",
       "api": "us_tbr",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "美国国债短期利率；官方页面未标具体入库时刻。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=220"
+      "history_repull": "window_only"
     },
     {
       "dataset": "us_tltr",
       "api": "us_tltr",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "美国长期国债利率；官方页面未标具体入库时刻。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=222"
+      "history_repull": "window_only"
     },
     {
       "dataset": "index_daily",
       "api": "index_daily",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "A股核心宽基指数日线（上证指数/上证50/沪深300/中证500/中证1000/创业板指/科创50）；收盘后官方发布。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=95"
+      "history_repull": "window_only"
     },
     {
       "dataset": "index_dailybasic",
       "api": "index_dailybasic",
-      "domain": "macro",
-      "frequency": "trade_date",
       "official_update": "重要指数每日估值指标；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=128"
+      "history_repull": "window_only"
     },
     {
       "dataset": "sw_daily",
       "api": "sw_daily",
-      "domain": "macro",
-      "frequency": "trade_date",
       "official_update": "申万行业指数日行情；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=311"
+      "history_repull": "window_only"
     },
     {
       "dataset": "ci_daily",
       "api": "ci_daily",
-      "domain": "macro",
-      "frequency": "trade_date",
       "official_update": "中信行业指数日行情；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=310"
+      "history_repull": "window_only"
     },
     {
       "dataset": "daily_info",
       "api": "daily_info",
-      "domain": "macro",
-      "frequency": "trade_date",
       "official_update": "沪深市场每日交易统计；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=215"
+      "history_repull": "window_only"
     },
     {
       "dataset": "sz_daily_info",
       "api": "sz_daily_info",
-      "domain": "macro",
-      "frequency": "trade_date",
       "official_update": "深圳市场每日交易概况；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=278"
+      "history_repull": "window_only"
     },
     {
       "dataset": "moneyflow_mkt_dc",
       "api": "moneyflow_mkt_dc",
-      "domain": "macro",
-      "frequency": "trade_date",
       "official_update": "东财全市场资金流向；盘后更新。",
-      "cron_policy": "evening_open_window_force_refresh_with_revision_ledger",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=345"
+      "history_repull": "window_only"
     },
     {
       "dataset": "index_global",
       "api": "index_global",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "全球指数日线；官方页面未标具体入库时刻。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=211"
+      "history_repull": "window_only"
     },
     {
       "dataset": "fx_daily",
       "api": "fx_daily",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "外汇日线；官方页面说明交易日期为GMT，未标具体入库时刻。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=179"
+      "history_repull": "window_only"
     },
     {
       "dataset": "eco_cal",
       "api": "eco_cal",
-      "domain": "macro_context",
-      "frequency": "event_driven",
       "official_update": "全球财经日历；包括经济事件数据更新，官方未标固定入库时刻。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=233"
+      "history_repull": "window_only"
     },
     {
       "dataset": "fut_basic",
       "api": "fut_basic",
-      "domain": "macro_context",
-      "frequency": "static",
       "official_update": "期货合约注册表（六所整表刷新）；随晚间滚动更新重拉。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=135"
+      "history_repull": "window_only"
     },
     {
       "dataset": "fut_mapping",
       "api": "fut_mapping",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "期货主力连续合约映射；每日盘后更新。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=189"
+      "history_repull": "window_only"
     },
     {
       "dataset": "fut_daily",
       "api": "fut_daily",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "期货日线行情（全市场，股指期货基差输入）；交易所结算后发布。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=138"
+      "history_repull": "window_only"
     },
     {
       "dataset": "opt_basic",
       "api": "opt_basic",
-      "domain": "macro_context",
-      "frequency": "static",
       "official_update": "期权合约注册表（限SSE/SZSE/CFFEX）；随晚间滚动更新重拉。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=158"
+      "history_repull": "window_only"
     },
     {
       "dataset": "opt_daily",
       "api": "opt_daily",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "期权日线行情（限SSE/SZSE/CFFEX，PCR/IV输入）；交易所结算后发布。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=159"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cb_basic",
       "api": "cb_basic",
-      "domain": "macro_context",
-      "frequency": "static",
       "official_update": "可转债注册表（当前状态表，历史回测禁用可变字段）；随晚间滚动更新重拉。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=185"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cb_daily",
       "api": "cb_daily",
-      "domain": "macro_context",
-      "frequency": "daily",
       "official_update": "可转债日线（含转股价值与溢价率）；收盘后发布。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=187"
+      "history_repull": "window_only"
     },
     {
       "dataset": "cb_call",
       "api": "cb_call",
-      "domain": "macro_context",
-      "frequency": "event",
       "official_update": "可转债赎回公告（强赎/到期阶梯）；公告驱动，晚间披露为主。",
-      "cron_policy": "evening_rolling_update",
-      "history_repull": "window_only",
-      "doc_ref": "https://tushare.pro/document/2?doc_id=269"
+      "history_repull": "window_only"
     }
   ]
 }

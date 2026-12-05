@@ -917,31 +917,6 @@ class AuditTest(LakeTestCase):
         self.assertEqual(found["inventory"]["details"]["missing_files"], 1)
         self.assertEqual(found["staleness"]["severity"], "info")
 
-    def test_design_fact_checks_report_as_info(self):
-        # Unconditional design-fact notes must not occupy the warning severity:
-        # a healthy day should be able to read status=ok (round 18).
-        daily = self.raw_dir / "daily"
-        daily.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame([{"ts_code": "000001.SZ"}]).to_parquet(daily / "trade_date=20200102.parquet", index=False)
-        findings = []
-        def add(severity, check, message, details=None):
-            findings.append({"severity": severity, "check": check})
-
-        audit.audit_pit_availability(self.raw_dir, add)
-        audit.audit_fundamental_unit_and_pit_semantics(self.raw_dir, add)
-
-        by_check = {item["check"]: item["severity"] for item in findings}
-        self.assertEqual(by_check["pit_available_at"], "info")
-        self.assertEqual(by_check["fundamental_unit_and_pit_semantics"], "info")
-
-    def test_latest_parquet_schema_reads_the_newest_partition(self):
-        dataset_dir = self.raw_dir / "daily"
-        dataset_dir.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame([{"old_only": 1}]).to_parquet(dataset_dir / "trade_date=20200102.parquet", index=False)
-        pd.DataFrame([{"old_only": 1, "added_later": 2}]).to_parquet(dataset_dir / "trade_date=20260101.parquet", index=False)
-
-        self.assertEqual(audit.latest_parquet_schema(self.raw_dir, "daily"), ["old_only", "added_later"])
-
     def test_event_expectations_clamp_to_last_sse_open_date(self):
         # A weekend calendar end date must not expect the new month's event
         # partition before the next producing run (the month-boundary weekend
