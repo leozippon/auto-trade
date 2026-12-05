@@ -14,7 +14,7 @@ from autotrade.environment.data import (
     month_aligned_replace_window,
 )
 from autotrade.environment.data.auction import (
-    AuctionCorrectionConfig,
+    AUCTION_CORRECTION_FACTORS,
     apply_open_auction_correction,
     is_open_auction_time,
     market_bucket,
@@ -78,33 +78,25 @@ class AuctionCorrectionTest(unittest.TestCase):
             index=[9, 7, 5, 3, 1, -1, -3],
         )
         original = frame.copy(deep=True)
-        config = AuctionCorrectionConfig(
-            volume_factors={"sz_main_00": 0.5, "sh_main_60": 0.25, "other": 0.9},
-            amount_factors={"sz_main_00": 0.75, "bj": 0.1, "other": 0.8},
-        )
 
-        out = apply_open_auction_correction(frame, config)
+        out = apply_open_auction_correction(frame)
 
         expected_buckets = frame["ts_code"].map(market_bucket)
         expected_open = frame["trade_time"].map(is_open_auction_time)
-        expected_vol_factors = pd.Series(
-            [config.volume_factors.get(bucket, 1.0) if opened else 1.0 for bucket, opened in zip(expected_buckets, expected_open)],
-            index=frame.index,
-        )
-        expected_amount_factors = pd.Series(
-            [config.amount_factors.get(bucket, 1.0) if opened else 1.0 for bucket, opened in zip(expected_buckets, expected_open)],
+        expected_factors = pd.Series(
+            [AUCTION_CORRECTION_FACTORS.get(bucket, 1.0) if opened else 1.0 for bucket, opened in zip(expected_buckets, expected_open)],
             index=frame.index,
         )
         pd.testing.assert_frame_equal(frame, original)
         pd.testing.assert_series_equal(out["auction_market_bucket"], expected_buckets, check_names=False)
         pd.testing.assert_series_equal(out["auction_open_bar"], expected_open.astype(bool), check_names=False)
-        pd.testing.assert_series_equal(out["auction_vol_correction_factor"], expected_vol_factors, check_names=False)
-        pd.testing.assert_series_equal(out["auction_amount_correction_factor"], expected_amount_factors, check_names=False)
+        pd.testing.assert_series_equal(out["auction_vol_correction_factor"], expected_factors, check_names=False)
+        pd.testing.assert_series_equal(out["auction_amount_correction_factor"], expected_factors, check_names=False)
         pd.testing.assert_series_equal(
-            out["vol_pit"], pd.to_numeric(frame["vol"], errors="coerce") * expected_vol_factors, check_names=False
+            out["vol_pit"], pd.to_numeric(frame["vol"], errors="coerce") * expected_factors, check_names=False
         )
         pd.testing.assert_series_equal(
-            out["amount_pit"], pd.to_numeric(frame["amount"], errors="coerce") * expected_amount_factors, check_names=False
+            out["amount_pit"], pd.to_numeric(frame["amount"], errors="coerce") * expected_factors, check_names=False
         )
 
 

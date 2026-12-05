@@ -25,14 +25,13 @@ import os
 import shutil
 import uuid
 from collections.abc import Iterable, Mapping
-from datetime import datetime, time
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from autotrade.common.records import read_json_object
-from autotrade.common.time import CN_TZ
 from autotrade.data_sources.tushare.cron_update import DEFAULT_CONFIG
 from autotrade.environment.data.contracts import (
     PIT_EVENT_NODE,
@@ -45,6 +44,7 @@ from autotrade.environment.data.snapshot import (
     SnapshotBuilder,
     SnapshotConfig,
     load_snapshot_manifest,
+    names_as_of,
 )
 from autotrade.environment.delisting import DelistingTable
 from autotrade.environment.replay.engine import StrategyDataView
@@ -146,7 +146,7 @@ class BookPITData:
                 _remove_tree(entry)
         self.sessions = tuple(load_sse_trading_days(provider.release.raw_dir))
         self.release_end = provider.trading_days[-1]
-        self._names = SnapshotBuilder(provider.release.raw_dir, fundamental_events_root)
+        self._namechange = Path(provider.release.raw_dir) / "namechange" / "namechange.parquet"
         prior = [day for day in self.sessions if day < trade_date]
         if prior and self.release_end < prior[-1]:
             # Checked before the views are built: a late morning must not spend
@@ -231,7 +231,7 @@ class BookPITData:
         if not wanted:
             return {}
         prior = max(day for day in self.sessions if day < before)
-        current = self._names._names_as_of(datetime.combine(pd.Timestamp(prior).date(), time(23, 59, 59), tzinfo=CN_TZ))
+        current = names_as_of(pd.read_parquet(self._namechange), prior)
         names = dict(zip(current["ts_code"].astype(str), current["name"].astype(str), strict=True))
         floor = (pd.Timestamp(before) - pd.Timedelta(days=45)).strftime("%Y%m%d")
         history = pd.read_parquet(self.snapshot_dir / "daily.parquet", columns=["ts_code", "trade_date", "close"])

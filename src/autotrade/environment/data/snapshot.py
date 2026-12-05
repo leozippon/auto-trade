@@ -45,12 +45,14 @@ from autotrade.common.time import CN_TZ, utc_now
 from autotrade.environment.broker_core import BOARDS, board_of
 from autotrade.environment.data import PITDataStore, default_tushare_contracts
 from autotrade.environment.data.auction import (
+    AUCTION_CORRECTION_FACTORS,
     AUCTION_CORRECTION_RULE_ID,
-    AuctionCorrectionConfig,
     apply_open_auction_correction,
 )
 from autotrade.environment.data.contracts import (
     BOARD_TRADING_DATASETS,
+    DOMAIN_REPORT_TYPES,
+    DOMAIN_STATUS_FILES,
     FUNDAMENTAL_EVENT_DATASETS,
     MACRO_DATASET_CONTRACTS,
     SELECTABLE_DATASETS,
@@ -74,20 +76,6 @@ from autotrade.environment.data.pit import (
     yyyymmdd,
 )
 from autotrade.environment.data.quality import read_quality_report
-from autotrade.environment.data.research_release import (
-    DOMAIN_REPORT_TYPES,
-    DOMAIN_STATUS_FILES,
-)
-from autotrade.environment.data.summary import (
-    DATE_COLUMNS as PROFILE_DATE_COLUMNS,
-)
-from autotrade.environment.data.summary import (
-    NULL_COUNT_COLUMNS as PROFILE_NULL_COLUMNS,
-)
-from autotrade.environment.data.summary import (
-    iter_column_statistics,
-    scalar_to_text,
-)
 from autotrade.environment.data.units import (
     normalize_auction_units,
     normalize_daily_units,
@@ -171,8 +159,8 @@ FORWARD_EVENT_DATE_COLUMNS = {"share_float_complete": "float_date"}
 # capture pipeline landed it on time, and historical multi-day gaps were our
 # own script defects, not source unavailability — the user's explicit
 # decision is to backtest against the corrected world rather than replicate
-# pipeline outages. Observed landing times stay recorded in the sidecars as
-# operational evidence; they no longer influence visibility.
+# pipeline outages. Observed landing times stay in the sidecars as
+# operational evidence only.
 _AUCTION_PUBLISH_CLOCK = "09:29:00"
 # Columns that must never enter frozen research inputs. The raw lake keeps
 # them and the unit registry still classifies them for the data audit; they
@@ -609,7 +597,7 @@ class SnapshotBuilder:
         self,
         decision_time: datetime,
         output_dir: str | Path,
-        config: SnapshotConfig | None = None,
+        config: SnapshotConfig,
     ) -> dict[str, object]:
         with self._raw_lake_guard() as raw_generation:
             manifest = self._build_decision_snapshot_impl(
@@ -624,10 +612,9 @@ class SnapshotBuilder:
         self,
         decision_time: datetime,
         output_dir: str | Path,
-        config: SnapshotConfig | None,
+        config: SnapshotConfig,
         raw_generation: dict[str, object] | None,
     ) -> dict[str, object]:
-        config = config or SnapshotConfig()
         decision_time = decision_time if decision_time.tzinfo else decision_time.replace(tzinfo=CN_TZ)
         decision_time = decision_time.astimezone(CN_TZ)
         daily_window_start = config.window_start_for(decision_time, "daily")
@@ -727,10 +714,13 @@ class SnapshotBuilder:
 
         def build_events(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
             started = time.perf_counter()
-            events, meta = self._build_events_domain(
+            # Cold-built from the release for every decision: an earlier
+            # decision's rows would miss revisions that kept their available_at.
+            events, meta = self._build_available_at_domain(
                 config.events_datasets,
                 decision_time,
                 events_window_start,
+                forward_events=True,
                 screen=screened,
             )
             meta = {**meta, "rows": len(events)}
@@ -820,9 +810,8 @@ class SnapshotBuilder:
             "raw_generation": _raw_generation_identity(raw_generation),
             "build_profile": {
                 "total_seconds": round(time.perf_counter() - total_started, 3),
-                "domains": _profile_timings(profiles),
+                "domains": profiles,
             },
-            "data_profile": {"files": profiles},
         }
         # Every column in every written file must classify in the unit
         # registry before the snapshot becomes consumable.
@@ -847,8 +836,7 @@ class SnapshotBuilder:
         ("intraday_1min", DOMAIN_STATUS_FILES["intraday_1min"], True),
         # Raw financial data is input-critical only when fundamentals are
         # enabled: its completeness is enforced nowhere else (the PIT index
-        # gate audits the derived tree), and before the core/finance split a
-        # raw-finance error hard-failed every experiment via the daily gate.
+        # gate audits the derived tree).
         ("fundamentals_raw", DOMAIN_STATUS_FILES["fundamentals_raw"], True),
         ("events", DOMAIN_STATUS_FILES["events"], False),
         ("board_trading", DOMAIN_STATUS_FILES["board_trading"], False),
@@ -982,8 +970,8 @@ class SnapshotBuilder:
         output_dir: str | Path,
         *,
         label: str,
-        config: SnapshotConfig | None = None,
-        available_from: datetime | None = None,
+        config: SnapshotConfig,
+        available_from: datetime,
     ) -> dict[str, object]:
         """Replay region data: daily bars plus the events/text/minutes/macro/
         fundamentals published inside the period, every domain carrying row-level
@@ -1009,36 +997,30 @@ class SnapshotBuilder:
         end_date: str,
         output_dir: str | Path,
         label: str,
-        config: SnapshotConfig | None,
+        config: SnapshotConfig,
         raw_generation: dict[str, object] | None,
-        available_from: datetime | None = None,
+        available_from: datetime,
     ) -> dict[str, object]:
-        config = config or SnapshotConfig()
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         start_key, end_key = yyyymmdd(start_date), yyyymmdd(end_date)
-        period_start = pd.Timestamp(start_key, tz=CN_TZ)
         period_end = pd.Timestamp(end_key, tz=CN_TZ) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
-        anchor = pd.Timestamp(available_from) if available_from is not None else None
-        if anchor is not None and anchor.tzinfo is None:
+        anchor = pd.Timestamp(available_from)
+        if anchor.tzinfo is None:
             anchor = anchor.tz_localize(CN_TZ)
         # Availability floor for the published-inside-the-period domains:
         # strictly after the anchor. The decision snapshot already carries
         # every row with available_at <= anchor and the Timeview unions it
         # with this slot, so an inclusive floor published every anchor-stamped
         # row twice.
-        window_floor = anchor + pd.Timedelta(nanoseconds=1) if anchor is not None else period_start
+        window_floor = anchor + pd.Timedelta(nanoseconds=1)
         domains: dict[str, dict[str, object]] = {}
         profiles: dict[str, dict[str, object]] = {}
         total_started = time.perf_counter()
 
         # Same screened set the agent's decision snapshot used: anchored strictly
         # BEFORE the period, frozen across it (no intra-period re-screening).
-        screen_anchor = (
-            anchor.to_pydatetime() if anchor is not None
-            else period_start.to_pydatetime() - timedelta(seconds=1)
-        )
-        screened = self._screened_codes(screen_anchor, config) if config.screening_active() else None
+        screened = self._screened_codes(anchor.to_pydatetime(), config)
 
         def build_daily(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
             started = time.perf_counter()
@@ -1201,14 +1183,13 @@ class SnapshotBuilder:
             "created_at": utc_now("auto"),
             "period_start": start_key,
             "period_end": end_key,
-            "available_from": anchor.isoformat() if anchor is not None else None,
+            "available_from": anchor.isoformat(),
             "domains": domains,
             "raw_generation": _raw_generation_identity(raw_generation),
             "build_profile": {
                 "total_seconds": round(time.perf_counter() - total_started, 3),
-                "domains": _profile_timings(profiles),
+                "domains": profiles,
             },
-            "data_profile": {"files": profiles},
         }
         # Every column in every written file must classify in the unit
         # registry before the snapshot becomes consumable.
@@ -1316,12 +1297,9 @@ class SnapshotBuilder:
                 no_trade_rows=int(no_trade.sum()),
             )
             auction["session"] = "open"
-            availability = {
-                trade_date: self._auction_partition_availability(trade_date)
-                for trade_date in auction["trade_date"].astype(str).unique()
-            }
-            auction["available_at"] = [availability[str(day)][0] for day in auction["trade_date"]]
-            auction["available_at_rule"] = [availability[str(day)][1] for day in auction["trade_date"]]
+            day = auction["trade_date"].astype(str)
+            auction["available_at"] = day.str[:4] + "-" + day.str[4:6] + "-" + day.str[6:] + f"T{_AUCTION_PUBLISH_CLOCK}+08:00"
+            auction["available_at_rule"] = "official:latest_publish_time"
             # Quantities typed as the empty payload types them: a window whose
             # raw partitions hold no null reads ``vol`` as int64, and an int64
             # slot beside a double one cannot merge into one as-of part.
@@ -1344,14 +1322,6 @@ class SnapshotBuilder:
             metadata["coverage_start"] = visible_dates[0]
             metadata["coverage_end"] = visible_dates[-1]
         return auction, metadata
-
-    def _auction_partition_availability(self, trade_date: str) -> tuple[str, str]:
-        # See _AUCTION_PUBLISH_CLOCK: one official-publication constant for
-        # every partition, whatever the sidecar's landing evidence says.
-        return (
-            f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:]}T{_AUCTION_PUBLISH_CLOCK}+08:00",
-            "official:latest_publish_time",
-        )
 
     _CORPORATE_ACTION_COLUMNS = (
         "ts_code", "ex_date", "record_date", "pay_date", "div_listdate",
@@ -1485,12 +1455,11 @@ class SnapshotBuilder:
     ) -> tuple[dict[str, object], dict[str, object]]:
         """Prefetch daily transforms and append them in source order.
 
-        The prior replay path retained every daily frame and a second full
-        concatenated frame before writing.  Daily Parquet row groups preserve
-        the same single-file consumer contract.  A bounded pool overlaps source
-        reads, screening and auction correction; one writer still consumes the
-        transformed frames in sorted partition order, bounding working memory
-        to the prefetch window plus Arrow's write buffers.
+        Each daily partition becomes one row group of the single output file. A
+        bounded pool overlaps source reads, screening and auction correction;
+        one writer consumes the transformed frames in sorted partition order,
+        bounding working memory to the prefetch window plus Arrow's write
+        buffers.
         """
         paths = self._minute_partition_paths(start_key, end_key)
         tmp = output_path.with_suffix(output_path.suffix + ".tmp")
@@ -1499,7 +1468,6 @@ class SnapshotBuilder:
         schema: pa.Schema | None = None
         empty_template: pd.DataFrame | None = None
         rows = 0
-        columns: list[str] = []
         build_seconds = 0.0
         write_seconds = 0.0
 
@@ -1547,7 +1515,6 @@ class SnapshotBuilder:
                                 table = pa.Table.from_pandas(frame, preserve_index=False)
                                 if writer is None:
                                     schema = table.schema
-                                    columns = list(frame.columns)
                                     writer = pq.ParquetWriter(tmp, schema, compression="snappy")
                                 elif not table.schema.equals(schema, check_metadata=False):
                                     try:
@@ -1582,16 +1549,9 @@ class SnapshotBuilder:
             writer = None
             tmp.replace(output_path)
             write_seconds += time.perf_counter() - started
-            profile = _parquet_file_profile(
-                output_path,
-                rows=rows,
-                columns=columns,
-                build_seconds=build_seconds,
-                write_seconds=write_seconds,
-            )
             return (
                 {"rows": rows, "datasets": ["stk_mins_1min_by_date"], "files": len(paths)},
-                profile,
+                _build_timings(build_seconds, write_seconds),
             )
         finally:
             if writer is not None:
@@ -1619,7 +1579,6 @@ class SnapshotBuilder:
             "coverage_start": visible_dates[0],
             "coverage_end": visible_dates[-1],
             "trade_dates": visible_dates,
-            "visible_trade_dates_by_dataset": visible_by_dataset,
             "units": "unit_contract",
             "unit_conversions": conversions,
             "availability_rule": "per-dataset daily contracts; joins include only partitions visible at the decision time",
@@ -1709,7 +1668,6 @@ class SnapshotBuilder:
             # keep the agent-facing intraday schema clean; the replay slot keeps its own
             # available_at as the Timeview gate.
             minute = minute.drop(columns=["available_at", "available_at_rule"], errors="ignore")
-        correction = AuctionCorrectionConfig()
         meta = {
             "rows": len(minute),
             "datasets": ["stk_mins_1min_by_date"],
@@ -1718,38 +1676,14 @@ class SnapshotBuilder:
             "auction_correction": {
                 "rule_id": AUCTION_CORRECTION_RULE_ID,
                 "factors": {
-                    "00*.SZ": correction.volume_factors["sz_main_00"],
-                    "30*.SZ": correction.volume_factors["sz_gem_30"],
+                    "00*.SZ": AUCTION_CORRECTION_FACTORS["sz_main_00"],
+                    "30*.SZ": AUCTION_CORRECTION_FACTORS["sz_gem_30"],
                     "other": 1.0,
                 },
                 "applies_to": "09:30 SZ bars as live stk_auction proxy columns only",
             },
         }
         return minute, meta
-
-    def _build_events_domain(
-        self,
-        datasets: tuple[str, ...],
-        decision_time: datetime,
-        window_start: pd.Timestamp,
-        *,
-        screen: frozenset[str] | None,
-    ) -> tuple[pd.DataFrame, dict[str, object]]:
-        """Build events from the immutable raw release for every decision.
-
-        Reusing a previous decision's rows misses historical revisions whose
-        ``available_at`` is unchanged, while joining the wide prior and delta
-        tables requires a pathological full-frame deduplication. The cold path
-        below preserves revision and window semantics and deduplicates each
-        narrow dataset before constructing the union.
-        """
-        return self._build_available_at_domain(
-            datasets,
-            decision_time,
-            window_start,
-            forward_events=True,
-            screen=screen,
-        )
 
     def _build_available_at_domain(
         self,
@@ -2203,10 +2137,10 @@ class SnapshotBuilder:
 
         Building from the current L partition alone would drop names delisted
         later than the decision day and inject survivorship bias. Point-in-time
-        columns: ``name`` is the name in force at the decision day (from
-        namechange — the current stock_basic name may be a future rename), and
-        ``delist_date`` is dropped after filtering — every survivor's delisting
-        is after the decision day, i.e. future information.
+        columns: ``name`` is the name in force at the decision day
+        (``names_as_of``), and ``delist_date`` is dropped after filtering --
+        every survivor's delisting is after the decision day, i.e. future
+        information.
         """
         day = decision_time.strftime("%Y%m%d")
         frames = []
@@ -2227,29 +2161,12 @@ class SnapshotBuilder:
             delist = universe["delist_date"].fillna("").astype(str)
             universe = universe[(delist == "") | (delist == "None") | (delist > day)]
             universe = universe.drop(columns=["delist_date"])
-        universe = universe.merge(self._names_as_of(decision_time), on="ts_code", how="left")
+        names = names_as_of(pd.read_parquet(self.raw_dir / "namechange" / "namechange.parquet"), day)
+        universe = universe.merge(names[["ts_code", "name"]], on="ts_code", how="left")
         if config.include_industry:
             industry = self._industry_membership(decision_time.strftime("%Y%m%d"))
             universe = universe.merge(industry, on="ts_code", how="left")
         return universe.reset_index(drop=True)
-
-    def _names_as_of(self, decision_time: datetime) -> pd.DataFrame:
-        """``ts_code -> name`` in force at the decision day (announced by then).
-
-        The namechange dataset carries every code's listing name, so a null
-        merge result is a genuine data gap, not a normal case; the current
-        stock_basic name is never used as a fallback — it may be a rename the
-        market had not seen at the decision day."""
-        path = self.raw_dir / "namechange" / "namechange.parquet"
-        if not path.exists():
-            raise FileNotFoundError(f"namechange dataset required for as-of universe names: {path}")
-        names = pd.read_parquet(path)
-        day = decision_time.strftime("%Y%m%d")
-        if "ann_date" in names.columns:
-            names = names[names["ann_date"].astype(str).str.strip().le(day) | names["ann_date"].isna()]
-        names = names[names["start_date"].astype(str) <= day]
-        names = names.sort_values("start_date").drop_duplicates("ts_code", keep="last")
-        return names[["ts_code", "name"]]
 
     def _industry_membership(self, decision_day: str) -> pd.DataFrame:
         """As-of SW level-1 membership: in_date <= decision day < out_date.
@@ -2421,6 +2338,20 @@ def _require_event_months(
         )
 
 
+def names_as_of(namechange: pd.DataFrame, day: str | pd.Series) -> pd.DataFrame:
+    """The ``namechange`` row of each code in force on ``day`` (``YYYYMMDD``,
+    or a Series giving each row its own day): of its rows announced and
+    started by that day, the one that started last. A row without an
+    announcement date counts from its start.
+
+    namechange carries every code's listing name, so a code without a row is
+    a data gap; the current stock_basic name is never a fallback, as it may be
+    a rename the market had not seen on the day."""
+    announced = namechange["ann_date"].isna() | namechange["ann_date"].astype(str).str.strip().le(day)
+    rows = namechange[announced & namechange["start_date"].astype(str).le(day)]
+    return rows.sort_values("start_date", kind="stable").drop_duplicates("ts_code", keep="last")
+
+
 def _membership_as_of(merged: pd.DataFrame, decision_day: str) -> pd.DataFrame:
     """The as-of membership rule shared by both SW vintages:
     in_date <= decision day < out_date; the latest in_date wins on dedup."""
@@ -2581,159 +2512,15 @@ def _partition_overlaps(stem: str, start_day: str, end_day: str) -> bool:
     return True
 
 
-# Profiled column sets are shared with the agent data summary (summary.py),
-# imported above as PROFILE_DATE_COLUMNS / PROFILE_NULL_COLUMNS.
-PROFILE_FULL_SCAN_MAX_ROWS = 1_000_000
-
-
-def _write_with_profile(path: Path, frame: pd.DataFrame, *, build_seconds: float) -> dict[str, object]:
+def _write_with_profile(path: Path, frame: pd.DataFrame, *, build_seconds: float) -> dict[str, float]:
+    """Write ``frame`` and return its ``build_profile`` entry."""
     started = time.perf_counter()
     _write(path, frame)
-    return _frame_profile(path, frame, build_seconds=build_seconds, write_seconds=time.perf_counter() - started)
+    return _build_timings(build_seconds, time.perf_counter() - started)
 
 
-def _profile_timings(profiles: dict[str, dict[str, object]]) -> dict[str, dict[str, object]]:
-    return {
-        name: {"build_seconds": item["build_seconds"], "write_seconds": item["write_seconds"]}
-        for name, item in profiles.items()
-    }
-
-
-def _frame_profile(
-    path: Path,
-    frame: pd.DataFrame,
-    *,
-    build_seconds: float,
-    write_seconds: float,
-) -> dict[str, object]:
-    profile: dict[str, object] = {
-        "file": path.name,
-        "rows": len(frame),
-        "size_bytes": int(path.stat().st_size) if path.exists() else 0,
-        "column_count": len(frame.columns),
-        "columns": [str(col) for col in frame.columns],
-        "build_seconds": round(float(build_seconds), 3),
-        "write_seconds": round(float(write_seconds), 3),
-    }
-    if not frame.empty:
-        footer_profile = _parquet_footer_profile(path) if len(frame) > PROFILE_FULL_SCAN_MAX_ROWS else None
-        date_ranges = footer_profile[0] if footer_profile is not None else _profile_date_ranges(frame)
-        if date_ranges:
-            profile["date_ranges"] = date_ranges
-        key_nulls = footer_profile[1] if footer_profile is not None else _profile_key_nulls(frame)
-        if key_nulls:
-            profile["key_nulls"] = key_nulls
-        if "dataset" in frame.columns and len(frame) <= PROFILE_FULL_SCAN_MAX_ROWS:
-            counts = frame["dataset"].fillna("").astype(str).value_counts().head(50)
-            profile["dataset_counts"] = {str(key): int(value) for key, value in counts.items()}
-        elif "dataset" in frame.columns:
-            profile["dataset_counts"] = "skipped_large_frame"
-    return profile
-
-
-def _parquet_file_profile(
-    path: Path,
-    *,
-    rows: int,
-    columns: list[str],
-    build_seconds: float,
-    write_seconds: float,
-) -> dict[str, object]:
-    """Profile a streamed Parquet file from footer statistics only."""
-    profile: dict[str, object] = {
-        "file": path.name,
-        "rows": int(rows),
-        "size_bytes": int(path.stat().st_size),
-        "column_count": len(columns),
-        "columns": [str(column) for column in columns],
-        "build_seconds": round(float(build_seconds), 3),
-        "write_seconds": round(float(write_seconds), 3),
-    }
-    if rows:
-        footer_profile = _parquet_footer_profile(path)
-        if footer_profile is None:
-            raise ValueError(f"streamed Parquet footer lacks required profile statistics: {path}")
-        date_ranges, key_nulls = footer_profile
-        if date_ranges:
-            profile["date_ranges"] = date_ranges
-        if key_nulls:
-            profile["key_nulls"] = key_nulls
-    return profile
-
-
-def _parquet_footer_profile(
-    path: Path,
-) -> tuple[dict[str, dict[str, str]], dict[str, int]] | None:
-    """Read exact large-frame range/null statistics from Parquet metadata.
-
-    Pandas/pyarrow snapshot writes include per-row-group statistics. If a
-    different writer omits any statistic needed by the existing manifest
-    contract, return ``None`` so the caller keeps the prior DataFrame scan.
-    """
-    parquet = pq.ParquetFile(path)
-    metadata = parquet.metadata
-    columns = {name: index for index, name in enumerate(parquet.schema_arrow.names)}
-    date_ranges: dict[str, dict[str, str]] = {}
-    key_nulls: dict[str, int] = {}
-
-    for column in PROFILE_DATE_COLUMNS:
-        index = columns.get(column)
-        if index is None:
-            continue
-        # The prior manifest contract stringified the in-memory values. Parquet
-        # timestamp statistics may normalize timezone-aware values to UTC, which
-        # is the same instant but a different manifest string. Keep the footer
-        # fast path for production string date columns and fall back to the
-        # DataFrame scan for temporal/other representations.
-        field_type = parquet.schema_arrow.field(column).type
-        if not (pa.types.is_string(field_type) or pa.types.is_large_string(field_type)):
-            return None
-        minimums: list[str] = []
-        maximums: list[str] = []
-        for group, statistics in iter_column_statistics(metadata, index):
-            if statistics is None or statistics.null_count is None:
-                return None
-            if int(statistics.null_count) == int(group.num_rows):
-                continue
-            if not statistics.has_min_max:
-                return None
-            minimums.append(scalar_to_text(statistics.min))
-            maximums.append(scalar_to_text(statistics.max))
-        if minimums:
-            date_ranges[column] = {"min": min(minimums), "max": max(maximums)}
-
-    for column in PROFILE_NULL_COLUMNS:
-        index = columns.get(column)
-        if index is None:
-            continue
-        null_count = 0
-        for _group, statistics in iter_column_statistics(metadata, index):
-            if statistics is None or statistics.null_count is None:
-                return None
-            null_count += int(statistics.null_count)
-        key_nulls[column] = null_count
-    return date_ranges, key_nulls
-
-
-def _profile_date_ranges(frame: pd.DataFrame) -> dict[str, dict[str, str]]:
-    ranges: dict[str, dict[str, str]] = {}
-    for column in PROFILE_DATE_COLUMNS:
-        if column not in frame.columns:
-            continue
-        values = frame[column].dropna()
-        if values.empty:
-            continue
-        text = values.astype(str)
-        ranges[column] = {"min": str(text.min()), "max": str(text.max())}
-    return ranges
-
-
-def _profile_key_nulls(frame: pd.DataFrame) -> dict[str, int]:
-    nulls: dict[str, int] = {}
-    for column in PROFILE_NULL_COLUMNS:
-        if column in frame.columns:
-            nulls[column] = int(frame[column].isna().sum())
-    return nulls
+def _build_timings(build_seconds: float, write_seconds: float) -> dict[str, float]:
+    return {"build_seconds": round(build_seconds, 3), "write_seconds": round(write_seconds, 3)}
 
 
 def _dataset_footer_schema(dataset_dir: Path):
@@ -2841,10 +2628,6 @@ def _apply_fundamental_exclusions(
     return frame.drop(columns=[c for c in frame.columns if c in excluded]), kept
 
 
-# The raw-lake stamp also records the update transaction (host commands) and
-# the config identity (host interpreter path). The snapshot manifest is
-# mounted read-only into the Agent sandbox, so it keeps only the identity the
-# PIT contract checks; the full stamp stays in the lake's own record.
 _FINDING_DIGEST_LIMIT = 3
 
 
@@ -2868,6 +2651,10 @@ def _finding_digest(payload: Mapping[str, object], severity: str) -> str:
     return "; ".join(parts)
 
 
+# The raw-lake stamp also records the update transaction (host commands) and
+# the config identity (host interpreter path). The snapshot manifest is
+# mounted read-only into the Agent sandbox, so it keeps only the identity the
+# PIT contract checks; the full stamp stays in the lake's own record.
 _RAW_GENERATION_IDENTITY_KEYS = ("schema_version", "state", "generation_id", "completed_at")
 
 

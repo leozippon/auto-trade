@@ -29,6 +29,7 @@ from autotrade.environment.data.snapshot import (
     load_snapshot_manifest,
 )
 from autotrade.environment.replay.timeview import ReplayRows, Timeview
+from autotrade.pipelines.calendar import anchor_before
 from autotrade.pipelines.pit_views_seed import assert_seed_views_share_types
 from tests.unit.support.snapshot_fixture import (
     build_fundamental_events,
@@ -165,8 +166,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertAlmostEqual(actual.loc[1, "vol_pit"], 1000.0)
             self.assertEqual(pq.ParquetFile(output).metadata.num_row_groups, 2)
             self.assertEqual(meta, {"rows": 2, "datasets": ["stk_mins_1min_by_date"], "files": 2})
-            self.assertEqual(profile["rows"], 2)
-            self.assertEqual(profile["date_ranges"]["trade_date"], {"min": "20211008", "max": "20211011"})
+            self.assertEqual(set(profile), {"build_seconds", "write_seconds"})
 
     def test_replay_minute_prefetch_is_bounded_and_writes_in_partition_order(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -326,6 +326,8 @@ class SnapshotBuilderTest(unittest.TestCase):
                             {
                                 "ts_code": "600000.SH",
                                 "trade_time": f"2021-10-{trade_date[-2:]} 09:30:00",
+                                "vol": 1000.0,
+                                "amount": 10000.0,
                                 "trade_date": trade_date,
                                 "available_at": f"2021-10-{trade_date[-2:]}T09:30:00+08:00",
                             }
@@ -443,73 +445,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertEqual(field_types["amount"], "double")
 
 
-    def test_large_frame_profile_uses_footer_without_changing_manifest_fields(self):
-        frame = pd.DataFrame(
-            [
-                {
-                    "ts_code": "000001.SZ",
-                    "trade_date": "20210102",
-                    "available_at": "2021-01-02T17:30:00+08:00",
-                    "amount": 1.0,
-                },
-                {
-                    "ts_code": None,
-                    "trade_date": "20210101",
-                    "available_at": None,
-                    "amount": None,
-                },
-            ]
-        )
-        expected_ranges = snapshot_module._profile_date_ranges(frame)
-        expected_nulls = snapshot_module._profile_key_nulls(frame)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "large.parquet"
-            with (
-                patch.object(snapshot_module, "PROFILE_FULL_SCAN_MAX_ROWS", 0),
-                patch.object(
-                    snapshot_module,
-                    "_profile_date_ranges",
-                    side_effect=AssertionError("DataFrame date scan"),
-                ),
-                patch.object(
-                    snapshot_module,
-                    "_profile_key_nulls",
-                    side_effect=AssertionError("DataFrame null scan"),
-                ),
-            ):
-                profile = snapshot_module._write_with_profile(path, frame, build_seconds=0.25)
-
-        self.assertEqual(profile["rows"], len(frame))
-        self.assertEqual(profile["columns"], list(frame.columns))
-        self.assertEqual(profile["date_ranges"], expected_ranges)
-        self.assertEqual(profile["key_nulls"], expected_nulls)
-
-    def test_footer_profile_falls_back_for_timezone_timestamp_contract(self):
-        frame = pd.DataFrame(
-            {
-                "ts_code": ["000001.SZ", "000002.SZ"],
-                "available_at": pd.to_datetime(
-                    ["2021-01-02 17:30:00+08:00", "2021-01-03 18:00:00+08:00"]
-                ),
-            }
-        )
-        expected = snapshot_module._profile_date_ranges(frame)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "large.parquet"
-            with (
-                patch.object(snapshot_module, "PROFILE_FULL_SCAN_MAX_ROWS", 0),
-                patch.object(
-                    snapshot_module,
-                    "_profile_date_ranges",
-                    wraps=snapshot_module._profile_date_ranges,
-                ) as scanned,
-            ):
-                profile = snapshot_module._write_with_profile(path, frame, build_seconds=0.1)
-
-        scanned.assert_called_once()
-        self.assertEqual(profile["date_ranges"], expected)
-
     def test_auction_availability_is_the_official_publish_constant(self):
         # One official-publication constant for every partition and vintage:
         # 09:29 of the trade date, whatever the sidecar's landing evidence
@@ -518,7 +453,18 @@ class SnapshotBuilderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             path = raw / "stk_auction" / "trade_date=20260713.parquet"
-            write(path, pd.DataFrame([{"trade_date": "20260713", "ts_code": "000001.SZ"}]))
+            write(
+                path,
+                pd.DataFrame(
+                    [
+                        {
+                            "trade_date": "20260713", "ts_code": "000001.SZ", "price": 10.0,
+                            "vol": 1000, "amount": 10000, "pre_close": 9.8,
+                            "turnover_rate": 0.1, "volume_ratio": 1.2, "float_share": 100000,
+                        }
+                    ]
+                ),
+            )
             path.with_suffix(".parquet.meta.json").write_text(
                 json.dumps(
                     {
@@ -530,10 +476,10 @@ class SnapshotBuilderTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            builder = SnapshotBuilder(raw, Path(tmp) / "missing_events")
+            auction, _ = SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction("20260713", "20260713")
             self.assertEqual(
-                builder._auction_partition_availability("20260713"),
-                ("2026-07-13T09:29:00+08:00", "official:latest_publish_time"),
+                auction[["available_at", "available_at_rule"]].values.tolist(),
+                [["2026-07-13T09:29:00+08:00", "official:latest_publish_time"]],
             )
 
     def test_auction_builder_materializes_recovered_price_and_no_trade_sentinel(self):
@@ -784,11 +730,9 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertEqual(manifest["kind"], "decision_input")
             stored = load_snapshot_manifest(out)
             self.assertEqual(stored["snapshot_id"], manifest["snapshot_id"])
-            self.assertIn("build_profile", stored)
-            self.assertIn("data_profile", stored)
-            self.assertIn("daily.parquet", stored["data_profile"]["files"])
-            self.assertEqual(stored["data_profile"]["files"]["daily.parquet"]["rows"], len(daily))
-            self.assertIn("build_seconds", stored["data_profile"]["files"]["fundamentals.parquet"])
+            self.assertEqual(
+                set(stored["build_profile"]["domains"]["fundamentals.parquet"]), {"build_seconds", "write_seconds"}
+            )
             event_profiles = stored["domains"]["events"]["dataset_build_profile"]
             self.assertEqual(set(event_profiles), {"margin_secs", "moneyflow"})
             self.assertEqual(event_profiles["margin_secs"]["partition_files"], 1)
@@ -835,9 +779,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertAlmostEqual(same_day["up_limit"], 11.55)
             self.assertTrue(pd.isna(same_day["turnover_rate"]))
             self.assertTrue(pd.isna(same_day["total_share"]))
-            manifest = load_snapshot_manifest(out)
-            self.assertIn("20211008", manifest["domains"]["daily"]["visible_trade_dates_by_dataset"]["daily"])
-            self.assertNotIn("20211008", manifest["domains"]["daily"]["visible_trade_dates_by_dataset"]["daily_basic"])
 
     def test_daily_suspension_flag_marks_only_intraday_halts(self):
         """`is_suspended` follows suspend_d halts, never resumptions.
@@ -921,7 +862,9 @@ class SnapshotBuilderTest(unittest.TestCase):
 
             # The replay slot freezes the SAME pre-period set.
             slot = Path(tmp) / "slot"
-            slot_manifest = builder.build_replay_slot("20211008", "20211011", slot, label="valid", config=config)
+            slot_manifest = builder.build_replay_slot(
+                "20211008", "20211011", slot, label="valid", config=config, available_from=anchor_before("20211008")
+            )
             self.assertTrue(slot_manifest["domains"]["universe_screen"]["active"])
             slot_daily = pd.read_parquet(slot / "daily.parquet")
             self.assertTrue(set(slot_daily["ts_code"].astype(str)) <= {"000001.SZ"})
@@ -977,12 +920,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertIn(8.0, amounts)  # strictly after the anchor: first pre-open refresh
             self.assertNotIn(9.0, amounts)  # at the anchor: frozen snapshot only
             self.assertEqual(floored["available_from"], anchor.isoformat())
-
-            builder.build_replay_slot(
-                "20211008", "20211011", Path(tmp) / "no_anchor", label="valid", config=CONFIG,
-            )
-            events_plain = pd.read_parquet(Path(tmp) / "no_anchor" / "events.parquet")
-            self.assertNotIn(8.0, set(events_plain.get("net_mf_amount", pd.Series(dtype=float)).dropna()))
 
     def test_timeview_union_of_snapshot_and_replay_slot_has_no_duplicate_rows(self):
         # The decision snapshot keeps available_at <= anchor and the replay slot
@@ -1179,7 +1116,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             # would duplicate every row in the agent's backtest view.
             slot = Path(tmp) / "slot"
             SnapshotBuilder(raw, events_root, status_path).build_replay_slot(
-                "20211008", "20211011", slot, label="valid", config=config
+                "20211008", "20211011", slot, label="valid", config=config, available_from=anchor_before("20211008")
             )
             slot_macro = pd.read_parquet(slot / "macro.parquet")
             self.assertTrue(slot_macro.empty or slot_macro[slot_macro["dataset"] == "fut_basic"].empty)
@@ -1452,10 +1389,15 @@ class SnapshotBuilderTest(unittest.TestCase):
             write_dividend_history(events_root)
             builder = SnapshotBuilder(raw, events_root)
             with self.assertRaisesRegex(FundamentalCoverageError, r"income_vip \(1 of 1, first 202110\)"):
-                builder.build_replay_slot("20211007", "20211011", Path(tmp) / "refused", label="valid", config=CONFIG)
+                builder.build_replay_slot(
+                    "20211007", "20211011", Path(tmp) / "refused", label="valid", config=CONFIG,
+                    available_from=anchor_before("20211007"),
+                )
             # Built without events, the month is a zero-row marker and reads empty.
             write_event_month_markers(events_root, "income_vip", ("202110",))
-            manifest = builder.build_replay_slot("20211007", "20211011", out, label="valid", config=CONFIG)
+            manifest = builder.build_replay_slot(
+                "20211007", "20211011", out, label="valid", config=CONFIG, available_from=anchor_before("20211007")
+            )
             daily = pd.read_parquet(out / "daily.parquet")
             self.assertEqual(sorted(daily["trade_date"].unique()), ["20211008"])
             # Every replay domain now carries a row-level available_at for the Timeview;
@@ -1478,8 +1420,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertEqual(len(pd.read_parquet(out / "fundamentals.parquet")), 0)
             self.assertEqual(manifest["kind"], "replay_slot")
             stored = load_snapshot_manifest(out)
-            self.assertIn("build_profile", stored)
-            self.assertIn("intraday_1min.parquet", stored["data_profile"]["files"])
+            self.assertIn("intraday_1min.parquet", stored["build_profile"]["domains"])
 
     def test_replay_slot_rolls_in_period_macro_and_fundamentals(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1498,7 +1439,9 @@ class SnapshotBuilderTest(unittest.TestCase):
             write_dividend_history(events_root)
             out = Path(tmp) / "replay"
             builder = SnapshotBuilder(raw, events_root)
-            builder.build_replay_slot("20211007", "20211011", out, label="valid", config=CONFIG)
+            builder.build_replay_slot(
+                "20211007", "20211011", out, label="valid", config=CONFIG, available_from=anchor_before("20211007")
+            )
             macro = pd.read_parquet(out / "macro.parquet")
             self.assertEqual(set(macro["dataset"]), {"cn_gdp"})
             self.assertIn("available_at", macro.columns)
@@ -1607,7 +1550,10 @@ class SnapshotBuilderTest(unittest.TestCase):
 
             manifest = builder.build_decision_snapshot(DECISION, Path(tmp) / "snap", CONFIG)
             self.assertEqual(manifest["raw_generation"], identity)
-            replay_manifest = builder.build_replay_slot("20211007", "20211011", Path(tmp) / "replay", label="valid", config=CONFIG)
+            replay_manifest = builder.build_replay_slot(
+                "20211007", "20211011", Path(tmp) / "replay", label="valid", config=CONFIG,
+                available_from=anchor_before("20211007"),
+            )
             self.assertEqual(replay_manifest["raw_generation"], identity)
             from autotrade.common.records import HOST_PATH_RE
 
@@ -1705,7 +1651,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             write_event_month_markers(events_root, "income_vip", ("202110",))
             out = Path(tmp) / "replay"
             manifest = SnapshotBuilder(raw, events_root).build_replay_slot(
-                "20211007", "20211011", out, label="valid", config=CONFIG
+                "20211007", "20211011", out, label="valid", config=CONFIG, available_from=anchor_before("20211007")
             )
             actions = pd.read_parquet(out / "corporate_actions.parquet")
             self.assertEqual(len(actions), 1)
@@ -2946,11 +2892,8 @@ class SnapshotBuilderTest(unittest.TestCase):
                 return original_drop_duplicates(frame, *args, **kwargs)
 
             with patch.object(pd.DataFrame, "drop_duplicates", track_drop_duplicates):
-                events, meta = builder._build_events_domain(
-                    ("margin_secs",),
-                    DECISION,
-                    window_start,
-                    screen=None,
+                events, meta = builder._build_available_at_domain(
+                    ("margin_secs",), DECISION, window_start, forward_events=True
                 )
 
             self.assertEqual(

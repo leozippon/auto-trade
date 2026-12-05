@@ -420,7 +420,8 @@ def test_a_book_pins_the_boards_its_broker_and_its_verdict_random_baseline_buy_o
     assert book.profile.permitted_boards == ("main",)
     broker = DailyBroker(book.profile)
     # Every experiment's account is taxed, and every book has the delisting rules.
-    broker.open_day("20260105", {}, distributions={}, delistings=DelistingTable({}, {}))
+    no_names = pd.DataFrame(columns=["ts_code", "name", "start_date", "ann_date", "change_reason"])
+    broker.open_day("20260105", {}, distributions={}, delistings=DelistingTable({}, no_names))
     rejected = broker.execute(_order(symbol="300001.SZ"), _bar(), matched_at=MATCHED_AT, raw_price=10.0)
     assert (rejected.status, rejected.reason) == ("rejected", "board_not_permitted")
     assert broker.execute(_order(), _bar(), matched_at=MATCHED_AT, raw_price=10.0).status == "filled"

@@ -141,11 +141,8 @@ def _validate_findings(value: Any) -> list[dict[str, Any]]:
 def validate_quality_report(
     report: Mapping[str, Any], *, expected_report_type: str | None = None
 ) -> None:
-    """Validate the complete v2 contract and its internal consistency.
-
-    Schema v1 is intentionally rejected. It was already used by the legacy
-    revision summary, so accepting it as a unified report would be ambiguous.
-    """
+    """Validate the complete v2 contract and its internal consistency; any
+    other schema version is refused."""
     if not isinstance(report, Mapping):
         raise TypeError("quality report must be an object")
     version = report.get("schema_version")

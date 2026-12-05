@@ -636,13 +636,13 @@ def test_a_book_prepares_the_view_its_replay_prepares_and_research_keys_stay_put
     )
     replay = provider.prepare(phase=FORWARD_PHASE, start="20211011", end="20211012", decision_time=anchor_before("20211011"))
     research = load_snapshot_manifest(replay.decision_ref)
-    # The names and fields every research view and seed was built under, as
-    # 57040db5 writes them.
+    # The names every research view and seed was built under, as 57040db5
+    # writes them, and the fields of a view's manifest.
     assert (Path(replay.decision_ref).name, Path(replay.replay_ref).name) == (
         "20211010T235959+0800", "20211011_20211012_20211010T235959+0800"
     )
     assert sorted(research) == [
-        "build_profile", "created_at", "data_profile", "data_quality_warnings", "decision_time", "domain_windows",
+        "build_profile", "created_at", "data_quality_warnings", "decision_time", "domain_windows",
         "domains", "kind", "raw_generation", "snapshot_id", "window_config", "window_months", "window_start",
     ]
     book = _book(tmp_path / "paper" / "book", lake, STATELESS, EDGE_CONFIG)
