@@ -1692,7 +1692,7 @@ function route(forceRefresh = false) {
   const force = forceRefresh === true; // hashchange passes an Event, not a force flag.
   const hash = location.hash || "#/";
   // Trading console pages are matched BEFORE the #/exp/... regex.
-  const tradingMatch = hash.match(/^#\/trading\/(paper)(?:\/([^/]+))?$/);
+  const tradingMatch = hash.match(/^#\/trading\/paper(?:\/([^/]+))?$/);
   const qmtMatch = hash === "#/qmt";
   const memoryMatch = hash === "#/memory";
   const archivedMatch = hash === "#/archived";
@@ -1732,16 +1732,13 @@ function route(forceRefresh = false) {
       : memoryMatch
         ? "memory"
         : tradingMatch
-          ? tradingMatch[1]
+          ? "paper"
           : "research",
   );
   if (!tradingMatch) tradingView = null;
   if (tradingMatch) {
     detailView = null;
-    renderTradingPage(
-      tradingMatch[1],
-      tradingMatch[2] ? decodeURIComponent(tradingMatch[2]) : null,
-    );
+    renderTradingPage(tradingMatch[1] ? decodeURIComponent(tradingMatch[1]) : null);
   } else if (qmtMatch) {
     detailView = null;
     renderQmtPage();
@@ -2511,7 +2508,7 @@ function confirmDeleteBook(bookId) {
           class: "btn danger",
           onclick: async () => {
             try {
-              await api(`/api/trading/${PAPER_ENV}/books/${encodeURIComponent(bookId)}`, {
+              await api(`/api/trading/paper/books/${encodeURIComponent(bookId)}`, {
                 method: "DELETE",
               });
               toast("已删除");
@@ -3555,9 +3552,6 @@ function readoutBlock(readout, total) {
   );
 }
 
-// The one trading environment with a backend (docs/DEPLOYMENT_DOCUMENTATION.md).
-const PAPER_ENV = "paper";
-
 /* The Paper handoff: the experiment's book once one exists, else, for a registered
    strategy labelled passed, a button that opens one within the cap and the
    checks the server enforces. Nothing opens a book by itself. */
@@ -3570,12 +3564,12 @@ function paperHandoff(detail) {
       onclick: async () => {
         button.disabled = true;
         try {
-          const opened = await api(`/api/trading/${PAPER_ENV}/books`, {
+          const opened = await api("/api/trading/paper/books", {
             method: "POST",
             body: JSON.stringify({ experiment_id: detail.experiment_id }),
           });
           toast("已建立模拟账户");
-          location.hash = bookHash(PAPER_ENV, opened.book_id);
+          location.hash = bookHash(opened.book_id);
         } catch (error) {
           button.disabled = false;
           toast(error.message, true);
@@ -3593,7 +3587,7 @@ function paperHandoff(detail) {
     title,
     button,
   );
-  api(`/api/trading/${PAPER_ENV}/books`)
+  api("/api/trading/paper/books")
     .then((payload) => {
       const books = (payload.books || []).filter((row) => row.experiment_id === detail.experiment_id);
       if (!books.length) return;
@@ -3604,7 +3598,7 @@ function paperHandoff(detail) {
           "div",
           { class: "meta-line" },
           "模拟账户：",
-          ...books.map((row) => el("a", { href: bookHash(PAPER_ENV, row.book_id) }, row.book_id)),
+          ...books.map((row) => el("a", { href: bookHash(row.book_id) }, row.book_id)),
         ),
       );
     })
@@ -7574,19 +7568,19 @@ function skippedChip(skipped) {
   );
 }
 
-function bookHash(env, book) {
-  return `#/trading/${env}/${encodeURIComponent(book)}`;
+function bookHash(book) {
+  return `#/trading/paper/${encodeURIComponent(book)}`;
 }
 
 /* #/trading/paper is the books overview; #/trading/paper/<book> one book. */
-async function renderTradingPage(env, book) {
+async function renderTradingPage(book) {
   $main.replaceChildren(pageSkeleton(book ? "stack" : "grid"));
   $topbarRight.replaceChildren();
   // fillDay and fillDrafts keep the session being recorded and what was typed
   // into its form, so a poll that rebuilds the page never loses either.
-  tradingView = { env, book, signature: "", openDays: new Set(), fillDay: null, fillDrafts: {} };
-  const hash = book ? bookHash(env, book) : `#/trading/${env}`;
-  const load = book ? () => fetchBookBundle(env, book) : () => api(`/api/trading/${env}/books`);
+  tradingView = { book, signature: "", openDays: new Set(), fillDay: null, fillDrafts: {} };
+  const hash = book ? bookHash(book) : "#/trading/paper";
+  const load = book ? () => fetchBookBundle(book) : () => api("/api/trading/paper/books");
   const render = book ? renderBookBundle : renderBooksOverview;
   // After a write: read again now instead of at the next poll.
   tradingView.refresh = async () => {
@@ -7626,7 +7620,7 @@ function redrawTrading(payload, build) {
    only where its verdict stands rides along; artifact, start and initial cash
    belong to the page head that spells it out in full. */
 function bookCard(row) {
-  const href = bookHash(tradingView.env, row.book_id);
+  const href = bookHash(row.book_id);
   const card = el("div", {
     class: "card clickable",
     onclick: () => {
@@ -7713,8 +7707,8 @@ function renderBooksOverview(payload) {
 
 /* One book's reads, one per panel, issued together: api() throws inside
    Promise.all, so one missing route blanks the page. */
-async function fetchBookBundle(env, book) {
-  const base = `/api/trading/${env}/books/${encodeURIComponent(book)}`;
+async function fetchBookBundle(book) {
+  const base = `/api/trading/paper/books/${encodeURIComponent(book)}`;
   const [status, identity, signal, history, performance, snapshot, pnl, fills] = await Promise.all([
     api(`${base}/status`),
     api(`${base}/book`),
@@ -7789,7 +7783,7 @@ function paperHead(status, payload) {
     el(
       "h2",
       {},
-      el("a", { class: "exp-back", href: `#/trading/${tradingView.env}` }, "← 模拟账户"),
+      el("a", { class: "exp-back", href: "#/trading/paper" }, "← 模拟账户"),
       el("span", { class: "exp-name" }, status.book_id),
       tradingBadge(status.state),
     ),
@@ -8233,7 +8227,7 @@ function recordText(row) {
 
 async function postFills(book, body) {
   try {
-    const result = await api(`/api/trading/${tradingView.env}/books/${encodeURIComponent(book)}/fills`, {
+    const result = await api(`/api/trading/paper/books/${encodeURIComponent(book)}/fills`, {
       method: "POST",
       body: JSON.stringify(body),
     });
@@ -8272,7 +8266,7 @@ function confirmRealFills(book) {
           class: "btn primary",
           onclick: async () => {
             try {
-              await api(`/api/trading/${tradingView.env}/books/${encodeURIComponent(book)}/fills/enable`, {
+              await api(`/api/trading/paper/books/${encodeURIComponent(book)}/fills/enable`, {
                 method: "POST",
               });
               closeModal();

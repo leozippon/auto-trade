@@ -140,8 +140,8 @@ def test_the_extractor_finds_the_routes_the_console_really_calls():
         "/api/experiments/{}",
         "/api/experiments/{}/control",
         "/api/experiments/{}/trace/stream",
-        "/api/trading/{}/books",
-        "/api/trading/{}/books/{}/signal",
+        "/api/trading/paper/books",
+        "/api/trading/paper/books/{}/signal",
         "/api/parameter-schema",
         # Assembled from a local `const base`, not written inline.
         "/api/experiments/{}/results/{}/orders",
@@ -170,9 +170,9 @@ def test_the_route_check_fails_on_a_renamed_route():
     """The mutation: the exact C1 defect must be detectable."""
     server = server_api_paths()
     # Fills were once requested as `/executions` on the client only.
-    assert "/api/trading/{}/books/{}/history" in server
-    assert "/api/trading/{}/executions" not in server
-    assert sorted({"/api/trading/{}/executions"} - server) == ["/api/trading/{}/executions"]
+    assert "/api/trading/paper/books/{}/history" in server
+    assert "/api/trading/paper/executions" not in server
+    assert sorted({"/api/trading/paper/executions"} - server) == ["/api/trading/paper/executions"]
 
 
 PAPER_PANEL_ROUTES = ("status", "book", "signal", "history", "performance", "snapshot", "pnl")
@@ -254,8 +254,8 @@ def test_the_paper_page_names_each_books_own_benchmark() -> None:
 
 @pytest.mark.parametrize("route", PAPER_PANEL_ROUTES)
 def test_the_paper_routes_the_console_reads_are_named_on_both_sides(route: str):
-    assert f"/api/trading/{{}}/books/{{}}/{route}" in client_api_paths()
-    assert f"/api/trading/{{}}/books/{{}}/{route}" in server_api_paths()
+    assert f"/api/trading/paper/books/{{}}/{route}" in client_api_paths()
+    assert f"/api/trading/paper/books/{{}}/{route}" in server_api_paths()
 
 
 def _js_function_body(name: str) -> str:

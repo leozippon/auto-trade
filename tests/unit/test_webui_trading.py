@@ -51,7 +51,7 @@ from tests.unit.support.paper_book_fixture import (
 from tests.unit.support.webui_research_experiment import REPLAY, build_experiment
 
 BOOK = "exp"
-# The panels one book's page reads, each under /api/trading/<env>/books/<book>/.
+# The panels one book's page reads, each under /api/trading/paper/books/<book>/.
 BOOK_ROUTES = ("status", "book", "signal", "history", "performance", "snapshot", "pnl")
 
 
@@ -232,7 +232,7 @@ def test_the_signal_is_the_latest_order_sheet_and_history_keeps_every_earlier_da
     assert signal["limit_guidance"].startswith("限价怎么填")
     # The strategy's own order metadata ("call") is writer content, never served.
     assert '"call"' not in json.dumps(signal)
-    assert trading.history_payload(tmp_path, BOOK) == {"env": "paper", "state": "absent", "error": None, "days": []}
+    assert trading.history_payload(tmp_path, BOOK) == {"state": "absent", "error": None, "days": []}
 
     root = engine_book(tmp_path, "20260106", "20260107")
     signal = trading.signal_payload(tmp_path, BOOK)["signal"]
@@ -512,19 +512,12 @@ def test_damaged_fill_and_equity_lines_are_counted_and_projected_to_null(tmp_pat
         assert client.get(f"/api/trading/paper/books/{BOOK}/{route}").status_code == 200, route
 
 
-def test_env_and_book_whitelists_reject_everything_else(tmp_path: Path):
+def test_the_book_whitelist_rejects_everything_else(tmp_path: Path):
     engine_book(tmp_path)
     client = TestClient(create_app(tmp_path))
-    for env in ("live", "sim", "prod", "%2E%2E%2Fpaper", "%2E"):
-        assert client.get(f"/api/trading/{env}/books").status_code == 404, env
-        for route in BOOK_ROUTES:
-            assert client.get(f"/api/trading/{env}/books/{BOOK}/{route}").status_code == 404, (env, route)
     for book in ("..", "%2E%2E", ".hidden", "not-a-book"):
         assert client.get(f"/api/trading/paper/books/{book}/signal").status_code == 404, book
     # Defense in depth below the routes: no path is built from bad input.
-    for env in ("live", "sim", "prod", "../paper", ".", ""):
-        with pytest.raises(KeyError):
-            trading.env_dir(tmp_path, env)
     for book in ("..", "../exp", "", "exp/..", "missing"):
         with pytest.raises(KeyError):
             trading.book_dir(tmp_path, book)
@@ -537,14 +530,13 @@ def test_the_console_opens_a_registered_strategys_book_and_deletes_it_between_ru
     build_experiment(experiments, "loser", "deadline")
     client = TestClient(create_app(tmp_path, experiments))
 
-    def open_book(experiment_id: str, env: str = "paper"):
-        return client.post(f"/api/trading/{env}/books", json={"experiment_id": experiment_id})
+    def open_book(experiment_id: str):
+        return client.post("/api/trading/paper/books", json={"experiment_id": experiment_id})
 
-    assert open_book("exp", env="live").status_code == 404
     assert open_book("missing").status_code == 404
     refused = open_book("loser")
     assert refused.status_code == 400 and "no registered strategy with a forward record" in refused.json()["detail"]
-    assert open_book("exp").json() == {"env": "paper", "book_id": "exp"}
+    assert open_book("exp").json() == {"book_id": "exp"}
     assert [row["book_id"] for row in client.get("/api/trading/paper/books").json()["books"]] == ["exp"]
 
     book = paper_root(tmp_path) / "exp"
@@ -552,8 +544,7 @@ def test_the_console_opens_a_registered_strategys_book_and_deletes_it_between_ru
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # a Paper run owns the book
         busy = client.delete("/api/trading/paper/books/exp")
     assert busy.status_code == 409 and (book / "book.json").is_file()
-    assert client.delete("/api/trading/live/books/exp").status_code == 404
-    assert client.delete("/api/trading/paper/books/exp").json() == {"env": "paper", "deleted": "exp"}
+    assert client.delete("/api/trading/paper/books/exp").json() == {"deleted": "exp"}
     assert client.get("/api/trading/paper/books").json()["books"] == []
     assert client.delete("/api/trading/paper/books/exp").status_code == 404
 
@@ -1161,7 +1152,7 @@ def test_the_status_says_whether_the_session_ahead_has_its_order_sheet(tmp_path:
 def test_the_status_and_health_carry_the_status_ladder(tmp_path: Path):
     _write_snapshot(tmp_path, age_seconds=1.0)
     status = trading.book_status(tmp_path, BOOK)
-    assert (status["env"], status["book_id"], status["state"]) == ("paper", BOOK, "ok")
+    assert (status["book_id"], status["state"]) == (BOOK, "ok")
     assert status["generated_at"].endswith("Z")
     assert status["stale_threshold_seconds"] == trading.STALE_SNAPSHOT_ALERT_SECONDS
 
