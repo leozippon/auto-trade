@@ -281,15 +281,13 @@ class AgentSessionConfig:
     # reaching it never interrupts the model; exhausting the budget does
     # (``ResearchSessionRequest.deadline_grace_seconds``).
     deadline_grace_seconds: float
-    deadline_seconds: float
     # The longest reply one call asks for, thinking included: the main
     # model's own maximum (``ModelProfile.max_output_tokens``).
     max_response_tokens: int
 
     def __post_init__(self) -> None:
-        for name in ("deadline_seconds", "max_response_tokens"):
-            if getattr(self, name) <= 0:
-                raise ValueError(f"{name} must be positive")
+        if self.max_response_tokens <= 0:
+            raise ValueError("max_response_tokens must be positive")
         if self.deadline_grace_seconds < 0:
             raise ValueError("deadline_grace_seconds cannot be negative")
 
@@ -339,9 +337,9 @@ class AgentSessionRunner:
         system_prompt: str,
         config: AgentSessionConfig,
         session_budget: SessionBudgetMeter,
+        time_budget: InferenceTimeBudget,
         compactor: ContextCompactor,
         subagent: SubAgentEngine | None = None,
-        time_budget: InferenceTimeBudget | None = None,
         conversation_id: str | None = None,
         event_sink: Callable[[TraceEvent, dict[str, object]], None] | None = None,
         inbox: AgentInboxHook | None = None,
@@ -399,9 +397,8 @@ class AgentSessionRunner:
             bindings.append(TimeBudgetBinding("subagent", subagent.session_time_budget))
         bindings.append(TimeBudgetBinding("compactor", compactor.session_time_budget))
         bindings.extend(tools.time_budget_bindings())
-        self.time_budget = validate_time_budget_bindings(
-            time_budget, tuple(bindings), owner="Agent runner"
-        )
+        validate_time_budget_bindings(time_budget, tuple(bindings), owner="Agent runner")
+        self.time_budget = time_budget
         # The tail of the session clock the parent keeps for its wrap-up;
         # children and the parent's waits for them stop there.
         self._child_reserve_seconds = self._child_reserve_for_budget()
@@ -485,9 +482,7 @@ class AgentSessionRunner:
 
         if not instruction.strip():
             raise ValueError("Agent instruction cannot be empty")
-        time_budget = self.time_budget or InferenceTimeBudget(
-            duration_seconds=self.config.deadline_seconds
-        )
+        time_budget = self.time_budget
         budget_total = (
             float(budget_total_seconds)
             if budget_total_seconds is not None
@@ -1071,8 +1066,7 @@ class AgentSessionRunner:
 
         if self._subagent_wait_floor() is None:
             return None
-        remaining = self.time_budget.remaining() if self.time_budget is not None else None
-        if remaining is not None and remaining <= SUBAGENT_TEARDOWN_WAIT_SECONDS:
+        if self.time_budget.remaining() <= SUBAGENT_TEARDOWN_WAIT_SECONDS:
             return None
         with self._subagent_lock:
             picture = self._subagent_live_picture()
@@ -1441,12 +1435,7 @@ class AgentSessionRunner:
         """
 
         reserve = self._child_time_reserve_seconds()
-        total = (
-            self.time_budget.remaining()
-            if self.time_budget is not None
-            else self.config.deadline_seconds
-        )
-        return reserve if reserve < total else 0.0
+        return reserve if reserve < self.time_budget.remaining() else 0.0
 
     def _subagent_wait_floor(self) -> float | None:
         """Remaining seconds at which the parent stops waiting for a child.

@@ -108,11 +108,10 @@ def _scripted(responses: tuple[ProviderResponse, ...], llm: LLMProxy | None) -> 
 
 def session_config(**budgets: object) -> AgentSessionConfig:
     """A session's budgets, roomy enough that a test meets only the one it
-    names: twenty minutes with a ten-minute wrap-up, replies up to the
-    narrowest catalog model's limit."""
+    names: a ten-minute wrap-up, replies up to the narrowest catalog model's
+    limit."""
     values: dict[str, object] = {
         "deadline_grace_seconds": 600.0,
-        "deadline_seconds": 1_200.0,
         "max_response_tokens": MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,
     }
     return AgentSessionConfig(**{**values, **budgets})  # type: ignore[arg-type]
@@ -147,16 +146,13 @@ def make_runner(
 ) -> AgentSessionRunner:
     """A session runner over ``responses`` (or ``llm``) and ``tools`` under
     ``config`` (``session_config()`` unless given). Unless given,
-    ``session_budget`` is a ``session_meter()`` on the session's time budget
-    (``time_budget``, or one of the config's deadline) and ``compactor`` a
-    default-configured one on that meter, whose model has no reply: a test
-    about compaction brings its own. Any other keyword goes to
-    ``AgentSessionRunner`` unchanged."""
-    config = config or session_config()
-    meter = kwargs.pop("session_budget", None) or session_meter(
-        time_budget=kwargs.get("time_budget")  # type: ignore[arg-type]
-        or InferenceTimeBudget(duration_seconds=config.deadline_seconds)
-    )
+    ``session_budget`` is a ``session_meter()`` on ``time_budget``, the
+    session's clock is that meter's (twenty minutes unless ``time_budget``
+    says otherwise) and ``compactor`` is a default-configured one on the
+    meter, whose model has no reply: a test about compaction brings its own.
+    Any other keyword goes to ``AgentSessionRunner`` unchanged."""
+    time_budget = kwargs.pop("time_budget", None)
+    meter = kwargs.pop("session_budget", None) or session_meter(time_budget=time_budget)  # type: ignore[arg-type]
     compactor = kwargs.pop("compactor", None) or ContextCompactor(
         SessionBudgetLLM(ScriptedLLM([]), budget=meter, role="compact")  # type: ignore[arg-type]
     )
@@ -164,8 +160,9 @@ def make_runner(
         llm=_scripted(responses, llm),
         tools=ToolRegistry(list(tools)),
         system_prompt=system_prompt,
-        config=config,
+        config=config or session_config(),
         session_budget=meter,  # type: ignore[arg-type]
+        time_budget=time_budget or meter.time_budget,  # type: ignore[arg-type,union-attr]
         compactor=compactor,  # type: ignore[arg-type]
         **kwargs,  # type: ignore[arg-type]
     )

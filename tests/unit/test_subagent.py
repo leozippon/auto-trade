@@ -1422,10 +1422,8 @@ def test_parent_text_only_pending_subagent_deadline_does_not_deadlock(
             make_runner(
                 llm=_ParentLLM(),
                 tools=[finish],
-                config=session_config(
-                    deadline_seconds=0.4,
-                    deadline_grace_seconds=0.0,
-                ),
+                config=session_config(deadline_grace_seconds=0.0),
+                time_budget=InferenceTimeBudget(duration_seconds=0.4),
                 subagent=make_engine(llm=_GateLLM(started, release)),
             ).run("go")
         elapsed = time.monotonic() - t0
@@ -1596,7 +1594,7 @@ def test_runner_close_cancels_subagent_without_infinite_wait(
         # The whole budget is wrap-up grace, so the session is past its main
         # deadline from the first turn: finishing is the only move left and the
         # in-flight-child refusal is exempt there.
-        config=session_config(deadline_seconds=600.0, deadline_grace_seconds=600.0),
+        config=session_config(deadline_grace_seconds=600.0),
         subagent=make_engine(llm=BlockingChild(), tools=[shell]),
         time_budget=InferenceTimeBudget(duration_seconds=600.0),
     ).run("go")
@@ -3056,6 +3054,7 @@ def test_runner_hands_its_compactor_to_children_and_honours_max_turns() -> None:
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
         llm=SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="main"),
+        session_budget=shared,
         compactor=parent_compactor,
         subagent=engine,
         event_sink=lambda event, payload: events.append((event, payload)),
@@ -4375,6 +4374,7 @@ def test_children_compact_at_their_own_models_threshold_not_the_parents() -> Non
     )
     runner = make_runner(
         llm=SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="main"),
+        session_budget=shared,
         compactor=parent_compactor,
         subagent=engine,
         event_sink=lambda event, payload: events.append((event, payload)),
