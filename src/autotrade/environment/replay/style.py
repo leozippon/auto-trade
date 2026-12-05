@@ -534,7 +534,6 @@ def _empty_style(reason: str) -> dict[str, object]:
         "top_industry_weight": None,
         "avg_names": None,
         "avg_long_gross": None,
-        "avg_short_gross": None,
     }
 
 
@@ -609,7 +608,6 @@ def _style_exposures(
         )[:8],
         "avg_names": round(names / days, 1),
         "avg_long_gross": round(long_gross / days, 2),
-        "avg_short_gross": 0.0,
     }
 
 
