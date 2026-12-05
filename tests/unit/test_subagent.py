@@ -55,7 +55,7 @@ from autotrade.environment.llm import (
     clamp_requested_max_tokens,
     context_request_fits,
 )
-from autotrade.environment.llm.model_profiles import MIMO_FLASH_MODEL
+from autotrade.environment.llm.lighting import DEEPSEEK_FLASH_MODEL
 from autotrade.environment.llm.openai_compatible import (
     OpenAICompatibleConfig,
     OpenAICompatibleProxy,
@@ -2122,11 +2122,11 @@ def test_session_token_usage_totals_cache_reads_misses_writes_and_reasoning() ->
 @pytest.mark.parametrize(
     ("child_usages", "hits", "ratio"),
     [
-        # DeepSeek's hit field and a chat call that read nothing: a reported
+        # A chat call that read 750 and one that read nothing: a reported
         # zero is a real zero and stays in the ratio.
         (
             (
-                {"prompt_tokens": 1_000, "completion_tokens": 10, "prompt_cache_hit_tokens": 750},
+                {"prompt_tokens": 1_000, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 750}},
                 {"prompt_tokens": 1_000, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 0}},
             ),
             750,
@@ -3409,15 +3409,14 @@ def test_child_llm_error_is_traced_and_a_recovered_child_is_not_an_error() -> No
     assert "error" not in completed
 
 
-_MIMO_REFUSAL = "The request was rejected because it was considered high risk"
+_REFUSAL = "The request was rejected because it was considered high risk"
 
 
-def _mimo_child_gateway(
+def _refusing_child_gateway(
     content: str, finish_reason: str
 ) -> tuple[OpenAICompatibleProxy, FakeTransport]:
-    """A MiMo gateway replaying the stream shape of the two refused child
-    turns of open_research_100k_8y_mimo_r3_20261004 (2026-10-02): reasoning
-    deltas, then one last chunk carrying the whole content, the
+    """A child gateway replaying the stream shape of a refused child turn:
+    reasoning deltas, then one last chunk carrying the whole content, the
     finish_reason and the usage."""
 
     def chunk(
@@ -3431,7 +3430,7 @@ def _mimo_child_gateway(
         record = {
             "id": "rec-1",
             "choices": [choice],
-            "model": MIMO_FLASH_MODEL,
+            "model": DEEPSEEK_FLASH_MODEL,
             "object": "chat.completion.chunk",
             **extra,
         }
@@ -3453,11 +3452,11 @@ def _mimo_child_gateway(
     transport = FakeTransport([stream.encode()])
     gateway = OpenAICompatibleProxy(
         OpenAICompatibleConfig(
-            api_key="mimo-test-key",
-            provider="mimo",
-            model=MIMO_FLASH_MODEL,
-            base_url="https://api.xiaomimimo.com/v1",
-            request_dialect="mimo",
+            api_key="relay-test-key",
+            provider="lighting",
+            model=DEEPSEEK_FLASH_MODEL,
+            base_url="https://lightingtheword.com/v1",
+            request_dialect="deepseek",
             thinking_enabled=True,
             conversation_log_dir=None,
             context_window_tokens=1_000_000,
@@ -3468,11 +3467,11 @@ def _mimo_child_gateway(
 
 
 def test_provider_refusal_ends_the_child_refused_and_the_parent_is_told() -> None:
-    """The recorded MiMo refusal is a provider verdict, not the child's
+    """A provider refusal is a provider verdict, not the child's
     report: the child ends ``refused`` at once (no retry), the trace counts it
     as a provider error, and the parent's observation says so plainly."""
 
-    gateway, transport = _mimo_child_gateway(_MIMO_REFUSAL, "content_filter")
+    gateway, transport = _refusing_child_gateway(_REFUSAL, "content_filter")
     finish = _FinishStub("test")
     parent = ScriptedLLM(
         [
@@ -3506,7 +3505,7 @@ def test_provider_refusal_ends_the_child_refused_and_the_parent_is_told() -> Non
     assert completed["ok"] is False and completed["status"] == "refused"
     assert completed["summary"] == "" and completed["llm_errors"] == 1
     assert "provider refused the request" in completed["error"]
-    assert _MIMO_REFUSAL in completed["error"]
+    assert _REFUSAL in completed["error"]
     traced = [payload for event, payload in events if event == "subagent_llm_error"]
     assert [payload["error_type"] for payload in traced] == ["provider_refusal"]
     assert not [payload for event, payload in events if event == "subagent_llm"]
@@ -3518,11 +3517,11 @@ def test_a_report_quoting_the_refusal_sentence_is_still_a_report() -> None:
     """The finish_reason decides, never the wording: the same sentence under
     an ordinary ``stop`` is the child's own report."""
 
-    gateway, _transport = _mimo_child_gateway(_MIMO_REFUSAL, "stop")
+    gateway, _transport = _refusing_child_gateway(_REFUSAL, "stop")
     result = make_engine(
         llm=gateway,
     ).run_with_transcript("screen limit events", role="general-purpose")[0]
-    assert result["status"] == "completed" and result["summary"] == _MIMO_REFUSAL
+    assert result["status"] == "completed" and result["summary"] == _REFUSAL
     assert "error" not in result and "llm_errors" not in result
 
 
@@ -4297,7 +4296,7 @@ def test_children_run_on_their_own_gateway_inside_the_shared_session_quota() -> 
     )
     assert (shared.subagent_cap, shared.parent_reserve) == (2, 0)
     parent_llm = ScriptedLLM([ProviderResponse(content="parent")], context_window_tokens=128_000)
-    parent_llm.provider, parent_llm.model = "deepseek", "deepseek-flash"
+    parent_llm.provider, parent_llm.model = "lighting", DEEPSEEK_FLASH_MODEL
     child_llm = ScriptedLLM(
         [
             ProviderResponse(

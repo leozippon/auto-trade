@@ -737,14 +737,14 @@ class DefaultsDriftTest(unittest.TestCase):
             },
         )
         moved = {
-            "model": "deepseek-flash",
+            "model": "gpt-6.1-sol",
             "max_null_controls": 7,
             "screen_boards": ("gem", "star"),
             "research_start": "20190701",
         }
         with patch.dict(WEB_CREATE_DEFAULTS, moved):
             after = rendered()
-        self.assertEqual(after["model"], "deepseek-flash")
+        self.assertEqual(after["model"], "gpt-6.1-sol")
         self.assertEqual(after["max_null_controls"], 7)
         self.assertEqual(after["screen_boards"], ["gem", "star"])
         self.assertEqual(after["research_start"], "20190701")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -17,21 +17,7 @@ from .pricing import FREE, TokenPrices
 from .proxy import LLMProxy
 
 LOCAL_QWEN_MODEL = "qwen-3.8-27b-fp8"
-# The one model DeepSeek serves under its own name (DeepSeek-V4.1-Flash). The
-# legacy names deepseek-v4-flash, deepseek-chat and deepseek-reasoner, and
-# deepseek-v4-pro since 2026-09-14, are routed to it server-side, so an experiment
-# naming any of them would run on Flash under another label; they are refused.
-DEEPSEEK_FLASH_MODEL = "deepseek-flash"
-# Xiaomi's hosted models; the API takes ids in lower case only.
-MIMO_FLASH_MODEL = "mimo-v2.6-flash"
-MIMO_PRO_MODEL = "mimo-v2.6-pro"
-MIMO_MODELS = (MIMO_FLASH_MODEL, MIMO_PRO_MODEL)
-MODEL_CHOICES = (
-    LOCAL_QWEN_MODEL,
-    DEEPSEEK_FLASH_MODEL,
-    *MIMO_MODELS,
-    *_lighting.MODEL_CHOICES,
-)
+MODEL_CHOICES = (LOCAL_QWEN_MODEL, *_lighting.MODEL_CHOICES)
 
 
 @dataclass(frozen=True)
@@ -60,20 +46,6 @@ class ModelProfile:
     output_shares_context_window: bool = True
 
 
-_DEEPSEEK_PROFILE = ModelProfile(
-    provider="deepseek",
-    api_key_env="DEEPSEEK_API_KEY",
-    base_url_env="DEEPSEEK_BASE_URL",
-    default_base_url="https://api.deepseek.com",
-    request_dialect="deepseek",
-    # The weekday-peak list rate as of 2026-10-14 (docs/PARAMETERS_REFERENCE.md
-    # §3); off-peak hours bill half, which the cap ignores. DeepSeek reports no
-    # cache write.
-    prices=TokenPrices(0.30, 0.006, 1.20, 0.30),
-    # What the account's GET /models reported for deepseek-flash on 2026-10-02.
-    context_window_tokens=1_048_576,
-    max_output_tokens=393_216,
-)
 _VLLM_PROFILE = ModelProfile(
     provider="vllm",
     api_key_env="VLLM_API_KEY",
@@ -89,31 +61,6 @@ _VLLM_PROFILE = ModelProfile(
     # conversation before it compacts (``worker.COMPACTION_SAFETY_MARGIN_TOKENS``).
     max_output_tokens=65_536,
 )
-_MIMO_FLASH_PROFILE = ModelProfile(
-    provider="mimo",
-    api_key_env="MIMO_API_KEY",
-    base_url_env="MIMO_BASE_URL",
-    # Pay-as-you-go endpoint; Token Plan keys and overseas accounts get their
-    # own base URL from the MiMo console, set through MIMO_BASE_URL.
-    default_base_url="https://api.xiaomimimo.com/v1",
-    request_dialect="mimo",
-    # The domestic real-time list prices as of 2026-10-14
-    # (docs/PARAMETERS_REFERENCE.md §3), CNY 1.00 / 0.02 / 2.00 converted at
-    # 7.1. MiMo reports no cache write.
-    prices=TokenPrices(0.141, 0.0028, 0.282, 0.141),
-    # Flash and Pro published the same request contract (as of 2026-10-02), a
-    # "1M" window and a 131,072-token completion ceiling (thinking tokens
-    # included); the decimal reading of "1M" is the safe one.
-    context_window_tokens=1_000_000,
-    max_output_tokens=131_072,
-)
-_MIMO_PROFILES = {
-    MIMO_FLASH_MODEL: _MIMO_FLASH_PROFILE,
-    # Only the price differs: CNY 3.00 / 0.025 / 6.00 at 7.1.
-    MIMO_PRO_MODEL: replace(
-        _MIMO_FLASH_PROFILE, prices=TokenPrices(0.423, 0.0035, 0.845, 0.423)
-    ),
-}
 _LIGHTING_PROFILES = {
     model: ModelProfile(
         provider="lighting",
@@ -129,12 +76,7 @@ _LIGHTING_PROFILES = {
     for model, dialect, context_window, max_output, prices in _lighting.MODEL_PROFILES
 }
 
-_PROFILES = (
-    _DEEPSEEK_PROFILE,
-    _VLLM_PROFILE,
-    *_MIMO_PROFILES.values(),
-    *_LIGHTING_PROFILES.values(),
-)
+_PROFILES = (_VLLM_PROFILE, *_LIGHTING_PROFILES.values())
 
 # The catalog model with the narrowest window (the local Qwen). A session
 # assembled without the worker's per-role settings (tests) knows no model, so
@@ -157,7 +99,7 @@ DEFAULT_LLM_RETRY_BACKOFF_SECONDS = 2.0
 
 
 # An experiment's ``llm_key``: which relay credential its calls start on
-# (``lighting.LLM_KEY_ENVS``). Every other provider has one key, so only
+# (``lighting.LLM_KEY_ENVS``). The local model has one key, so only
 # ``primary`` applies to it.
 LLM_KEYS = tuple(_lighting.LLM_KEY_ENVS)
 
@@ -185,12 +127,8 @@ def gateway_env_names() -> tuple[str, ...]:
 
 
 def model_profile(model: str) -> ModelProfile:
-    if model == DEEPSEEK_FLASH_MODEL:
-        return _DEEPSEEK_PROFILE
     if model == LOCAL_QWEN_MODEL:
         return _VLLM_PROFILE
-    if model in _MIMO_PROFILES:
-        return _MIMO_PROFILES[model]
     if model in _LIGHTING_PROFILES:
         return _LIGHTING_PROFILES[model]
     raise ValueError(
@@ -242,7 +180,7 @@ def build_model_gateway(
     profile for every provider; neither can be supplied by experiment
     parameters, so no configuration can point the Authorization header at a
     secret the profile did not name. ``llm_key`` only chooses which of the
-    relay's two fixed keys a relay gateway starts on; any other provider
+    relay's two fixed keys a relay gateway starts on; the local model
     refuses ``alternate``, having one key.
     """
 
@@ -283,12 +221,6 @@ def build_model_gateway(
             conversation_log_dir=conversation_log_dir,
             llm_key=llm_key,
         )
-    deepseek = profile.request_dialect == "deepseek"
-    # DeepSeek and the local Qwen send no level with thinking off, so the level
-    # rides as given; MiMo's thinking is on/off only: no effort level to send.
-    effort = (
-        reasoning_effort if profile.request_dialect in ("deepseek", "vllm-qwen") else None
-    )
     return cast(
         LLMProxy,
         OpenAICompatibleProxy(
@@ -305,9 +237,7 @@ def build_model_gateway(
                 max_output_tokens=profile.max_output_tokens,
                 temperature=temperature,
                 thinking_enabled=thinking_enabled,
-                reasoning_effort=effort,
-                # Only the DeepSeek dialect sends a user id.
-                user_id="autotrade-hl" if deepseek else "",
+                reasoning_effort=reasoning_effort,
                 conversation_log_dir=conversation_log_dir,
                 context_window_tokens=profile.context_window_tokens,
                 output_shares_context_window=profile.output_shares_context_window,
@@ -317,13 +247,9 @@ def build_model_gateway(
 
 
 __all__ = [
-    "DEEPSEEK_FLASH_MODEL",
     "DEFAULT_LLM_RETRY_BACKOFF_SECONDS",
     "LLM_KEYS",
     "LOCAL_QWEN_MODEL",
-    "MIMO_FLASH_MODEL",
-    "MIMO_MODELS",
-    "MIMO_PRO_MODEL",
     "MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS",
     "MIN_CONTEXT_WINDOW_TOKENS",
     "MODEL_CHOICES",

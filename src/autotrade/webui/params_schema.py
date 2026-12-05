@@ -588,7 +588,7 @@ _FIELDS: list[dict[str, object]] = [
         "type": "choice",
         "choices": list(reversed(REASONING_EFFORTS)),
         "choice_labels": {"xhigh": "极高", "medium": "中", "low": "低"},
-        "help": "启用推理模式时 Agent 主对话与子代理的推理强度；三档即本机 Qwen 模板在线上真正区分的档位。推理只有开关、没有强度档的模型（mimo-v2.6-flash）不使用此项。",
+        "help": "启用推理模式时 Agent 主对话与子代理的推理强度；三档即本机 Qwen 模板在线上真正区分的档位。",
     },
     {
         "key": "no_thinking",

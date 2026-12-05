@@ -231,7 +231,6 @@ def build_gateway(
                     in {RESPONSES_DIALECT, DEEPSEEK_DIALECT}
                     else None
                 ),
-                user_id="",
                 conversation_log_dir=conversation_log_dir,
                 context_window_tokens=profile.context_window_tokens,
                 output_shares_context_window=profile.output_shares_context_window,

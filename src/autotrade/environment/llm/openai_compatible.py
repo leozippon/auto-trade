@@ -2,10 +2,9 @@
 
 One transport, stream assembler, retry policy, redaction rule and audit log for
 every provider that speaks the Chat Completions dialect: the authenticated local
-vLLM endpoint, DeepSeek's public API, Xiaomi's hosted MiMo API and the Chat
-models of the relay in ``lighting.py``. Where a provider's request contract
-differs, its ``request_dialect`` decides the fields in
-:meth:`OpenAICompatibleProxy.complete`.
+vLLM endpoint and the Chat models of the relay in ``lighting.py``. Where a
+provider's request contract differs, its ``request_dialect`` decides the
+fields in :meth:`OpenAICompatibleProxy.complete`.
 """
 
 from __future__ import annotations
@@ -49,7 +48,6 @@ from .proxy import (
 # which the local gateway sends as they are and the other dialects with
 # levels map onto theirs. A config carrying any other level is refused.
 REASONING_EFFORTS = ("low", "medium", "xhigh")
-USER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
 _EMPTY_PROVIDER_RESPONSE_ERROR = "provider response must contain content or tool calls"
 # A generation cut at max_tokens inside a tool call (finish_reason=length)
 # leaves unparseable arguments. That is the model's own doing, not a
@@ -72,11 +70,9 @@ _MALFORMED_TOOL_CALL_ERROR = (
 )
 # A provider that withholds a reply says so with the Chat Completions
 # finish_reason "content_filter" and puts its own refusal where the answer
-# would be. MiMo, 2026-10-02: HTTP 200 and an ordinary stream whose last chunk
-# carries finish_reason=content_filter with the content "The request was
-# rejected because it was considered high risk". The field, never the wording,
-# decides: that text is not model output, so the response is rejected as a
-# refusal, without a retry, and no tool call from it is executed.
+# would be, in an HTTP 200 reply. The field, never the wording, decides: that
+# text is not model output, so the response is rejected as a refusal, without
+# a retry, and no tool call from it is executed.
 _CONTENT_FILTER_FINISH_REASON = "content_filter"
 _PROVIDER_REFUSAL_ERROR = (
     "provider refused the request (finish_reason=content_filter); "
@@ -100,11 +96,6 @@ _QWEN_NON_THINKING_SAMPLING = {
 # xhigh into high). The shared scale keeps its order on the wire: its top tier
 # xhigh is DeepSeek's max, as it is Qwen's xhigh.
 _DEEPSEEK_REASONING_EFFORTS = {"low": "low", "medium": "high", "xhigh": "max"}
-# MiMo's Chat Completions contract: the output budget is named
-# ``max_completion_tokens``, thinking is on/off with no effort level,
-# temperature is bounded at 1.5, and ``tool_choice`` only knows ``auto`` (any
-# other value is dropped server-side and behaves as ``auto``).
-_MIMO_MAX_TEMPERATURE = 1.5
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -270,7 +261,6 @@ class OpenAICompatibleConfig:
     temperature: float = 0.0
     thinking_enabled: bool = False
     reasoning_effort: str | None = None
-    user_id: str = "autotrade-hl"
     conversation_log_dir: str | Path | None = None
     context_window_tokens: int | None = None
     # The profile's ``output_shares_context_window``.
@@ -288,7 +278,6 @@ class OpenAICompatibleConfig:
             "openai",
             "deepseek",
             "vllm-qwen",
-            "mimo",
             "openai-responses",
         }:
             raise ValueError("unsupported request dialect")
@@ -312,15 +301,6 @@ class OpenAICompatibleConfig:
         ):
             raise ValueError(
                 "reasoning_effort must be one of " + ", ".join(REASONING_EFFORTS)
-            )
-        if self.request_dialect == "mimo":
-            if self.reasoning_effort is not None:
-                raise ValueError("mimo thinking has no reasoning_effort level")
-            if self.temperature > _MIMO_MAX_TEMPERATURE:
-                raise ValueError("mimo temperature must be in [0, 1.5]")
-        if self.user_id and not USER_ID_PATTERN.fullmatch(self.user_id):
-            raise ValueError(
-                "user_id must match [A-Za-z0-9_-] and be at most 512 chars"
             )
         if self.conversation_log_dir == "":
             raise ValueError(
@@ -355,7 +335,6 @@ class OpenAICompatibleConfig:
             "temperature": self.temperature,
             "thinking_enabled": self.thinking_enabled,
             "reasoning_effort": self.reasoning_effort,
-            "user_id": self.user_id,
             "conversation_logging_enabled": self.conversation_log_dir is not None,
             "context_window_tokens": self.context_window_tokens,
         }
@@ -403,9 +382,6 @@ class OpenAICompatibleProxy:
         """Clone this proxy with another thinking setting; shares the
         transport and clock."""
 
-        if self.config.request_dialect == "mimo":
-            # A sub-agent's level becomes plain on/off: MiMo has no levels.
-            reasoning_effort = None
         return OpenAICompatibleProxy(
             replace(self.config, thinking_enabled=enabled, reasoning_effort=reasoning_effort),
             transport=self._transport,
@@ -415,11 +391,7 @@ class OpenAICompatibleProxy:
     def _output_token_field(self) -> str:
         """The wire field carrying this dialect's output budget."""
 
-        return (
-            "max_completion_tokens"
-            if self.config.request_dialect == "mimo"
-            else "max_tokens"
-        )
+        return "max_tokens"
 
     def _build_request_body(
         self,
@@ -446,19 +418,16 @@ class OpenAICompatibleProxy:
                 body.update(_QWEN_NON_THINKING_SAMPLING)
         else:
             body["temperature"] = self.config.temperature
-        if dialect in ("deepseek", "mimo"):
+        if dialect == "deepseek":
             body["thinking"] = {
                 "type": "enabled" if self.config.thinking_enabled else "disabled"
             }
-        if dialect == "deepseek":
             # Any effort switches DeepSeek's thinking on, so none is sent with
             # thinking disabled.
             if self.config.thinking_enabled and self.config.reasoning_effort is not None:
                 body["reasoning_effort"] = _DEEPSEEK_REASONING_EFFORTS[
                     self.config.reasoning_effort
                 ]
-            if self.config.user_id:
-                body["user_id"] = self.config.user_id
         elif dialect == "vllm-qwen":
             chat_template_kwargs: dict[str, object] = {
                 "enable_thinking": self.config.thinking_enabled
@@ -504,13 +473,6 @@ class OpenAICompatibleProxy:
     ) -> ProviderResponse:
         if not messages:
             raise ValueError("messages cannot be empty")
-        dialect = self.config.request_dialect
-        if dialect == "mimo" and tools and tool_choice not in ("auto", "none"):
-            raise ValueError("mimo honours only tool_choice auto or none")
-        if dialect == "mimo" and tool_choice == "none":
-            # MiMo would answer a "none" as "auto"; a model that sees no tool
-            # schema cannot call one, which is what "none" asks for.
-            tools = ()
         stream = bool(tools)
         requested_max_tokens = max_tokens or self.config.max_tokens
         if self.config.max_output_tokens is not None:

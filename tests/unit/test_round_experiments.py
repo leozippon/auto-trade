@@ -25,7 +25,8 @@ import pytest
 
 from autotrade.environment.data.contracts import BENCHMARK_INDEXES
 from autotrade.environment.gpu import GpuUnavailableError, host_min_free_gpu_memory_mib
-from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL, MIMO_FLASH_MODEL
+from autotrade.environment.llm.lighting import DEEPSEEK_FLASH_MODEL
+from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.replay.style import MIN_REGRESSION_DAYS
 from autotrade.environment.sandbox import SandboxSpec
 from autotrade.environment.strategy_loader import validate_strategy_package
@@ -579,7 +580,7 @@ def test_a_fill_with_nothing_to_do_is_the_steady_state(
 
 
 # Both session roles hosted: the experiment does not count against the local limit.
-HOSTED_ROLES = {"model": MIMO_FLASH_MODEL, "subagent_model": MIMO_FLASH_MODEL}
+HOSTED_ROLES = {"model": DEEPSEEK_FLASH_MODEL, "subagent_model": DEEPSEEK_FLASH_MODEL}
 
 
 def test_a_fill_holds_a_local_experiment_at_the_local_limit_and_creates_the_hosted_one_behind_it(

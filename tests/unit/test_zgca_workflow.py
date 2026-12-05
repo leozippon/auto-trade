@@ -127,7 +127,7 @@ TOOLS = {"instance": MOCK_INSTANCE, "dev": MOCK_DEV, "curl": MOCK_CURL, "docker"
 # A local .env as the host keeps it: data tokens beside the model gateway keys.
 LOCAL_ENV = (
     "TUSHARE_TOKEN=tushare-relay\nTUSHARE_TOKEN_TMP=tushare-official\nHF_TOKEN=hf\n"
-    "# DEEPSEEK_API_KEY=commented-out\nexport LIGHTING_API_KEY=relay-primary\nLIGHTING_API_KEY_ALT=relay-alt\n"
+    "# LIGHTING_BASE_URL=commented-out\nexport LIGHTING_API_KEY=relay-primary\nLIGHTING_API_KEY_ALT=relay-alt\n"
 )
 SHIPPED_ENV = "export LIGHTING_API_KEY=relay-primary\nLIGHTING_API_KEY_ALT=relay-alt\n"
 

@@ -39,6 +39,7 @@ from autotrade.environment.llm.lighting import (
     MODEL_PROFILES,
     LightingProxy,
 )
+from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.llm.pricing import TokenPrices
 from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.environment.tools.base import validate_arguments
@@ -440,10 +441,8 @@ def test_responses_payload_maps_history_tools_and_reasoning(tmp_path: Path):
         "messages",
         "temperature",
         "max_tokens",
-        "max_completion_tokens",
         "stream_options",
         "thinking",
-        "user_id",
     } & body.keys()
     assert response.content == "done"
     assert response.usage == {
@@ -906,7 +905,7 @@ def test_llm_key_is_a_choice_of_the_relay_keys_only(tmp_path: Path):
     with pytest.raises(ValueError, match="llm_key must be one of primary, alternate"):
         build_model_gateway(MODEL, env_file=env_file, llm_key=API_KEY_ALT_ENV)
     with pytest.raises(ValueError, match="llm_key alternate chooses the relay's key"):
-        build_model_gateway("deepseek-flash", env_file=env_file, llm_key="alternate")
+        build_model_gateway(LOCAL_QWEN_MODEL, env_file=env_file, llm_key="alternate")
     with pytest.raises(ValueError, match=f"set {API_KEY_ALT_ENV}"):
         build_model_gateway(
             MODEL,
@@ -1191,7 +1190,6 @@ def test_relay_deepseek_id_uses_the_deepseek_dialect(tmp_path: Path):
     assert body["reasoning_effort"] == "max"
     assert body["messages"] == [{"role": "user", "content": "1+1?"}]
     assert "max_tokens" in body
-    assert "user_id" not in body
     assert response.content == "2"
     assert response.reasoning_content == "1+1"
 

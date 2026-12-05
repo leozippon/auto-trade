@@ -129,7 +129,6 @@ def test_the_worker_attaches_exactly_the_cards_the_console_claimed(
     those devices, and a claim that disagrees with the experiment's GPU count stops
     the worker instead of attaching some other number of cards."""
     repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     assert load_worker_options(experiment, repo_root=repo).agent_sandbox.gpu == "auto"
     write_gpu_claim(experiment / "hitl", [5])
@@ -149,9 +148,9 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(
         {
-            "model": "deepseek-flash",
-            "subagent_model": "deepseek-flash",
-            "compact_model": "deepseek-flash",
+            "model": "DeepSeek-V4.1-Flash",
+            "subagent_model": "DeepSeek-V4.1-Flash",
+            "compact_model": "DeepSeek-V4.1-Flash",
             "reasoning_effort": "medium",
             "no_thinking": True,
             "disable_context_compact": False,
@@ -162,7 +161,7 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
         }
     )
     path.write_text(json.dumps(params), encoding="utf-8")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only-key")
+    monkeypatch.setenv("LIGHTING_API_KEY", "test-only-key")
     # No role runs on the local model, so its gateway key is not required.
     monkeypatch.delenv("VLLM_API_KEY", raising=False)
 
@@ -171,7 +170,7 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
     assert settings.subagent_model == settings.model
     main = settings.build_gateway("main").config
     compact = settings.build_gateway("compact").config
-    assert (main.model, compact.model) == ("deepseek-flash", "deepseek-flash")
+    assert (main.model, compact.model) == ("DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash")
     assert main.thinking_enabled is False
     # Thinking is off, so no role sends a reasoning effort.
     assert main.reasoning_effort is None
@@ -181,7 +180,7 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
     assert compact.max_tokens == 1_200
     assert settings.compact_enabled is True
     # The configured 90,000 sits below every role's DeepSeek bound
-    # (1,048,576 − output budget − 8,192 margin), so it applies as configured.
+    # (1,000,000 − output budget − 8,192 margin), so it applies as configured.
     assert settings.compaction.token_threshold == 90_000
     assert settings.compaction.keep_recent_messages == 10
     assert settings.compaction.max_response_tokens == 1_200
@@ -333,7 +332,7 @@ def test_an_experiment_without_the_boundary_keys_keeps_todays_containers_and_one
         start(strategy_state_disk="64 GB")
 
 
-def test_worker_resolves_mixed_local_and_deepseek_roles_with_real_timeout(
+def test_worker_resolves_mixed_local_and_relay_roles_with_real_timeout(
     tmp_path: Path,
     monkeypatch,
 ):
@@ -343,14 +342,14 @@ def test_worker_resolves_mixed_local_and_deepseek_roles_with_real_timeout(
     params.update(
         {
             "model": LOCAL_QWEN_MODEL,
-            "subagent_model": "deepseek-flash",
-            "compact_model": "deepseek-flash",
+            "subagent_model": "DeepSeek-V4.1-Flash",
+            "compact_model": "DeepSeek-V4.1-Flash",
             "compact_token_threshold": 20_000,
             "per_call_timeout_seconds": 120,
         }
     )
     path.write_text(json.dumps(params), encoding="utf-8")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
+    monkeypatch.setenv("LIGHTING_API_KEY", "relay-test-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:8010/v1")
 
@@ -361,11 +360,11 @@ def test_worker_resolves_mixed_local_and_deepseek_roles_with_real_timeout(
     assert isinstance(main, OpenAICompatibleProxy)
     assert main.provider == "vllm"
     assert isinstance(subagent, OpenAICompatibleProxy)
-    assert subagent.provider == "deepseek"
-    assert subagent.model == "deepseek-flash"
+    assert subagent.provider == "lighting"
+    assert subagent.model == "DeepSeek-V4.1-Flash"
     # Each role asks for its own model's longest reply.
     assert main.config.max_tokens == model_profile(LOCAL_QWEN_MODEL).max_output_tokens == 65_536
-    assert subagent.config.max_tokens == model_profile("deepseek-flash").max_output_tokens == 393_216
+    assert subagent.config.max_tokens == model_profile("DeepSeek-V4.1-Flash").max_output_tokens == 384_000
     assert main.config.timeout_seconds == 120
     assert main.config.reasoning_effort == "xhigh"
     with pytest.raises(ValueError, match="unknown model role: meta"):
@@ -442,9 +441,7 @@ def test_every_catalog_model_asks_for_its_own_longest_reply_and_compacts_before_
         probe = type(gateway)(replace(gateway.config, conversation_log_dir=None), transport=capture)
         with pytest.raises(LLMProxyError, match="captured"):
             probe.complete([ChatMessage("user", "hi")], max_tokens=settings.max_tokens_for("main"))
-        field = {"openai-responses": "max_output_tokens", "mimo": "max_completion_tokens"}.get(
-            profile.request_dialect, "max_tokens"
-        )
+        field = "max_output_tokens" if profile.request_dialect == "openai-responses" else "max_tokens"
         assert capture.bodies[0][field] == profile.max_output_tokens, model
         reply = profile.max_output_tokens if profile.output_shares_context_window else 0
         for role in ("main", "subagent"):
@@ -468,7 +465,6 @@ def test_worker_derives_the_compaction_threshold_from_the_model_context(
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params["model"] = LOCAL_QWEN_MODEL
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     for absent in (None, ""):
         params["compact_token_threshold"] = absent
@@ -500,29 +496,29 @@ def test_worker_derives_the_compaction_threshold_from_the_model_context(
     assert capped.compaction.token_threshold == derived + 1_000
 
 
-def test_worker_default_threshold_fits_deepseek_and_compaction_can_be_disabled(
+def test_worker_default_threshold_fits_the_relay_deepseek_and_compaction_can_be_disabled(
     tmp_path: Path,
     monkeypatch,
 ):
     repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
-    params["model"] = "deepseek-flash"
-    params["compact_model"] = "deepseek-flash"
+    params["model"] = "DeepSeek-V4.1-Flash"
+    params["compact_model"] = "DeepSeek-V4.1-Flash"
     # Null derives the threshold per role.
     params["compact_token_threshold"] = None
     path.write_text(json.dumps(params), encoding="utf-8")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
+    monkeypatch.setenv("LIGHTING_API_KEY", "relay-test-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     options = load_worker_options(experiment, repo_root=repo)
-    # 1,048,576 − 393,216 longest reply − 8,192 margin: shipped defaults launch.
-    assert options.llm.compaction.token_threshold == 647_168
+    # 1,000,000 − 384,000 longest reply − 8,192 margin: shipped defaults launch.
+    assert options.llm.compaction.token_threshold == 607_808
     # A file without the key reads the parameter's one default, the null a
     # console create stamps, so it derives the same bound.
     assert WEB_CREATE_DEFAULTS["compact_token_threshold"] is None
     params.pop("compact_token_threshold")
     path.write_text(json.dumps(params), encoding="utf-8")
-    assert load_worker_options(experiment, repo_root=repo).llm.compaction.token_threshold == 647_168
+    assert load_worker_options(experiment, repo_root=repo).llm.compaction.token_threshold == 607_808
     params["disable_context_compact"] = True
     path.write_text(json.dumps(params), encoding="utf-8")
     disabled = load_worker_options(experiment, repo_root=repo)
@@ -628,7 +624,7 @@ def test_worker_gives_subagents_their_own_gateway_and_compaction_budget(
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(
         {
-            "model": "deepseek-flash",
+            "model": "DeepSeek-V4.1-Flash",
             "subagent_model": LOCAL_QWEN_MODEL,
             "compact_model": LOCAL_QWEN_MODEL,
             "compact_max_tokens": 1_600,
@@ -636,7 +632,7 @@ def test_worker_gives_subagents_their_own_gateway_and_compaction_budget(
             "compact_token_threshold": None,
         }
     )
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
+    monkeypatch.setenv("LIGHTING_API_KEY", "relay-test-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
 
     def settings_for(**overrides: object):
@@ -652,8 +648,8 @@ def test_worker_gives_subagents_their_own_gateway_and_compaction_budget(
     assert child.config.thinking_enabled and child.config.reasoning_effort == "xhigh"
     # The child asks for its own model's longest reply, not the parent's.
     assert child.config.max_tokens == 65_536
-    assert settings.max_tokens_for("main") == 393_216
-    assert settings.build_gateway("main").provider == "deepseek"
+    assert settings.max_tokens_for("main") == 384_000
+    assert settings.build_gateway("main").provider == "lighting"
     # The local compaction model reads the whole parent conversation:
     # 262,144 − 1,600 − 8,192 bounds the DeepSeek parent; the children
     # compact at their own Qwen bound 262,144 − 65,536 − 8,192.
@@ -663,9 +659,9 @@ def test_worker_gives_subagents_their_own_gateway_and_compaction_budget(
     with pytest.raises(ValueError, match="unknown conversation role"):
         settings.compaction_for("compact")
     # With a DeepSeek compaction model the parent compacts at its own bound
-    # 1,048,576 − 393,216 − 8,192.
-    settings = settings_for(compact_model="deepseek-flash")
-    assert settings.compaction.token_threshold == 647_168
+    # 1,000,000 − 384,000 − 8,192.
+    settings = settings_for(compact_model="DeepSeek-V4.1-Flash")
+    assert settings.compaction.token_threshold == 607_808
     assert settings.compaction_for("subagent").token_threshold == 188_416
     # A stated threshold holds for every conversation role, so it is refused
     # past the narrowest role's bound and applies to both below it.
@@ -678,7 +674,7 @@ def test_worker_gives_subagents_their_own_gateway_and_compaction_budget(
     assert settings.compaction_for("subagent").token_threshold == 180_000
     settings_for(compact_token_threshold=None)
     # Every gateway is validated at create preflight without credentials.
-    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    monkeypatch.delenv("LIGHTING_API_KEY")
     monkeypatch.delenv("VLLM_API_KEY")
     with pytest.raises(ValueError, match="API key"):
         load_worker_options(experiment, repo_root=repo)
@@ -851,7 +847,6 @@ def test_worker_rejects_invalid_model_context_params(
     params = json.loads(path.read_text(encoding="utf-8"))
     params[key] = value
     path.write_text(json.dumps(params), encoding="utf-8")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     with pytest.raises(ValueError, match=message):
         load_worker_options(experiment, repo_root=repo)
@@ -1187,7 +1182,7 @@ def test_preflight_narrows_exactly_three_things_and_nothing_else(
     """
     from autotrade.pipelines.worker import resolve_worker_options
 
-    for name in ("DEEPSEEK_API_KEY", "LIGHTING_API_KEY", "LIGHTING_API_KEY_ALT", "VLLM_API_KEY"):
+    for name in ("LIGHTING_API_KEY", "LIGHTING_API_KEY_ALT", "VLLM_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     repo = tmp_path / "repo"
     experiments_root = repo / "experiments"
@@ -1255,7 +1250,6 @@ def test_preflight_narrows_exactly_three_things_and_nothing_else(
 
 def test_compaction_gateway_makes_one_attempt(tmp_path: Path, monkeypatch):
     repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     settings = load_worker_options(experiment, repo_root=repo).llm
     assert settings.build_gateway("compact").config.retry_transient is False
@@ -1280,7 +1274,6 @@ def test_worker_reasoning_effort_offers_exactly_the_wire_levels(
 
     repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
     path = experiment / "hitl/params.json"
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     for effort in (*REASONING_EFFORTS, "high", "max"):
         params = json.loads(path.read_text(encoding="utf-8"))

@@ -28,7 +28,8 @@ from fastapi.testclient import TestClient
 from autotrade.common.records import write_json_atomic
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.llm import MODEL_CHOICES
-from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL, MIMO_FLASH_MODEL
+from autotrade.environment.llm.lighting import DEEPSEEK_FLASH_MODEL
+from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.tools.workspace import WORKSPACE_MIN_FREE_BYTES
 from autotrade.environment.trace import TRACE_PAYLOAD_HEAD_CHARS, AgentTraceWriter
 from autotrade.pipelines.config import (
@@ -158,14 +159,10 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
         "compact_max_calls",
     ]
     assert fields["model"]["choices"] == list(MODEL_CHOICES)
-    # The whole catalogue: the local Qwen, the direct DeepSeek and MiMo ids,
-    # and the relay's gpt-6 ids, gemini-4-argon, DeepSeek-V4.1-Flash and Qwen
-    # Max.
+    # The whole catalogue: the local Qwen and the relay's gpt-6 ids,
+    # gemini-4-argon, DeepSeek-V4.1-Flash and Qwen Max.
     assert MODEL_CHOICES == (
         "qwen-3.8-27b-fp8",
-        "deepseek-flash",
-        "mimo-v2.6-flash",
-        "mimo-v2.6-pro",
         "gpt-6-astra",
         "gpt-6.1-sol",
         "gemini-4-argon",
@@ -294,9 +291,9 @@ def test_cli_exposes_distinct_session_and_subagent_model_choices() -> None:
     assert not hasattr(defaults, "nl_model")
     assert not hasattr(defaults, "meta_model")
     mixed = parser.parse_args(
-        ["--model", "deepseek-flash", "--subagent-model", LOCAL_QWEN_MODEL]
+        ["--model", "gpt-6.1-sol", "--subagent-model", LOCAL_QWEN_MODEL]
     )
-    assert mixed.model == "deepseek-flash"
+    assert mixed.model == "gpt-6.1-sol"
     assert mixed.subagent_model == LOCAL_QWEN_MODEL
 
 
@@ -405,9 +402,9 @@ def test_experiment_endpoint_creates_only_persistent_sandbox_research(tmp_path: 
                     "include_macro": False,
                     "events_datasets": ["margin", "moneyflow"],
                     "screen_boards": ["main", "gem"],
-                    "model": "deepseek-flash",
+                    "model": "gpt-6.1-sol",
                     "subagent_model": LOCAL_QWEN_MODEL,
-                    "compact_model": "deepseek-flash",
+                    "compact_model": "gpt-6.1-sol",
                     "reasoning_effort": "medium",
                     "no_thinking": True,
                     "disable_context_compact": False,
@@ -435,10 +432,10 @@ def test_experiment_endpoint_creates_only_persistent_sandbox_research(tmp_path: 
     assert params["include_macro"] is False
     assert params["events_datasets"] == ["margin", "moneyflow"]
     assert params["screen_boards"] == ["main", "gem"]
-    assert params["model"] == "deepseek-flash"
+    assert params["model"] == "gpt-6.1-sol"
     assert params["subagent_model"] == LOCAL_QWEN_MODEL
     assert "nl_model" not in params
-    assert params["compact_model"] == "deepseek-flash"
+    assert params["compact_model"] == "gpt-6.1-sol"
     assert params["reasoning_effort"] == "medium"
     assert params["no_thinking"] is True
     assert params["compact_token_threshold"] == 90_000
@@ -717,14 +714,14 @@ class WebuiBackendTest(unittest.TestCase):
             "llm_env_file",
         )
         params = {
-            "model": "deepseek-flash",
+            "model": "gpt-6.1-sol",
             **DEFAULT_RESEARCH_GEOMETRY.to_record(), **CREATE_RULES,
             "_created_at": "2026-09-13T00:00:00+00:00",
             **{key: f"secret-{key}" for key in operator_only},
         }
         self.assertEqual(
             _public_params(params),
-            {"model": "deepseek-flash", **DEFAULT_RESEARCH_GEOMETRY.to_record(), **CREATE_RULES},
+            {"model": "gpt-6.1-sol", **DEFAULT_RESEARCH_GEOMETRY.to_record(), **CREATE_RULES},
         )
 
     # ---- result routes ---------------------------------------------------------
@@ -1352,7 +1349,7 @@ class WebuiBackendTest(unittest.TestCase):
         names: list[str] = []
         for kind, count, model in (
             ("local", local, LOCAL_QWEN_MODEL),
-            ("hosted", hosted, MIMO_FLASH_MODEL),
+            ("hosted", hosted, DEEPSEEK_FLASH_MODEL),
         ):
             for index in range(count):
                 name = f"running_{kind}_{index}"
@@ -1385,7 +1382,7 @@ class WebuiBackendTest(unittest.TestCase):
         local model; only those are refused at the local limit, and the refusal
         names the limit and the local experiments holding it."""
 
-        hosted = {"model": MIMO_FLASH_MODEL, "subagent_model": MIMO_FLASH_MODEL}
+        hosted = {"model": DEEPSEEK_FLASH_MODEL, "subagent_model": DEEPSEEK_FLASH_MODEL}
         # The last local slot is still free below the limit, beside hosted experiments.
         running = self._running_experiments(local=MAX_RUNNING_LOCAL_EXPERIMENTS - 1, hosted=2)
         self._create_under(running, "exp_last_local")
@@ -1445,7 +1442,7 @@ class WebuiBackendTest(unittest.TestCase):
                 )
 
     def test_total_limit_refuses_local_and_hosted_creates_alike(self) -> None:
-        hosted = {"model": MIMO_FLASH_MODEL, "subagent_model": MIMO_FLASH_MODEL}
+        hosted = {"model": DEEPSEEK_FLASH_MODEL, "subagent_model": DEEPSEEK_FLASH_MODEL}
         hosted_count = MAX_RUNNING_EXPERIMENTS - MAX_RUNNING_LOCAL_EXPERIMENTS + 1
         running = self._running_experiments(local=MAX_RUNNING_LOCAL_EXPERIMENTS - 1, hosted=hosted_count)
         self.assertEqual(len(running), MAX_RUNNING_EXPERIMENTS)
@@ -1507,8 +1504,8 @@ class WebuiBackendTest(unittest.TestCase):
         }
         hosted_params = {
             **local_params,
-            "model": MIMO_FLASH_MODEL,
-            "subagent_model": MIMO_FLASH_MODEL,
+            "model": DEEPSEEK_FLASH_MODEL,
+            "subagent_model": DEEPSEEK_FLASH_MODEL,
         }
         local_full = self._running_experiments(local=MAX_RUNNING_LOCAL_EXPERIMENTS, hosted=0)
         total_full = local_full + self._running_experiments(
@@ -1950,6 +1947,6 @@ def test_the_local_model_count_reads_the_roles_as_the_worker_runs_them() -> None
     from autotrade.webui.manager import uses_local_model
 
     assert uses_local_model({"model": LOCAL_QWEN_MODEL, "subagent_model": ""})
-    assert uses_local_model({"model": MIMO_FLASH_MODEL, "subagent_model": LOCAL_QWEN_MODEL})
+    assert uses_local_model({"model": DEEPSEEK_FLASH_MODEL, "subagent_model": LOCAL_QWEN_MODEL})
     assert not uses_local_model({"model": "", "subagent_model": ""})
     assert not uses_local_model({})

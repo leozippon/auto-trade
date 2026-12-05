@@ -25,7 +25,7 @@ from autotrade.environment.llm import (
     ToolCall,
     token_prices,
 )
-from autotrade.environment.llm.model_profiles import MIMO_FLASH_MODEL
+from autotrade.environment.llm.lighting import DEEPSEEK_FLASH_MODEL
 from autotrade.environment.runtime import RunManifest
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.step_tree import StepTree
@@ -381,8 +381,8 @@ def test_a_validation_completing_inside_the_grace_keeps_the_conversation(
 
 class _PricedLLM(ScriptedLLM):
     # A catalog model, so the session meter charges its replies at list price.
-    provider = "mimo"
-    model = MIMO_FLASH_MODEL
+    provider = "lighting"
+    model = DEEPSEEK_FLASH_MODEL
 
 
 def _shell_reply(call_id: str, prompt_tokens: int = 0) -> ProviderResponse:
@@ -400,7 +400,7 @@ def test_api_spend_notices_then_one_wrap_up_before_the_cap_ends_the_session() ->
     time_budget = InferenceTimeBudget(duration_seconds=100_000.0)
     # The cap is what 100M uncached prompt tokens cost, so a reply's prompt
     # tokens in millions are its share of the cap in percent.
-    cap = 100_000_000 * token_prices(MIMO_FLASH_MODEL).uncached_prompt / 1e6
+    cap = 100_000_000 * token_prices(DEEPSEEK_FLASH_MODEL).uncached_prompt / 1e6
     shared = SessionCallBudget(
         max_calls=40, max_api_spend_usd=cap, time_budget=time_budget
     )
