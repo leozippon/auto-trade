@@ -1619,7 +1619,6 @@ class SnapshotBuilder:
             "coverage_start": visible_dates[0],
             "coverage_end": visible_dates[-1],
             "trade_dates": visible_dates,
-            "visible_trade_dates_by_dataset": visible_by_dataset,
             "units": "unit_contract",
             "unit_conversions": conversions,
             "availability_rule": "per-dataset daily contracts; joins include only partitions visible at the decision time",

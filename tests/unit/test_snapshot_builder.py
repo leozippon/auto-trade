@@ -835,9 +835,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertAlmostEqual(same_day["up_limit"], 11.55)
             self.assertTrue(pd.isna(same_day["turnover_rate"]))
             self.assertTrue(pd.isna(same_day["total_share"]))
-            manifest = load_snapshot_manifest(out)
-            self.assertIn("20211008", manifest["domains"]["daily"]["visible_trade_dates_by_dataset"]["daily"])
-            self.assertNotIn("20211008", manifest["domains"]["daily"]["visible_trade_dates_by_dataset"]["daily_basic"])
 
     def test_daily_suspension_flag_marks_only_intraday_halts(self):
         """`is_suspended` follows suspend_d halts, never resumptions.
