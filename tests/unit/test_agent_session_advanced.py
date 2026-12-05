@@ -16,7 +16,6 @@ from autotrade.agent.experiment_facts import build_experiment_facts
 from autotrade.agent.prompts import build_system_prompt
 from autotrade.agent.runner import (
     COMPACT_ADVISORY_FRACTION,
-    AgentSessionConfig,
     AgentSessionRunner,
 )
 from autotrade.agent.turns import PROVIDER_TRANSIENT_FAILURE_HINT
@@ -51,6 +50,7 @@ from tests.unit.support.agent_fixture import (
     TerminalTool,
     make_engine,
     make_runner,
+    session_config,
     shell_turns,
 )
 from tests.unit.support.llm_fixture import ScriptedLLM
@@ -231,7 +231,7 @@ def test_the_agent_compacts_its_own_context_and_is_pointed_at_the_trace(tmp_path
         llm=SessionBudgetLLM(llm, budget=shared, role="main"),
         tools=[DeclaredReadOnlyShell(), CompactTool(), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=8),
+        config=session_config(max_llm_calls=8),
         compactor=ContextCompactor(
             SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="compact"),
             ContextCompactionConfig(token_threshold=10**9, keep_recent_messages=2),
@@ -288,7 +288,7 @@ def test_a_summary_over_its_writers_limit_ends_on_a_whole_line_and_says_it_was_c
         llm=llm,
         tools=[DeclaredReadOnlyShell(), CompactTool(), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=8),
+        config=session_config(max_llm_calls=8),
     )
     runner.run("inspect then finish")
     [payload] = _compaction_payloads(llm.calls[-1]["messages"])
@@ -334,7 +334,7 @@ def test_a_resumed_attempt_opens_with_its_preamble_and_seeded_candidates(tmp_pat
         llm=llm,
         tools=[finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=4),
+        config=session_config(max_llm_calls=4),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     checkpoint = compaction_summary_message(SUMMARY, kind="resume", trace_ref="run_ref_first")
@@ -392,7 +392,7 @@ def test_each_compaction_restates_the_pack_readme_once_beside_its_summary(
         llm=SessionBudgetLLM(llm, budget=shared, role="main"),
         tools=[DeclaredReadOnlyShell(), CompactTool(), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=12),
+        config=session_config(max_llm_calls=12),
         compactor=ContextCompactor(
             SessionBudgetLLM(compact_llm, budget=shared, role="compact"),
             ContextCompactionConfig(
@@ -471,7 +471,7 @@ def test_a_resumed_attempt_opens_with_the_pack_readme_and_compacts_to_one_copy(t
         llm=llm,
         tools=[DeclaredReadOnlyShell(), CompactTool(), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=8),
+        config=session_config(max_llm_calls=8),
         reference_pack=PACK_README,
     )
     runner.run(
@@ -500,7 +500,7 @@ def test_a_short_summary_is_refused_and_nothing_is_compacted(tmp_path: Path):
         llm=llm,
         tools=[DeclaredReadOnlyShell(), CompactTool(), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=8),
+        config=session_config(max_llm_calls=8),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     runner.run("inspect then finish")
@@ -527,7 +527,7 @@ def test_the_context_notice_arrives_at_the_advisory_fraction_and_rearms_after_a_
         llm=SessionBudgetLLM(llm, budget=shared, role="main"),
         tools=[DeclaredReadOnlyShell(), CompactTool(), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=12),
+        config=session_config(max_llm_calls=12),
         compactor=ContextCompactor(
             SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="compact"),
             ContextCompactionConfig(token_threshold=260, min_messages=100, keep_recent_messages=2),
@@ -573,7 +573,7 @@ def test_a_runtime_compaction_updates_the_agents_own_summary(tmp_path: Path):
         llm=SessionBudgetLLM(llm, budget=shared, role="main"),
         tools=[DeclaredReadOnlyShell(), CompactTool(), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=12),
+        config=session_config(max_llm_calls=12),
         compactor=ContextCompactor(
             SessionBudgetLLM(compact_llm, budget=shared, role="compact"),
             # The floor sits above the history before the Agent's own
@@ -627,7 +627,7 @@ def test_a_read_of_the_trace_root_is_traced_as_a_stub(tmp_path: Path):
         llm=llm,
         tools=[ReadFileTool(roots), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=4),
+        config=session_config(max_llm_calls=4),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     runner.run("read then finish")
@@ -725,7 +725,7 @@ def test_session_tracks_calls_and_finish_value(tmp_path: Path):
         llm=llm,
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=2),
+        config=session_config(max_llm_calls=2),
     )
     result = runner.run("finish the validated strategy")
     assert result.finish_value["candidate"]["node_id"] == node_id
@@ -762,7 +762,7 @@ def test_session_end_counts_the_parents_failed_tool_calls(tmp_path: Path):
         llm=llm,
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=3),
+        config=session_config(max_llm_calls=3),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     runner.run("finish")
@@ -817,7 +817,7 @@ def test_session_end_tool_failures_include_the_childrens(tmp_path: Path):
         ),
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=5),
+        config=session_config(max_llm_calls=5),
         subagent=subagent,
         event_sink=lambda event, payload: events.append((event, payload)),
     )
@@ -848,7 +848,7 @@ def test_fold_session_nudges_text_only_turn_then_requires_finish(tmp_path: Path)
         llm=llm,
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=2),
+        config=session_config(max_llm_calls=2),
     )
     result = runner.run("finish")
     assert result.llm_calls == 2
@@ -874,7 +874,7 @@ def test_fold_session_replays_reasoning_with_tool_call_on_next_round(tmp_path: P
         llm=llm,
         tools=[shell, finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=2),
+        config=session_config(max_llm_calls=2),
     )
 
     runner.run("inspect and finish")
@@ -907,7 +907,7 @@ def test_fold_session_edits_huge_recent_tool_result_below_min_message_count(
         llm=llm,
         tools=[shell, finish],
         system_prompt="inspect and finish",
-        config=AgentSessionConfig(max_llm_calls=3, max_response_tokens=500),
+        config=session_config(max_llm_calls=3, max_response_tokens=500),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
 
@@ -977,7 +977,7 @@ def test_fold_session_recovers_one_provider_context_overflow_without_blind_repea
         llm=llm,
         tools=[shell, finish],
         system_prompt="inspect and finish",
-        config=AgentSessionConfig(max_llm_calls=6, max_response_tokens=500),
+        config=session_config(max_llm_calls=6, max_response_tokens=500),
     )
 
     with pytest.raises(RuntimeError, match="cannot be reduced safely"):
@@ -1037,7 +1037,7 @@ def test_a_provider_outage_is_noted_as_such_and_the_abort_names_its_last_error(
         llm=llm,
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=6),
+        config=session_config(max_llm_calls=6),
     )
 
     with pytest.raises(RuntimeError) as caught:
@@ -1094,7 +1094,7 @@ def test_fold_session_reissues_one_malformed_tool_call_without_repeating_the_ana
         llm=llm,
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=6),
+        config=session_config(max_llm_calls=6),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
 
@@ -1151,7 +1151,7 @@ def test_fold_session_keeps_long_history_without_proactive_clear_or_trim(
         llm=llm,
         tools=[MarkedResultShell(), finish],
         system_prompt="inspect many times",
-        config=AgentSessionConfig(max_llm_calls=rounds + 2),
+        config=session_config(max_llm_calls=rounds + 2),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
 
@@ -1211,7 +1211,7 @@ def test_fold_session_triggers_semantic_compact_on_threshold(tmp_path: Path):
         llm=SessionBudgetLLM(llm, budget=shared, role="main"),
         tools=[DeclaredReadOnlyShell(), finish],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=6),
+        config=session_config(max_llm_calls=6),
         compactor=ContextCompactor(
             SessionBudgetLLM(compact_llm, budget=shared, role="compact"),
             ContextCompactionConfig(
@@ -1283,7 +1283,7 @@ def test_compaction_keeps_the_session_system_prompt_byte_identical(tmp_path: Pat
         llm=SessionBudgetLLM(llm, budget=shared, role="main"),
         tools=[DeclaredReadOnlyShell(), finish],
         system_prompt=system_prompt,
-        config=AgentSessionConfig(max_llm_calls=6),
+        config=session_config(max_llm_calls=6),
         compactor=ContextCompactor(
             SessionBudgetLLM(compact_llm, budget=shared, role="compact"),
             # A floor of eight: with the wrap-up prompt and the compaction
@@ -1331,7 +1331,7 @@ def test_disabled_compact_fails_closed_without_dropping_history(tmp_path: Path):
         llm=llm,
         tools=[finish],
         system_prompt="s",
-        config=AgentSessionConfig(max_llm_calls=2, max_response_tokens=50),
+        config=session_config(max_llm_calls=2, max_response_tokens=50),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
 
@@ -1704,7 +1704,7 @@ def _context_runner(llm: ScriptedLLM, **config) -> AgentSessionRunner:
     return make_runner(
         llm=llm,
         system_prompt="test",
-        config=AgentSessionConfig(**config),
+        config=session_config(**config),
     )
 
 
@@ -1745,7 +1745,7 @@ def test_context_fit_sends_with_the_gateway_clamp_when_only_the_output_budget_ov
     runner = make_runner(
         llm=llm,
         system_prompt="test",
-        config=AgentSessionConfig(max_response_tokens=5_000),
+        config=session_config(max_response_tokens=5_000),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     messages = [ChatMessage("user", "word " * 3_600)]

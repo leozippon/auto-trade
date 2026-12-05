@@ -13,7 +13,6 @@ from autotrade.agent.runner import (
     INBOX_SAFE_AFTER_TOOLS_BEFORE_LLM,
     INBOX_SAFE_BEFORE_LLM,
     INBOX_SAFE_BETWEEN_SERIAL_TOOLS,
-    AgentSessionConfig,
 )
 from autotrade.environment.artifacts import new_revision_id
 from autotrade.environment.llm import ChatMessage, ProviderResponse, ToolCall
@@ -27,7 +26,12 @@ from autotrade.pipelines.agent_inbox import (
 )
 from autotrade.pipelines.ledger import ExperimentLedger
 from autotrade.webui.traces import project_trace_blocks
-from tests.unit.support.agent_fixture import TerminalTool, make_engine, make_runner
+from tests.unit.support.agent_fixture import (
+    TerminalTool,
+    make_engine,
+    make_runner,
+    session_config,
+)
 from tests.unit.support.llm_fixture import ScriptedLLM
 
 SESSION_A = "epoch_001/fold_2022Q2"
@@ -118,7 +122,7 @@ def test_before_llm_applies_guidance_without_system_or_manifest(tmp_path: Path) 
         llm=llm,
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=2),
+        config=session_config(max_llm_calls=2),
         event_sink=lambda event, payload: events.append((event, payload)),
         inbox=inbox,
     )
@@ -165,7 +169,7 @@ def test_interrupt_after_llm_skips_unstarted_tools_with_pairing(tmp_path: Path) 
         llm=llm,
         tools=[write, finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=3),
+        config=session_config(max_llm_calls=3),
         event_sink=lambda event, payload: events.append((event, payload)),
         inbox=inbox,
     )
@@ -228,7 +232,7 @@ def test_started_mutating_tool_is_not_killed(tmp_path: Path) -> None:
         llm=llm,
         tools=[write, later, finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=3),
+        config=session_config(max_llm_calls=3),
         event_sink=lambda event, payload: events.append((event, payload)),
         inbox=inbox,
     )
@@ -272,7 +276,7 @@ def test_non_interrupt_after_llm_waits_for_tool_pairing(tmp_path: Path) -> None:
         llm=llm,
         tools=[grep, finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=3),
+        config=session_config(max_llm_calls=3),
         event_sink=lambda event, payload: events.append((event, payload)),
         inbox=inbox,
     )
@@ -310,7 +314,7 @@ def test_after_parallel_readonly_applies_before_next_llm(tmp_path: Path) -> None
         llm=llm,
         tools=[glob, grep, finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=3),
+        config=session_config(max_llm_calls=3),
         event_sink=lambda event, payload: events.append((event, payload)),
         inbox=inbox,
     )
@@ -353,7 +357,7 @@ def test_subagent_does_not_consume_inbox_until_parent_returns(tmp_path: Path) ->
         llm=parent_llm,
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=3),
+        config=session_config(max_llm_calls=3),
         subagent=make_engine(llm=subagent_llm, tools=[shell]),
         inbox=inbox,
     )
@@ -385,7 +389,7 @@ def test_session_inbox_hook_isolates_sessions_and_run_ids(tmp_path: Path) -> Non
         llm=llm,
         tools=[finish],
         system_prompt="daily JSON only",
-        config=AgentSessionConfig(max_llm_calls=2),
+        config=session_config(max_llm_calls=2),
         inbox=hook_a,
     )
     runner.run("finish")

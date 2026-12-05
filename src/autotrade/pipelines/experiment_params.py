@@ -34,6 +34,7 @@ from functools import cache
 from types import UnionType
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
+from autotrade.agent.compact import ContextCompactionConfig
 from autotrade.common.ids import EXPERIMENT_ID, is_experiment_id
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.snapshot import SnapshotConfig
@@ -232,9 +233,9 @@ class AgentParams:
     # (``worker.LLMWorkerSettings.compaction_for``). A value is a lower
     # threshold; one above the bound is refused.
     compact_token_threshold: int | None = _param()
-    compact_keep_recent_messages: int = _param(10)
-    compact_max_tokens: int = _param(10_000)
-    compact_max_calls: int = _param(10)
+    compact_keep_recent_messages: int = _param(ContextCompactionConfig.keep_recent_messages)
+    compact_max_tokens: int = _param(ContextCompactionConfig.max_response_tokens)
+    compact_max_calls: int = _param(ContextCompactionConfig.max_calls)
 
 
 def _managed(stamp: str, *, default: object = MISSING) -> Any:

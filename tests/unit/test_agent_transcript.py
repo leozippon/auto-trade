@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from autotrade.agent.runner import AgentSessionBudgetExhausted, AgentSessionConfig
+from autotrade.agent.runner import AgentSessionBudgetExhausted
 from autotrade.environment import trace
 from autotrade.environment.llm import ProviderResponse, ToolCall
 from autotrade.environment.tools.base import ToolRegistry
@@ -32,6 +32,7 @@ from autotrade.pipelines.session_resume import resume_state
 from tests.unit.support.agent_fixture import (
     DeclaredReadOnlyShell,
     make_runner,
+    session_config,
     shell_turns,
 )
 from tests.unit.support.llm_fixture import ScriptedLLM
@@ -223,7 +224,7 @@ def test_a_session_whose_trace_reaches_the_cap_stops_there(tmp_path: Path):
         llm=llm,
         tools=[DeclaredReadOnlyShell()],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=40),
+        config=session_config(max_llm_calls=40),
         event_sink=writer.emit,
     )
     with pytest.raises(TraceLimitReached):
@@ -265,7 +266,7 @@ def test_a_replys_reasoning_is_recorded_in_the_host_trace_and_nowhere_else(tmp_p
         llm=llm,
         tools=[DeclaredReadOnlyShell()],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=4),
+        config=session_config(max_llm_calls=4),
         event_sink=writer.emit,
     )
     with pytest.raises(AgentSessionBudgetExhausted):

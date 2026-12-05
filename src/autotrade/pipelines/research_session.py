@@ -410,12 +410,13 @@ class LLMResearchDeveloper:
         self,
         *,
         llm: LLMProxy,
-        subagent_llm: LLMProxy | None = None,
-        compact_llm: LLMProxy | None = None,
-        context_compaction: ContextCompactionConfig | None = None,
+        subagent_llm: LLMProxy,
+        # None: the experiment runs without runtime compaction.
+        compact_llm: LLMProxy | None,
+        context_compaction: ContextCompactionConfig,
         # The children's compaction budget, derived from their own model's
-        # window; defaults to the parent's.
-        subagent_compaction: ContextCompactionConfig | None = None,
+        # window.
+        subagent_compaction: ContextCompactionConfig,
         baseline_strategy: str | Path,
         artifact_store: FilesystemArtifactStore,
         evaluator: EvaluationBackend,
@@ -424,22 +425,22 @@ class LLMResearchDeveloper:
         ledger: ExperimentLedger,
         experiment_dir: str | Path,
         runtime_root: str | Path,
-        sandbox_spec: SandboxSpec | None = None,
+        sandbox_spec: SandboxSpec,
         command_runner_factory: Callable[[Path], CommandRunner] | None = None,
         # The longest reply one call asks for: the main model's own maximum
         # for the parent, the sub-agent model's for its children.
         max_response_tokens: int,
         subagent_max_response_tokens: int,
-        research_directive: str = "",
-        workspace_reference: str = "",
-        skill_library: str = "none",
+        research_directive: str,
+        workspace_reference: str,
+        skill_library: str,
         repo_root: str | Path | None = None,
     ) -> None:
         self.llm = llm
-        self.subagent_llm = subagent_llm or llm
+        self.subagent_llm = subagent_llm
         self.compact_llm = compact_llm
-        self.context_compaction = context_compaction or ContextCompactionConfig()
-        self.subagent_compaction = subagent_compaction or self.context_compaction
+        self.context_compaction = context_compaction
+        self.subagent_compaction = subagent_compaction
         self.baseline_strategy = Path(baseline_strategy).resolve(strict=True)
         self.artifact_store = artifact_store
         self.experiment_dir = Path(experiment_dir).resolve()
@@ -449,7 +450,7 @@ class LLMResearchDeveloper:
         self.broker_profile = broker_profile
         self.ledger = ledger
         self.runtime_root = Path(runtime_root).resolve()
-        self.sandbox_spec = sandbox_spec or SandboxSpec()
+        self.sandbox_spec = sandbox_spec
         self.command_runner_factory = command_runner_factory
         self.max_response_tokens = max_response_tokens
         self.subagent_max_response_tokens = subagent_max_response_tokens

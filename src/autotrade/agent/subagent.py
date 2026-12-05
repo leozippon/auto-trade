@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from typing import cast
 
 from autotrade.environment.llm import (
-    MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,
     ApiSpendExhausted,
     CallBudgetExhausted,
     ChatMessage,
@@ -541,10 +540,9 @@ def llm_with_thinking(proxy: LLMProxy, thinking: str) -> LLMProxy:
 @dataclass(frozen=True)
 class SubAgentConfig:
     # The longest reply a child's call asks for, clamped per call to the
-    # remaining context: the pipeline passes the sub-agent model's own
-    # maximum; an engine assembled without it takes the narrowest catalog
-    # model's.
-    max_tokens: int = MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS
+    # remaining context: the sub-agent model's own maximum, handed in by the
+    # research session.
+    max_tokens: int
     # Turn budget for a child whose launch omits ``max_turns``; None = only the
     # parent session deadline bounds it. Context is not a bound: a child
     # compacts at the parent's threshold (``SubAgentEngine.compactor``).
@@ -569,14 +567,14 @@ class SubAgentEngine(SessionTimeBudgetAware):
         *,
         llm: LLMProxy,
         tools: ToolRegistry,
-        config: SubAgentConfig | None = None,
+        config: SubAgentConfig,
         time_budget: InferenceTimeBudget | None = None,
         event_sink: Callable[[TraceEvent, dict[str, object]], None] | None = None,
         compactor: ContextCompactor | None = None,
     ) -> None:
         self.llm = llm
         self.tools = tools
-        self.config = config or SubAgentConfig()
+        self.config = config
         self.event_sink = event_sink
         # The parent session's compactor (gateway and thresholds); each child
         # runs a fresh instance of it over its own conversation. The runner

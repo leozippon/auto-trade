@@ -112,10 +112,13 @@ class ContextCompactionConfig:
     # only; a forced compaction (the next request does not fit) proceeds past
     # both while messages older than the retained tail remain.
     min_messages: int = 20
-    keep_recent_messages: int = 12
-    max_response_tokens: int = 1_600
+    # ``keep_recent_messages``, ``max_response_tokens`` and ``max_calls`` are
+    # what an experiment's ``compact_*`` parameters default to
+    # (``pipelines.experiment_params`` reads them here).
+    keep_recent_messages: int = 10
+    max_response_tokens: int = 10_000
     max_failures: int = 3
-    max_calls: int = 8
+    max_calls: int = 10
     min_remaining_seconds: float = 60.0
 
     def __post_init__(self) -> None:

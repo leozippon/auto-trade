@@ -36,7 +36,6 @@ from typing import Protocol
 
 from autotrade.common.time import utc_now
 from autotrade.environment.llm import (
-    MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,
     ApiSpendExhausted,
     CallBudgetExhausted,
     ChatMessage,
@@ -275,18 +274,19 @@ def _inbox_trace_text(text: str) -> str:
 
 @dataclass(frozen=True)
 class AgentSessionConfig:
+    """One session's budgets. Each is the experiment's own, handed in by the
+    research session, so none has a default here."""
+
     # Trailing wrap-up grace reserved from the end of the handed session
     # budget. The main deadline sits grace seconds before the budget end:
-    # reaching it never interrupts the model; exhausting the budget does. The
-    # research session passes the experiment's own
+    # reaching it never interrupts the model; exhausting the budget does
     # (``ResearchSessionRequest.deadline_grace_seconds``).
-    deadline_grace_seconds: float = 600.0
-    max_llm_calls: int = 200
-    deadline_seconds: float = 1_200.0
-    # The longest reply one call asks for, thinking included: the pipeline
-    # passes the main model's own maximum (``ModelProfile.max_output_tokens``);
-    # a session assembled without it takes the narrowest catalog model's.
-    max_response_tokens: int = MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS
+    deadline_grace_seconds: float
+    max_llm_calls: int
+    deadline_seconds: float
+    # The longest reply one call asks for, thinking included: the main
+    # model's own maximum (``ModelProfile.max_output_tokens``).
+    max_response_tokens: int
 
     def __post_init__(self) -> None:
         for name in (
@@ -343,7 +343,7 @@ class AgentSessionRunner:
         llm: LLMProxy,
         tools: ToolRegistry,
         system_prompt: str,
-        config: AgentSessionConfig | None = None,
+        config: AgentSessionConfig,
         compactor: ContextCompactor | None = None,
         subagent: SubAgentEngine | None = None,
         time_budget: InferenceTimeBudget | None = None,
@@ -357,7 +357,7 @@ class AgentSessionRunner:
         self.llm = llm
         self.tools = tools
         self.system_prompt = system_prompt
-        self.config = config or AgentSessionConfig()
+        self.config = config
         # The shared call and spend meter; without one only the time budget
         # has notices and a wrap-up.
         self.session_budget = session_budget

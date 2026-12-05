@@ -22,7 +22,6 @@ from autotrade.agent.prompts import (
 from autotrade.agent.runner import (
     SUBAGENT_TEARDOWN_WAIT_SECONDS,
     AgentSessionBudgetExhausted,
-    AgentSessionConfig,
     AgentSessionRunner,
 )
 from autotrade.agent.subagent import (
@@ -39,7 +38,6 @@ from autotrade.agent.subagent import (
     SUBAGENT_ROLES,
     SUBAGENT_STEER_MAX_CHARS,
     SUBAGENT_THINKING_LEVELS,
-    SubAgentConfig,
     SubAgentEngine,
     allowed_subagent_tools,
     deliver_subagent_report,
@@ -82,6 +80,8 @@ from tests.unit.support.agent_fixture import (
     DeclaredReadOnlyShell,
     make_engine,
     make_runner,
+    session_config,
+    subagent_config,
 )
 from tests.unit.support.llm_fixture import FakeTransport, ScriptedLLM
 
@@ -338,7 +338,7 @@ def test_concurrent_subagents_do_not_drop_each_others_workspace_writes(
 
     def run(name: str) -> None:
         results[name] = SubAgentEngine(
-            llm=_candidate_writer(name, barrier), tools=tools
+            llm=_candidate_writer(name, barrier), tools=tools, config=subagent_config()
         ).run_with_transcript(f"实现候选 {name}", role="general-purpose")[0]
 
     threads = [threading.Thread(target=run, args=(name,)) for name in ("g20", "h1")]
@@ -411,6 +411,7 @@ def test_later_subagent_write_to_one_path_wins_and_leaves_the_rest(
                 ]
             ),
             tools=tools,
+            config=subagent_config(),
         ).run_with_transcript(f"写入 {name}", role="general-purpose")[0]
         assert result["status"] == "completed"
     candidates = workspace / "candidates"
@@ -710,7 +711,7 @@ def test_subagent_attempt_counter_resets_on_new_run() -> None:
     runner = make_runner(
         ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
         tools=[finish],
-        config=AgentSessionConfig(max_llm_calls=2),
+        config=session_config(max_llm_calls=2),
         subagent=subagent,
     )
     runner._subagent_attempts = 4
@@ -841,7 +842,7 @@ def test_subagent_calls_still_track_attempts_and_roles() -> None:
         ProviderResponse(content="general summary"),
         ProviderResponse(content="data summary"),
         ProviderResponse(content="strategy summary"),
-        config=SubAgentConfig(max_concurrent=3),
+        config=subagent_config(max_concurrent=3),
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
@@ -977,7 +978,7 @@ def test_subagent_defaults_are_xhigh_thinking_and_six_concurrent() -> None:
     cheaper tier. The tool text the model sees names the concurrency cap."""
 
     assert DEFAULT_SUBAGENT_MAX_CONCURRENT == 6
-    assert SubAgentConfig().max_concurrent == 6
+    assert subagent_config().max_concurrent == 6
     result = make_engine(
         ProviderResponse(content="ok"),
     ).run_with_transcript("summarize", role="Explore")[0]
@@ -1371,7 +1372,7 @@ def test_parent_text_only_wakes_on_first_completed_subagent() -> None:
                     "slow-task": (slow_started, slow_release, "slow summary"),
                 }
             ),
-            config=SubAgentConfig(max_concurrent=2),
+            config=subagent_config(max_concurrent=2),
         ),
     )
     runner.run("go")
@@ -1421,7 +1422,7 @@ def test_parent_text_only_pending_subagent_deadline_does_not_deadlock(
             make_runner(
                 llm=_ParentLLM(),
                 tools=[finish],
-                config=AgentSessionConfig(
+                config=session_config(
                     deadline_seconds=0.4,
                     deadline_grace_seconds=0.0,
                 ),
@@ -1470,7 +1471,7 @@ def test_subagent_stops_retry_on_call_budget_and_interrupt() -> None:
     exhausted = Exhausted()
     result = make_engine(
         llm=exhausted,
-        config=SubAgentConfig(max_turns=5),
+        config=subagent_config(max_turns=5),
     ).run_with_transcript("look", role="Explore")[0]
     assert result["status"] == "error"
     assert result["llm_calls"] == 1
@@ -1492,7 +1493,7 @@ def test_subagent_stops_retry_on_call_budget_and_interrupt() -> None:
     interrupted = Interrupted()
     result = make_engine(
         llm=interrupted,
-        config=SubAgentConfig(max_turns=5),
+        config=subagent_config(max_turns=5),
     ).run_with_transcript("look", role="Explore")[0]
     assert result["status"] == "error"
     assert interrupted.calls == 1
@@ -1595,7 +1596,7 @@ def test_runner_close_cancels_subagent_without_infinite_wait(
         # The whole budget is wrap-up grace, so the session is past its main
         # deadline from the first turn: finishing is the only move left and the
         # in-flight-child refusal is exempt there.
-        config=AgentSessionConfig(deadline_seconds=600.0, deadline_grace_seconds=600.0),
+        config=session_config(deadline_seconds=600.0, deadline_grace_seconds=600.0),
         subagent=make_engine(llm=BlockingChild(), tools=[shell]),
         time_budget=InferenceTimeBudget(duration_seconds=600.0),
     ).run("go")
@@ -2013,7 +2014,7 @@ def test_subagent_launches_beyond_the_cap_queue_instead_of_failing() -> None:
         tools=[finish],
         subagent=make_engine(
             llm=_TaskGatedLLM(gates),
-            config=SubAgentConfig(max_concurrent=1),
+            config=subagent_config(max_concurrent=1),
         ),
     )
     runner.run("go")
@@ -2045,7 +2046,7 @@ def test_unfinished_session_end_still_reports_token_usage() -> None:
     runner = make_runner(
         ProviderResponse(content="thinking aloud", usage=vllm),
         tools=[_FinishStub("test")],
-        config=AgentSessionConfig(max_llm_calls=1),
+        config=session_config(max_llm_calls=1),
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner.event_sink = lambda event, payload: events.append((event, payload))
@@ -2087,7 +2088,7 @@ def test_session_token_usage_totals_cache_reads_misses_writes_and_reasoning() ->
             ]
         ),
         tools=[_FinishStub("test")],
-        config=AgentSessionConfig(max_llm_calls=3),
+        config=session_config(max_llm_calls=3),
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner.event_sink = lambda event, payload: events.append((event, payload))
@@ -2151,7 +2152,7 @@ def test_session_token_usage_reports_the_subagent_cache_hit_ratio(
         llm=ScriptedLLM(
             [ProviderResponse(content="summary", usage=usage) for usage in child_usages]
         ),
-        config=SubAgentConfig(max_concurrent=2),
+        config=subagent_config(max_concurrent=2),
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
@@ -2630,7 +2631,7 @@ def test_agent_result_echoes_running_and_queued_children_with_descriptions() -> 
     runner = make_runner(
         subagent=make_engine(
             llm=_TaskGatedLLM(gates),
-            config=SubAgentConfig(max_concurrent=1),
+            config=subagent_config(max_concurrent=1),
         ),
     )
     try:
@@ -2714,23 +2715,13 @@ def test_a_full_round_of_writable_children_runs_concurrently() -> None:
 
 
 def test_a_child_asks_for_the_reply_limit_it_was_given() -> None:
-    """The pipeline hands parent and children their own models' limits; a
-    session assembled without them takes the narrowest catalog model's."""
-    from autotrade.environment.llm import (
-        MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,
-        model_profile,
+    """The research session hands the children their own model's limit: the
+    cap a child's call sends, with room to spare in a 128k window."""
+    llm = ScriptedLLM([ProviderResponse(content="done")], context_window_tokens=128_000)
+    make_engine(llm=llm, config=subagent_config(max_tokens=500)).run_with_transcript(
+        "look", role="Explore"
     )
-    from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
-
-    fallback = model_profile(LOCAL_QWEN_MODEL).max_output_tokens
-    assert MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS == fallback
-    assert AgentSessionConfig().max_response_tokens == fallback
-    assert SubAgentConfig().max_tokens == fallback
-    # The cap a child sends, with room to spare in a 128k window.
-    for config, cap in ((None, fallback), (SubAgentConfig(max_tokens=500), 500)):
-        llm = ScriptedLLM([ProviderResponse(content="done")], context_window_tokens=128_000)
-        make_engine(llm=llm, config=config).run_with_transcript("look", role="Explore")
-        assert llm.calls[0]["max_tokens"] == cap
+    assert llm.calls[0]["max_tokens"] == 500
 
 
 def test_child_output_truncation_is_marked_and_never_silent() -> None:
@@ -2747,7 +2738,7 @@ def test_child_output_truncation_is_marked_and_never_silent() -> None:
     )
     result = make_engine(
         llm=cut,
-        config=SubAgentConfig(max_tokens=500),
+        config=subagent_config(max_tokens=500),
     ).run_with_transcript("audit", role="Explore")[0]
     assert result["status"] == "completed" and result["truncated"] is True
     assert result["summary"].endswith(OUTPUT_TRUNCATED_MARKER.format(limit=500))
@@ -2773,7 +2764,7 @@ def test_child_output_truncation_is_marked_and_never_silent() -> None:
     events: list[tuple[str, dict[str, object]]] = []
     result = make_engine(
         llm=empty,
-        config=SubAgentConfig(max_tokens=500),
+        config=subagent_config(max_tokens=500),
         event_sink=lambda event, payload: events.append((event, payload)),
     ).run_with_transcript("audit", role="general-purpose")[0]
     assert result["status"] == "completed" and result["llm_calls"] == 3
@@ -2796,7 +2787,7 @@ def test_child_output_truncation_is_marked_and_never_silent() -> None:
     )
     result = make_engine(
         llm=exhausted,
-        config=SubAgentConfig(max_tokens=500),
+        config=subagent_config(max_tokens=500),
     ).run_with_transcript("audit", role="Explore")[0]
     assert result["status"] == "error" and result["summary"] == ""
     assert result["llm_calls"] == SUBAGENT_MAX_TRUNCATION_CONTINUATIONS + 1
@@ -2898,7 +2889,7 @@ def test_child_turns_default_to_48_with_grace_wrap_up() -> None:
     )
 
     assert DEFAULT_SUBAGENT_MAX_TURNS == 48 and SUBAGENT_GRACE_TURNS == 2
-    assert SubAgentConfig().max_turns == 48
+    assert subagent_config().max_turns == 48
     max_turns_field = AGENT_TOOL_SPEC.input_schema["properties"]["max_turns"]["description"]
     # The default is the description's alone; the field states the grace
     # turns and the shared call quota.
@@ -2919,7 +2910,7 @@ def test_child_turns_default_to_48_with_grace_wrap_up() -> None:
     events: list[tuple[str, dict[str, object]]] = []
     engine = make_engine(
         llm=busy,
-        config=SubAgentConfig(max_turns=4),
+        config=subagent_config(max_turns=4),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     result = engine.run_with_transcript("dig", role="Explore")[0]
@@ -3092,7 +3083,7 @@ def test_child_ends_on_context_overflow_instead_of_retrying() -> None:
     llm = Overflowing()
     result = make_engine(
         llm=llm,
-        config=SubAgentConfig(max_turns=5),
+        config=subagent_config(max_turns=5),
     ).run_with_transcript("look", role="Explore")[0]
     assert result["status"] == "error" and llm.calls == 1
     assert "context window" in result["error"] and result["llm_errors"] == 1
@@ -3148,7 +3139,7 @@ def test_child_trims_tool_results_before_lowering_its_output_cap() -> None:
     sent = llm.calls[1]
     (tool_message,) = [m for m in sent["messages"] if m.role == "tool"]
     assert json.loads(str(tool_message.content))["observation"] == "context_tool_result_summary"
-    assert sent["max_tokens"] < SubAgentConfig().max_tokens
+    assert sent["max_tokens"] < subagent_config().max_tokens
 
 
 def test_parent_thinking_only_truncated_turn_gets_a_forced_continuation() -> None:
@@ -3167,7 +3158,7 @@ def test_parent_thinking_only_truncated_turn_gets_a_forced_continuation() -> Non
     runner = make_runner(
         llm=llm,
         tools=[finish],
-        config=AgentSessionConfig(max_response_tokens=500),
+        config=session_config(max_response_tokens=500),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     runner.run("go")
@@ -3201,12 +3192,12 @@ def test_a_turn_that_spends_its_models_own_maximum_is_continued_with_that_figure
     make_runner(
         llm=parent,
         tools=[_FinishStub("test")],
-        config=AgentSessionConfig(max_response_tokens=limit),
+        config=session_config(max_response_tokens=limit),
     ).run("go")
     child = scripted(ProviderResponse(content="简洁结论"))
     result = make_engine(
         llm=child,
-        config=SubAgentConfig(max_tokens=limit),
+        config=subagent_config(max_tokens=limit),
     ).run_with_transcript("audit", role="Explore")[0]
     assert result["status"] == "completed" and result["truncated_turns"] == 1
     for llm in (parent, child):
@@ -3254,7 +3245,7 @@ def test_parent_truncation_is_measured_against_the_cap_the_window_left() -> None
     runner = make_runner(
         llm=llm,
         tools=[_FinishStub("test")],
-        config=AgentSessionConfig(max_response_tokens=50_000),
+        config=session_config(max_response_tokens=50_000),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     runner.run("go")
@@ -3292,7 +3283,7 @@ def test_subagent_completed_surfaces_truncation_and_rounds() -> None:
     runner = make_runner(
         llm=llm,
         tools=[finish],
-        subagent=make_engine(llm=child, config=SubAgentConfig(max_tokens=500)),
+        subagent=make_engine(llm=child, config=subagent_config(max_tokens=500)),
     )
     runner.run("go")
     completed = next(
@@ -3635,7 +3626,7 @@ def test_child_without_a_report_is_not_completed() -> None:
     )
     result = make_engine(
         llm=silent,
-        config=SubAgentConfig(max_turns=1),
+        config=subagent_config(max_turns=1),
     ).run_with_transcript("dig", role="general-purpose")[0]
     assert result["status"] == "error" and result["summary"] == ""
     assert result["error"] == "Sub-agent ended without a report"
@@ -3664,7 +3655,7 @@ def test_exhausted_child_reports_what_the_empty_finalize_left_behind() -> None:
     )
     result = make_engine(
         llm=reasoning_only,
-        config=SubAgentConfig(max_turns=1),
+        config=subagent_config(max_turns=1),
         event_sink=lambda event, payload: events.append((event, payload)),
     ).run_with_transcript("dig", role="general-purpose")[0]
 
@@ -3701,7 +3692,7 @@ def test_exhausted_child_reports_what_the_empty_finalize_left_behind() -> None:
     )
     fallback = make_engine(
         llm=quiet,
-        config=SubAgentConfig(max_turns=1),
+        config=subagent_config(max_turns=1),
     ).run_with_transcript("dig", role="general-purpose")[0]
     assert fallback["status"] == "exhausted"
     assert str(fallback["summary"]) == (
@@ -3740,7 +3731,7 @@ def test_exhausted_child_reports_what_the_empty_finalize_left_behind() -> None:
                 ],
                 context_window_tokens=128_000,
             ),
-            config=SubAgentConfig(max_turns=1),
+            config=subagent_config(max_turns=1),
         ),
         event_sink=lambda event, payload: attempts.append(payload)
         if event == "subagent_attempt"
@@ -4215,7 +4206,7 @@ def test_agent_message_action_steers_running_and_queued_children() -> None:
     child = _SteerProbeLLM(started, release)
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
-        subagent=make_engine(llm=child, config=SubAgentConfig(max_concurrent=1)),
+        subagent=make_engine(llm=child, config=subagent_config(max_concurrent=1)),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     slow = runner.tools.invoke("agent", {"agent": "general-purpose", "task": "slow task"})
