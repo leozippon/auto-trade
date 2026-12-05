@@ -139,8 +139,8 @@ def experiment_memory(experiments_root: Path, experiment_id: str) -> dict[str, o
         "experiment_id": experiment_id,
         "mode": resolve_skill_library(params.get("skill_library")),
         "default_mode": DEFAULT_SKILL_LIBRARY,
-        # A count, not a projection: the collected runs no longer answer what was
-        # mounted, they only say how many sessions have run against the snapshot.
+        # A count, not a projection: the collected runs say how many sessions
+        # have run against the snapshot, not what was mounted.
         "sessions_seen": len(
             list((directory / "artifacts").glob(f"*/{HOST_RUN_MANIFEST_NAME}"))
         ),

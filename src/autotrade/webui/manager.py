@@ -343,13 +343,10 @@ class ExperimentManager:
         self.worker_script = (
             self.repo_root / "scripts/experiments/run_interactive_experiment.py"
         )
-        # One mutation lock per experiment, not one for the console. Mutating
-        # calls that touch the SAME experiment's worker, control state or
-        # directory still serialize, but terminate and restart wait out a
+        # One mutation lock per experiment, not one for the console: calls on
+        # the same experiment serialize, while terminate and restart wait out a
         # SIGTERM grace (10 s / 30 s) and delete can spend minutes escalating a
-        # stuck rmtree through docker; under a console-wide lock every one of
-        # those waits blocked every other experiment's create, start, pause,
-        # resume and set_directive.
+        # stuck rmtree through docker without blocking any other experiment.
         self._experiment_locks: dict[str, threading.RLock] = {}
         self._locks_guard = threading.Lock()
         # The one genuinely console-wide invariant left: the running-experiment
@@ -614,9 +611,8 @@ class ExperimentManager:
                     # running when it was asked for; this one is already new.
                     control.restart_pending = False
                     write_control(control_path, control)
-            # A worker that dies on an unhandled traceback used to write it to
-            # /dev/null, leaving the run unexplainable. Append both streams to a
-            # per-experiment file under the ignored logs/ tree instead; the
+            # Both streams append to a per-experiment file under the ignored
+            # logs/ tree, so a worker that dies on a traceback leaves it; the
             # parent closes its handle immediately, the detached child keeps it.
             # Unbuffered, so a killed worker loses none of what it printed.
             log_ref = worker_log_ref(experiment_id)
@@ -917,15 +913,12 @@ class ExperimentManager:
         the control state and the live worker re-executes itself once the
         session it is running has been recorded, so a code swap costs no session.
 
-        Escalating rather than refusing: a worker that ignores SIGTERM is
+        It escalates rather than refuses: a worker that ignores SIGTERM is
         almost always inside a model call, which routinely outlasts any grace
-        worth blocking a request on, so refusing only handed the researcher the
-        same force-terminate-then-resume by hand. Forcing it is no less safe
-        than that manual path, which has always ended in the same SIGKILL:
-        ledger records are appended under an exclusive lock and fsynced,
-        status and control writes are atomic, and the restarted worker
-        re-derives its position from the ledger, rerunning the interrupted
-        session whole."""
+        worth blocking a request on. The SIGKILL is safe: ledger records are
+        appended under an exclusive lock and fsynced, status and control writes
+        are atomic, and the restarted worker re-derives its position from the
+        ledger, rerunning the interrupted session whole."""
         if at is not None and at not in {"immediate", "session_boundary"}:
             raise ManagerError("restart at must be immediate or session_boundary")
         status_path = directory / HITL_DIR_NAME / STATUS_NAME
@@ -946,15 +939,12 @@ class ExperimentManager:
                 "restart_pending": True,
             }
         escalated = False
-        # The slot lock spans the terminate AND the respawn, because the
-        # terminate below frees this experiment's own running slot: taking it
-        # only in start_worker let a concurrent create claim that slot while
-        # the old worker was exiting, and the restart then failed on a
-        # running-experiment limit, leaving the experiment stopped. The price is
-        # that a create or start begun during a restart waits out its grace;
-        # control actions on other experiments still take no slot lock. Lock
-        # order stays experiment -> slots: control() already holds this
-        # experiment's lock.
+        # The slot lock spans the terminate AND the respawn: the terminate
+        # frees this experiment's own running slot, and a concurrent create
+        # must not claim it while the old worker exits. A create or start begun
+        # during a restart therefore waits out its grace; control actions on
+        # other experiments take no slot lock. Lock order stays experiment ->
+        # slots: control() already holds this experiment's lock.
         with self._slots:
             if status_pid_alive(status):
                 pid = int(status["pid"])
