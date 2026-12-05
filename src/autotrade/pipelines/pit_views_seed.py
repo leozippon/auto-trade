@@ -23,7 +23,7 @@ import os
 import stat
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -469,7 +469,7 @@ def _publish_seed_entry(
     staging = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
     _assert_inside(staging, dest_root)
     try:
-        _hardlink_tree(source, staging, dest_root=dest_root)
+        hardlink_tree(source, staging, skip=_skip_seed_name)
         chmod_tree(staging, file_mode=0o444, dir_mode=dir_mode)
         try:
             staging.replace(target)
@@ -528,31 +528,32 @@ def _completed_seed_stashes(seed: Path) -> list[Path]:
     )
 
 
-def _hardlink_tree(source: Path, dest: Path, *, dest_root: Path) -> None:
-    _assert_inside(dest, dest_root)
-    source_mode = source.lstat().st_mode
-    if stat.S_ISLNK(source_mode):
-        raise RuntimeError(f"symbolic link is forbidden in a prebuilt view cache: {source}")
-    if stat.S_ISDIR(source_mode):
-        if dest.exists() and not dest.is_dir():
-            raise RuntimeError(f"prebuilt view cache destination is not a directory: {dest}")
-        dest.mkdir(parents=True, exist_ok=True)
-        _assert_inside(dest, dest_root)
-        for child in source.iterdir():
-            if _skip_seed_name(child.name):
-                continue
-            _hardlink_tree(child, dest / child.name, dest_root=dest_root)
+def hardlink_tree(source: Path, dest: Path, *, skip: Callable[[str], bool]) -> None:
+    """Recreate ``source`` at the new path ``dest``, every file a hardlink.
+
+    Names ``skip`` accepts are left out at every depth. A symbolic link or a
+    special file is refused, and so is ``dest`` on another filesystem: a copy
+    would cost the space and time the link saves. One copy for the seed's
+    views and stashes and the provider's phased replay views.
+    """
+
+    mode = source.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        raise RuntimeError(f"symbolic link is forbidden in a PIT view: {source}")
+    if stat.S_ISDIR(mode):
+        dest.mkdir()
+        for child in sorted(source.iterdir()):
+            if not skip(child.name):
+                hardlink_tree(child, dest / child.name, skip=skip)
         return
-    if not stat.S_ISREG(source_mode):
-        raise RuntimeError(f"unsupported prebuilt view cache entry: {source}")
-    if dest.exists():
-        return
+    if not stat.S_ISREG(mode):
+        raise RuntimeError(f"unsupported PIT view entry: {source}")
     try:
         os.link(source, dest)
     except OSError as exc:
         if exc.errno == errno.EXDEV:
             raise RuntimeError(
-                f"prebuilt view cache is on a different filesystem than {dest}; "
+                f"{source} is on a different filesystem than {dest}; "
                 "hardlink is required and copy is refused"
             ) from exc
         raise
