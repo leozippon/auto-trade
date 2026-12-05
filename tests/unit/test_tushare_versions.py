@@ -392,21 +392,7 @@ class UuidCommitIdentityTest(unittest.TestCase):
     def test_schedule_retains_full_job_set(self) -> None:
         root = Path(__file__).resolve().parents[2]
         config = json.loads((root / "configs/tushare_update_schedule.json").read_text(encoding="utf-8"))
-        # 29 since cn_preopen_text_backfill_0855 was retired (2026-09-10); 30
-        # since the minute layer left cn_evening_full for its own manual job;
-        # 32 with the two research-history backfill jobs (2026-09-24); 31 since
-        # the completed one-shot commit-identity migration job was retired; 32
-        # with the margin available_at repair (2026-10-02); 33 with anns_d's
-        # own official-service job (2026-10-06); 34 with the stk_holdertrade
-        # restatement re-pull (2026-10-20); 35 with the top_list one; 36 with
-        # the stk_limit one (2026-10-21); 37 with the top-10 holder repair; 39
-        # with the stk_holdernumber and repurchase restatement re-pulls; 35
-        # since the four disclosure-table re-pulls became the history_repull
-        # policy and its operator command (2026-10-24); 36 with the weekly
-        # research-release retention; 37 with the standalone share_float
-        # repair (2026-10-27); 38 with the anns_d available_at repair
-        # (2026-11-06).
-        self.assertEqual(len(config["jobs"]), 38)
+        self.assertEqual(len(config["jobs"]), 31)
         for name, tier in (
             ("manual_history_backfill_reference", "reference"),
             ("manual_history_backfill_macro", "macro"),

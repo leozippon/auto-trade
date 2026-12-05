@@ -381,15 +381,6 @@
       "operation": "prune_releases",
       "skip_if_already_ok": true
     },
-    "manual_macro_coverage_repair": {
-      "description": "Manual (not scheduled): no-force full-window macro-tier re-request. Already-covered partitions skip via coverage sidecars; only genuine gaps download and merge. Run after a coverage incident, optionally with --start-date/--end-date.",
-      "operation": "download_tier",
-      "tier": "macro",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
     "manual_history_backfill_reference": {
       "description": "Manual (not scheduled): lower the research-history floor to 20140701 for index_weight, the reference tier's only floor-clamped dataset, and land its missing years for the seven benchmark indexes. Run with --start-date 20140701 --end-date <the last trade date before the lake's current floor>; every other reference table and every covered year skips. Follow with cn_nightly_full_audit --force-run.",
       "operation": "download_tier",
@@ -454,69 +445,6 @@
       "lock_wait_seconds": 1800,
       "skip_if_already_ok": false
     },
-    "manual_macro_schema_repair": {
-      "description": "Manual (not scheduled): forced full-window re-request of cn_pmi after the vendor answered its declared lowercase field list with its own database schema (uppercase MONTH/PMI... plus ID/CREATE_*/UPDATE_* bookkeeping, first seen 2026-08-13 and flapping since), which left every row without a month key and therefore unstamped. The download now normalizes any response onto the declared contract, so this job republishes the table with its key and availability rule restored.",
-      "operation": "download_tier",
-      "tier": "macro",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "extra_args": [
-        "--datasets",
-        "cn_pmi",
-        "--force"
-      ],
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_global_coverage_repair": {
-      "description": "Manual (not scheduled): no-force full-window global-tier re-request. Already-covered partitions skip via coverage sidecars; only genuine gaps download and merge. Run after a coverage incident, optionally with --start-date/--end-date.",
-      "operation": "download_tier",
-      "tier": "global",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_reference_coverage_repair": {
-      "description": "Manual (not scheduled): no-force full-window reference-tier re-request. Existing catalogs and covered partitions skip (no force keys set); index_weight per-year partitions download only genuine coverage gaps via sidecars. Run after a coverage incident, optionally with --start-date/--end-date.",
-      "operation": "download_tier",
-      "tier": "reference",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_industry_membership_repair": {
-      "description": "Manual (not scheduled): forced re-pull of the Shenwan classification and membership family (index_classify both vintages, index_member_all with is_new=Y/N, frozen SW2014 index_member history). Run after a membership content defect or a vendor backfill revision.",
-      "operation": "download_tier",
-      "tier": "reference",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "extra_args": [
-        "--refresh-reference-datasets",
-        "index_classify",
-        "index_member_all",
-        "index_member"
-      ],
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_fundamental_statements_repair": {
-      "description": "Manual (not scheduled): forced re-pull of the three financial statements (income_vip/balancesheet_vip/cashflow_vip) over --start-date/--end-date. Repairs vendor per-call cap truncation eras (a capped short page silently ends pagination); follow with the PIT event rebuild and the fundamental audit.",
-      "operation": "download_tier",
-      "tier": "fundamental",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "extra_args": [
-        "--datasets",
-        "income_vip",
-        "balancesheet_vip",
-        "cashflow_vip",
-        "--force"
-      ],
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
     "manual_fundamental_restatement_repair": {
       "description": "Manual (not scheduled): forced whole-history re-pull of fina_mainbz_vip (one request per ts_code) after a vendor segment restatement. Every partition is written through the versioned path, so restated partitions keep their superseded versions and the ledger records them. Follow with the fundamental audit.",
       "operation": "download_tier",
@@ -526,22 +454,6 @@
       "extra_args": [
         "--datasets",
         "fina_mainbz_vip",
-        "--force"
-      ],
-      "lock_wait_seconds": 1800,
-      "skip_if_already_ok": false
-    },
-    "manual_event_caps_repair": {
-      "description": "Manual (not scheduled): forced re-pull of stk_surv/pledge_detail/new_share over --start-date/--end-date. Repairs the measured per-call cap truncation and restamps rows under the current availability rules.",
-      "operation": "download_tier",
-      "tier": "event_flow",
-      "end_date_offset_days": 0,
-      "end_date_mode": "sse_open_on_or_before",
-      "extra_args": [
-        "--datasets",
-        "stk_surv",
-        "pledge_detail",
-        "new_share",
         "--force"
       ],
       "lock_wait_seconds": 1800,
