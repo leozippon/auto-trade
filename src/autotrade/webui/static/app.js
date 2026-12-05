@@ -1704,10 +1704,7 @@ function route(forceRefresh = false) {
     pollTimer = null;
   }
   pollMarker(null);
-  for (const timer of liveTimers) clearInterval(timer);
-  liveTimers = [];
-  for (const source of liveSources) source.close();
-  liveSources = [];
+  stopLive();
   if (nearScreen) nearScreen.disconnect();
   closeModal();
   setActiveNav(
@@ -1719,34 +1716,30 @@ function route(forceRefresh = false) {
           ? "paper"
           : "research",
   );
+  if (!expMatch) detailView = null;
   if (!tradingMatch) tradingView = null;
-  if (tradingMatch) {
-    detailView = null;
-    renderTradingPage(tradingMatch[1] ? decodeURIComponent(tradingMatch[1]) : null);
-  } else if (qmtMatch) {
-    detailView = null;
-    renderQmtPage();
-  } else if (memoryMatch) {
-    detailView = null;
-    renderMemoryPage();
-  } else if (expMatch) renderDetailPage(expId, key);
-  else if (archivedMatch) {
-    detailView = null;
-    renderArchivedPage();
-  } else {
-    detailView = null;
-    renderHomePage();
-  }
+  if (tradingMatch) renderTradingPage(tradingMatch[1] ? decodeURIComponent(tradingMatch[1]) : null);
+  else if (qmtMatch) renderQmtPage();
+  else if (memoryMatch) renderMemoryPage();
+  else if (expMatch) renderDetailPage(expId, key);
+  else if (archivedMatch) renderArchivedPage();
+  else renderHomePage();
+}
+
+/* The page's live timers and streams. route() stops them with the page;
+   selectStep with the step pane that owns them. */
+function stopLive() {
+  for (const timer of liveTimers) clearInterval(timer);
+  liveTimers = [];
+  for (const source of liveSources) source.close();
+  liveSources = [];
 }
 
 function selectStep(key) {
   // In-experiment switches bypass route(): stop the previous step's live timers
   // (GPU refresh, elapsed clocks) or they accumulate per visit. The process
   // list is rebuilt with them, so its own clocks keep running.
-  for (const timer of liveTimers) clearInterval(timer);
-  liveTimers = [];
-  for (const source of liveSources) source.close();
-  liveSources = [];
+  stopLive();
   detailView.selectedKey = key;
   const list = processListPanel(detailView.detail, key);
   detailView.listHost.replaceWith(list);
@@ -1904,6 +1897,22 @@ function navigatedAway(hash) {
   return location.hash !== hash;
 }
 
+/* A page's first read: its skeleton while the read is out and an empty
+   topbar, then the payload. Null once the reader has left, or when the read
+   failed, whose error is then the page. */
+async function loadPage(layout, read) {
+  const hash = location.hash;
+  $main.replaceChildren(pageSkeleton(layout));
+  $topbarRight.replaceChildren();
+  try {
+    const payload = await read();
+    return navigatedAway(hash) ? null : payload;
+  } catch (error) {
+    if (!navigatedAway(hash)) $main.replaceChildren(el("div", { class: "empty" }, `加载失败：${error.message}`));
+    return null;
+  }
+}
+
 /* The listing the home page holds: every row by id, and the digest of the
    rows that change only with their files (registry.experiment_listing). A
    poll hands the digest back and, while it still matches, receives only the
@@ -1932,19 +1941,9 @@ async function fetchListing() {
 }
 
 async function renderHomePage() {
-  const hash = location.hash;
-  $main.replaceChildren(pageSkeleton("grid"));
-  $topbarRight.innerHTML = "";
   homeListing = null;
-  let payload;
-  try {
-    payload = await fetchListing();
-  } catch (error) {
-    if (navigatedAway(hash)) return;
-    $main.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
-    return;
-  }
-  if (navigatedAway(hash)) return;
+  const payload = await loadPage("grid", fetchListing);
+  if (!payload) return;
   $topbarRight.append(
     el(
       "span",
@@ -2120,18 +2119,8 @@ async function refreshHomePage() {
 /* The archived experiments, read once: none of them runs, so nothing here moves
    until the operator archives or restores one. */
 async function renderArchivedPage() {
-  const hash = location.hash;
-  $main.replaceChildren(pageSkeleton("grid"));
-  $topbarRight.innerHTML = "";
-  let payload;
-  try {
-    payload = await api("/api/experiments?archived=1");
-  } catch (error) {
-    if (navigatedAway(hash)) return;
-    $main.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
-    return;
-  }
-  if (navigatedAway(hash)) return;
+  const payload = await loadPage("grid", () => api("/api/experiments?archived=1"));
+  if (!payload) return;
   const rows = payload.experiments || [];
   $main.replaceChildren(
     el(
@@ -2937,17 +2926,8 @@ function hashExperimentId() {
 }
 
 async function renderDetailPage(experimentId, selectedKey) {
-  $main.replaceChildren(pageSkeleton("split"));
-  $topbarRight.innerHTML = "";
-  let detail;
-  try {
-    detail = await api(`/api/experiments/${encodeURIComponent(experimentId)}`);
-  } catch (error) {
-    if (hashExperimentId() !== experimentId) return;
-    $main.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
-    return;
-  }
-  if (hashExperimentId() !== experimentId) return;
+  const detail = await loadPage("split", () => api(`/api/experiments/${encodeURIComponent(experimentId)}`));
+  if (!detail) return;
   const status = detail.status || {};
   const rows = processRows(detail);
   if (!selectedKey || !rows.some((row) => row.key === selectedKey))
@@ -6520,19 +6500,8 @@ function sameSelection(left, right) {
 async function renderMemoryPage() {
   const hash = location.hash;
   memoryView = null;
-  $main.replaceChildren(pageSkeleton("split"));
-  $topbarRight.replaceChildren();
-  let payload;
-  try {
-    payload = await api("/api/memory");
-  } catch (error) {
-    if (navigatedAway(hash)) return;
-    $main.replaceChildren(
-      el("div", { class: "empty" }, `加载失败：${error.message}`),
-    );
-    return;
-  }
-  if (navigatedAway(hash)) return;
+  const payload = await loadPage("split", () => api("/api/memory"));
+  if (!payload) return;
   memoryView = {
     payload,
     filter: "",
@@ -7560,8 +7529,6 @@ function bookHash(book) {
 
 /* #/trading/paper is the books overview; #/trading/paper/<book> one book. */
 async function renderTradingPage(book) {
-  $main.replaceChildren(pageSkeleton(book ? "stack" : "grid"));
-  $topbarRight.replaceChildren();
   // fillDay and fillDrafts keep the session being recorded and what was typed
   // into its form, so a poll that rebuilds the page never loses either.
   tradingView = { book, signature: "", openDays: new Set(), fillDay: null, fillDrafts: {} };
@@ -7573,15 +7540,8 @@ async function renderTradingPage(book) {
     const fresh = await load();
     if (tradingView && !navigatedAway(hash)) render(fresh);
   };
-  let bundle;
-  try {
-    bundle = await load();
-  } catch (error) {
-    if (navigatedAway(hash)) return;
-    $main.replaceChildren(el("div", { class: "empty" }, `加载失败：${error.message}`));
-    return;
-  }
-  if (navigatedAway(hash)) return;
+  const bundle = await loadPage(book ? "stack" : "grid", load);
+  if (!bundle) return;
   render(bundle);
   pollTimer = pagePoll(async () => {
     if (!tradingView || navigatedAway(hash)) return;
@@ -9064,7 +9024,6 @@ function paperPnlPanel(payload) {
 }
 
 function renderQmtPage() {
-  tradingView = null;
   $topbarRight.replaceChildren();
   const unavailable = el(
     "span",
