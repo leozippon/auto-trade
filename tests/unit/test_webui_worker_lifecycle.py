@@ -517,6 +517,48 @@ class WorkerLifecycleTest(unittest.TestCase):
         self.assertEqual(Path(os.readlink(report)).parent, temp_root)
         self.assertFalse(stale.parent.exists())
 
+    def test_a_worker_that_exits_is_reaped_not_left_a_zombie(self) -> None:
+        """A zombie keeps its pid and start time, so the console would go on
+        reading an exited worker as live, holding its slot and its GPU."""
+        script = self.repo_root / "scripts/experiments/run_interactive_experiment.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("", encoding="utf-8")
+        pid = manager_module.ExperimentManager(
+            self.repo_root, self.experiments_root
+        ).start_worker("exp_ctl")["spawned_pid"]
+        proc = Path(f"/proc/{pid}")
+        deadline = time.monotonic() + 30
+        while proc.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(proc.exists(), "the exited worker lingers as a zombie")
+
+    def test_the_serving_console_reads_its_childrens_real_exit_codes(self) -> None:
+        """The console's own subprocess calls (nvidia-smi, the docker image
+        checks of a Paper open) branch on the exit code; under an ignored
+        SIGCHLD every child reads as exit 0."""
+        serve = textwrap.dedent(
+            """
+            import subprocess, sys
+            from pathlib import Path
+            from unittest.mock import patch
+
+            sys.path.insert(0, sys.argv[2])
+            from autotrade.webui import server
+
+            def serve(**options):
+                failing = [sys.executable, "-c", "raise SystemExit(3)"]
+                print(subprocess.run(failing).returncode)
+
+            with patch("uvicorn.run", serve):
+                server.run(Path(sys.argv[1]))
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", serve, str(self.repo_root), SRC_ROOT],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "3"), result.stderr)
+
     def test_deferred_restart_swaps_code_in_place_without_killing_the_session(
         self,
     ) -> None:

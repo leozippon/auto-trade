@@ -651,6 +651,9 @@ class ExperimentManager:
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
+            # Reaped the moment it exits: a zombie keeps its pid and start
+            # time, which the liveness check would go on reading as live.
+            threading.Thread(target=process.wait, daemon=True).start()
             write_json_atomic(
                 status_path,
                 {

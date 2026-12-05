@@ -864,20 +864,11 @@ def run(
     uds: Path | None = None,
     experiments_root: Path | None = None,
 ) -> None:
-    import signal
-
     import uvicorn
     from uvicorn.config import LOGGING_CONFIG
 
     if uds is None and not is_loopback_host(host):
         raise ValueError("ADM-Cube console only accepts a loopback host or a Unix socket")
-    # Auto-reap detached workers so exited experiments never linger as zombies
-    # (their liveness is judged via status.json pid checks).
-    # CAUTION: with SIGCHLD ignored, every subprocess.run() in THIS process
-    # returns returncode 0 regardless of the child's real exit status. Current
-    # callers (docker cleanup, nvidia-smi) parse stdout or check filesystem
-    # state only; new code here must not rely on returncode/check=True.
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     log_file = Path(repo_root) / CONSOLE_LOG
     log_file.parent.mkdir(parents=True, exist_ok=True)
     log_config = copy.deepcopy(LOGGING_CONFIG)

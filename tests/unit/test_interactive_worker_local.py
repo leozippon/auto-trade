@@ -879,6 +879,9 @@ def test_webui_worker_output_is_recoverable_from_a_per_experiment_log(
     class Process:
         pid = __import__("os").getpid()
 
+        def wait(self) -> int:
+            return 0
+
     def fake_popen(*args, **kwargs):
         captured.update(kwargs)
         return Process()

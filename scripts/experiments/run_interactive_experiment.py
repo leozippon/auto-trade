@@ -54,11 +54,6 @@ def _terminate(signum, frame):  # signal handler signature
     raise SystemExit(128 + signum)
 
 
-def _restore_child_reaping() -> None:
-    """Undo the console parent's SIGCHLD=SIG_IGN inheritance for this worker."""
-    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-
-
 def _exec_self() -> None:
     """Replace this worker with a fresh interpreter running the same command.
 
@@ -82,7 +77,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    _restore_child_reaping()
     # A graceful SIGTERM unwinds through the pipeline's finally blocks (docker
     # stop) and lets the worker record its terminal state before exiting.
     signal.signal(signal.SIGTERM, _terminate)

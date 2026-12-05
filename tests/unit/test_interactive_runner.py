@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import signal
-import subprocess
 import sys
 import time
 import unittest
@@ -357,24 +356,6 @@ class InteractiveRunnerTest(RunnerTestCase):
             self.runner(PLAN, RecordingExecutor(self.ledger, outcomes={"research": NO_EDGE})).run()
 
 class WorkerEntrypointTest(unittest.TestCase):
-    def test_the_worker_restores_child_reaping_the_console_disabled(self) -> None:
-        """The console sets SIGCHLD=SIG_IGN; a worker inheriting it would get
-        -1 from every subprocess.run(), silently breaking docker exit codes."""
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-        from experiments import run_interactive_experiment
-
-        previous = signal.getsignal(signal.SIGCHLD)
-        try:
-            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
-            # With reaping ignored the exit status is lost (-1 on Linux).
-            ignored = subprocess.run([sys.executable, "-c", "raise SystemExit(7)"], check=False)
-            self.assertNotEqual(ignored.returncode, 7)
-            run_interactive_experiment._restore_child_reaping()
-            restored = subprocess.run([sys.executable, "-c", "raise SystemExit(7)"], check=False)
-            self.assertEqual(restored.returncode, 7)
-        finally:
-            signal.signal(signal.SIGCHLD, previous)
-
     def test_the_entrypoint_stamps_a_terminal_state_when_sigterm_unwinds_it(
         self,
     ) -> None:
