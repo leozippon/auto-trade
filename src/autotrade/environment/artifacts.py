@@ -516,27 +516,23 @@ def restore_registered_artifact_trees(
     models_path: str | Path | None,
     snapshot_models: str | Path,
 ) -> None:
-    """Replace live frozen output/models with snapshot bytes and re-lock them.
+    """Replace a registered artifact's output/models with snapshot bytes and
+    re-lock its whole directory.
 
     The snapshot must outlive this call. Restore is fail-closed: a copy or
     re-lock error leaves the caller to treat the trees as unrestored.
     """
     live_output = Path(output_path)
+    registered_root = live_output.parent
+    if not (registered_root / "revision.json").is_file():
+        raise ArtifactError(f"not a registered artifact: {registered_root}")
     live_models = (
-        Path(models_path) if models_path is not None else live_output.parent / "models"
+        Path(models_path) if models_path is not None else registered_root / "models"
     )
     _atomic_replace_copied(Path(snapshot_output), live_output, copy_artifact)
     _atomic_replace_copied(Path(snapshot_models), live_models, copy_model_artifacts)
-    registered_root = live_output.parent
-    if (registered_root / "revision.json").is_file():
-        chmod_tree(registered_root, file_mode=0o444, dir_mode=0o555)
-        _assert_readonly_tree(registered_root)
-        return
-    chmod_tree(live_output, file_mode=0o444, dir_mode=0o555)
-    _assert_readonly_tree(live_output)
-    if live_models.exists():
-        chmod_tree(live_models, file_mode=0o444, dir_mode=0o555)
-        _assert_readonly_tree(live_models)
+    chmod_tree(registered_root, file_mode=0o444, dir_mode=0o555)
+    _assert_readonly_tree(registered_root)
 
 
 def readonly_copy_hint(target: str) -> str:

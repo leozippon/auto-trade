@@ -325,6 +325,7 @@ class RegisteredRestoreReplaceTest(unittest.TestCase):
             live_models = tmp_path / "registered" / "models"
             live_models.mkdir()
             (live_models / "old.bin").write_bytes(b"old")
+            (tmp_path / "registered" / "revision.json").write_text("{}", encoding="utf-8")
 
             restore_registered_artifact_trees(
                 output_path=live_output,
