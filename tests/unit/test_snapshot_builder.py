@@ -325,6 +325,8 @@ class SnapshotBuilderTest(unittest.TestCase):
                             {
                                 "ts_code": "600000.SH",
                                 "trade_time": f"2021-10-{trade_date[-2:]} 09:30:00",
+                                "vol": 1000.0,
+                                "amount": 10000.0,
                                 "trade_date": trade_date,
                                 "available_at": f"2021-10-{trade_date[-2:]}T09:30:00+08:00",
                             }

@@ -45,8 +45,8 @@ from autotrade.common.time import CN_TZ, utc_now
 from autotrade.environment.broker_core import BOARDS, board_of
 from autotrade.environment.data import PITDataStore, default_tushare_contracts
 from autotrade.environment.data.auction import (
+    AUCTION_CORRECTION_FACTORS,
     AUCTION_CORRECTION_RULE_ID,
-    AuctionCorrectionConfig,
     apply_open_auction_correction,
 )
 from autotrade.environment.data.contracts import (
@@ -1687,7 +1687,6 @@ class SnapshotBuilder:
             # keep the agent-facing intraday schema clean; the replay slot keeps its own
             # available_at as the Timeview gate.
             minute = minute.drop(columns=["available_at", "available_at_rule"], errors="ignore")
-        correction = AuctionCorrectionConfig()
         meta = {
             "rows": len(minute),
             "datasets": ["stk_mins_1min_by_date"],
@@ -1696,8 +1695,8 @@ class SnapshotBuilder:
             "auction_correction": {
                 "rule_id": AUCTION_CORRECTION_RULE_ID,
                 "factors": {
-                    "00*.SZ": correction.volume_factors["sz_main_00"],
-                    "30*.SZ": correction.volume_factors["sz_gem_30"],
+                    "00*.SZ": AUCTION_CORRECTION_FACTORS["sz_main_00"],
+                    "30*.SZ": AUCTION_CORRECTION_FACTORS["sz_gem_30"],
                     "other": 1.0,
                 },
                 "applies_to": "09:30 SZ bars as live stk_auction proxy columns only",
