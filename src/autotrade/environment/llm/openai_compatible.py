@@ -29,11 +29,7 @@ from urllib.parse import urlsplit
 from autotrade.common.time import utc_now
 from autotrade.environment.runtime import new_id
 
-from .conversation_log import (
-    ConversationLogConfig,
-    conversation_log_record,
-    ensure_log_parent,
-)
+from .conversation_log import ConversationLogConfig, conversation_log_record
 from .proxy import (
     CONTEXT_OUTPUT_MAX_SHRINKS,
     ChatMessage,
@@ -716,7 +712,7 @@ class OpenAICompatibleProxy:
             )
             line = json.dumps(safe_record, ensure_ascii=False, sort_keys=True) + "\n"
             with _CONVERSATION_LOG_LOCK:
-                ensure_log_parent(path)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("a", encoding="utf-8") as handle:
                     handle.write(line)
         except OSError as exc:

@@ -8,7 +8,6 @@ the shared proxy retry loop), every logged object redacted by the same
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from autotrade.environment.runtime import sanitize_for_log
@@ -22,13 +21,6 @@ class ConversationLogConfig(Protocol):
     model: str
 
     def safe_metadata(self) -> dict[str, Any]: ...
-
-
-
-def ensure_log_parent(path: Path) -> None:
-    # OSError propagates; the client's _write_conversation_log boundary wraps it
-    # into the provider error type (importing it here would be a cycle).
-    path.parent.mkdir(parents=True, exist_ok=True)
 
 
 def conversation_log_record(
@@ -50,9 +42,6 @@ def conversation_log_record(
     """One log line. The full (redacted) payload is stored once per logical
     call — the first attempt's "started" record; every other record joins it
     via ``call_id`` instead of duplicating the history."""
-    safe_payload = sanitize_for_log(payload)
-    safe_response = sanitize_for_log(raw_response) if raw_response is not None else None
-    safe_body = sanitize_for_log(response_body) if response_body is not None else None
     record: dict[str, Any] = {
         "schema_version": 2,
         "provider": config.provider,
@@ -67,13 +56,13 @@ def conversation_log_record(
         "metadata": config.safe_metadata(),
     }
     if include_payload:
-        record["payload"] = safe_payload
-    if safe_response is not None:
-        record["raw_response"] = safe_response
+        record["payload"] = sanitize_for_log(payload)
+    if raw_response is not None:
+        record["raw_response"] = sanitize_for_log(raw_response)
         record["response_id"] = sanitize_for_log(str(raw_response.get("id", "")))
         record["usage"] = sanitize_for_log(dict(raw_response.get("usage") or {}))
-    if safe_body is not None:
-        record["response_body"] = safe_body
+    if response_body is not None:
+        record["response_body"] = sanitize_for_log(response_body)
     if error is not None:
         record["error"] = {
             "type": type(error).__name__,
