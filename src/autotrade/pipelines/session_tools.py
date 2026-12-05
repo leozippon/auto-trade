@@ -1902,7 +1902,6 @@ class ValidateTool(SessionTimeBudgetAware):
                 **({"parent_node_id": parent_node_id} if parent_node_id else {}),
                 "validates_in_step": self.backtest.validates_in_interval,
                 "validates_per_step": self.backtest.validates_per_step,
-                "complete_validations": len(recorded),
                 "span": {
                     "label": span.label,
                     "start": span.start,
