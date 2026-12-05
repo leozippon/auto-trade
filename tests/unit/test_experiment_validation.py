@@ -19,6 +19,7 @@ import pytest
 
 from autotrade.common.records import write_json_atomic
 from autotrade.environment.executor import (
+    GpuMemoryContention,
     StrategyExecutionError,
     StrategyRaised,
     StrategyTimedOut,
@@ -558,6 +559,12 @@ def test_a_failed_revealed_validation_tells_the_session_its_class_alone() -> Non
             ("validate", "revealed:1", "e", "environment"),
         ]
         assert all("LEAKMARK 918273645.5 on 20250815" in row["error"] for row in kept)
+        # Nor does a card that ran out name the siblings that shared it: the
+        # note would say what the class does not.
+        contended = session_tools._Replayed(None, GpuMemoryContention("CUDA out of memory"), 0.0, 1.0, 0)
+        assert session_tools.leg_row(
+            contended, period=True, experiment_dir=harness.backtest.experiment_dir, sharers=["s"], tool="validate"
+        ) == {"status": "failed", "cause": "environment", "error": "the host failed the replay"}
 
 
 def test_a_revealed_node_carries_what_a_test_returns() -> None:
@@ -569,16 +576,25 @@ def test_a_revealed_node_carries_what_a_test_returns() -> None:
     with TemporaryDirectory() as tmp:
         harness = _Harness(Path(tmp))
         harness.test.invoke({"candidate": harness.node("a", "1")})
+        replay = harness.evaluator.evaluate
+
+        def measured(request, **kwargs):
+            # A replay that read its container, as a real one does.
+            result = replay(request, **kwargs)
+            return EvaluationResult({**result.summary, "resources": {"peak_memory_bytes": 918273645}}, result.result_ref)
+
+        harness.evaluator.evaluate = measured
         [row] = harness.session.call("a", span="revealed").value["candidates"]
         assert "result_ref" not in row and "resources" not in row
         node_id = harness.node_of(row)
         [node] = [item for item in harness.backtest.tree.nodes() if item["node_id"] == node_id]
         assert node["attachments"] == {} and not (harness.backtest.tree.root / node_id / "validation").exists()
         assert node["metrics"] and all(not isinstance(value, (dict, list)) for value in node["metrics"].values())
-        readable = _agent_readable(harness)
+        readable = _agent_readable(harness, row)
         # The revealed window is the first step: no day strictly inside it is
-        # anywhere the session reads.
+        # anywhere the session reads, nor is the container reading.
         assert [day for day in DATE.findall(readable) if "20250701" < day < "20250930"] == []
+        assert "918273645" not in readable
         assert Path(harness.backtest.steps[-1].validation.result_ref).is_file()
 
 
