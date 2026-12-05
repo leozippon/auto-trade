@@ -109,9 +109,8 @@ class FundamentalEventsBuilder:
         self.raw_dir = Path(raw_dir)
 
     def build(self, config: FundamentalEventsConfig) -> pd.DataFrame:
-        datasets = tuple(config.datasets or FUNDAMENTAL_EVENT_DATASETS)
         statement_availability = self._statement_availability()
-        frames = [self._read_dataset(dataset, statement_availability) for dataset in datasets]
+        frames = [self._read_dataset(dataset, statement_availability) for dataset in config.datasets]
         frames = [frame for frame in frames if not frame.empty]
         if not frames:
             return pd.DataFrame(columns=self._event_columns())
@@ -302,7 +301,7 @@ class FundamentalEventsBuilder:
 
 def audit_fundamental_events(events_root: str | Path, config: FundamentalEventsConfig, output: str | Path | None = None, require_partitions: bool = False) -> dict[str, object]:
     root = Path(events_root)
-    datasets = tuple(config.datasets or FUNDAMENTAL_EVENT_DATASETS)
+    datasets = config.datasets
     start_ts = pd.Timestamp(yyyymmdd(config.start_date)).tz_localize(CN_TZ)
     end_ts = pd.Timestamp(yyyymmdd(config.end_date)).tz_localize(CN_TZ) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
     expected_months = set(_month_keys_between(config.start_date, config.end_date))
@@ -580,10 +579,7 @@ def _available_at_for_frame(
         available = available.mask(disclosed, _stamp_event_clock(actual.where(disclosed, "")))
         rules = rules.mask(disclosed, "source:actual_date")
         return available, rules
-    return (
-        pd.Series("", index=frame.index, dtype=object),
-        pd.Series("unsupported_dataset", index=frame.index, dtype=object),
-    )
+    raise ValueError(f"no availability rule for fundamental dataset {dataset!r}")
 
 
 def _joined_statement_available_at(

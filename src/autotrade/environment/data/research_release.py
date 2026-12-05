@@ -572,7 +572,7 @@ def _create_global_release(
         write_json_atomic(staging / _MANIFEST_NAME, manifest, default=None)
         staging.rename(target)
         published = _load_global_release(target)
-        if published is None:  # Defensive: staging was fully validated before rename.
+        if published is None:
             raise RuntimeError(f"published research release failed validation: {target}")
         return published
     except Exception:
@@ -743,10 +743,8 @@ def _load_global_release(path: Path, *, strict: bool = False) -> _GlobalRelease 
         generation = _read_generation(raw_dir / RAW_GENERATION_FILENAME)
         if _committed_generation_id(generation) != generation_id:
             return None
-        fundamental_status_name = str(
-            payload.get("fundamental_status_name") or DOMAIN_STATUS_FILES["fundamentals"]
-        )
-        if Path(fundamental_status_name).name != fundamental_status_name:
+        fundamental_status_name = str(payload.get("fundamental_status_name") or "")
+        if not fundamental_status_name or Path(fundamental_status_name).name != fundamental_status_name:
             return None
         quality_files = payload.get("quality_files")
         if not isinstance(quality_files, dict):
