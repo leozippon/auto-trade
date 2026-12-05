@@ -276,7 +276,7 @@ class OpenAICompatibleConfig:
     reasoning_effort: str | None = None
     stream_tool_calls: bool = True
     user_id: str = "autotrade-hl"
-    conversation_log_dir: str | Path | None = "data/llm_conversations"
+    conversation_log_dir: str | Path | None = None
     context_window_tokens: int | None = None
     # The profile's ``output_shares_context_window``.
     output_shares_context_window: bool = True
