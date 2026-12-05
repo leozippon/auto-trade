@@ -240,6 +240,9 @@ def main(argv: list[str] | None = None) -> int:
         overrides = {
             "experiments_root": str(scratch),
             "work_root": str(out / "work"),
+            # Only a research session mounts the reference workspace, and it
+            # may have left the repository with the experiment's round.
+            "workspace_reference": "",
             **({} if args.slippage_bps is None else {"slippage_bps": args.slippage_bps}),
             **({} if args.gpus is None else {"gpu_count": args.gpus}),
         }

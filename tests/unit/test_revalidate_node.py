@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from autotrade.pipelines.ledger import LEDGER_RECORD_SCHEMA_VERSION
 from scripts.experiments import revalidate_node as tool
 
 STEP = "research__session_ref_a__run_ref_b__valid_012"
@@ -31,7 +32,12 @@ def _experiment(root: Path, *, tamper: bool = False) -> Path:
     ledger = experiment / "ledgers" / "experiment_ledger.jsonl"
     ledger.parent.mkdir(parents=True)
     row = {"step_id": STEP, "revision_id": "revision_1", "fingerprint": "fp"}
-    session = {"record_type": "research_session", "experiment_end": {"status": "no_deliverable"}, "steps": [row]}
+    session = {
+        "schema_version": LEDGER_RECORD_SCHEMA_VERSION,
+        "record_type": "research_session",
+        "experiment_end": {"status": "no_deliverable"},
+        "steps": [row],
+    }
     ledger.write_text(json.dumps(session) + "\n", encoding="utf-8")
     (experiment / "hitl").mkdir()
     params = {"experiment_id": "experiment", "alpha": 0.05, "research_years": 1}
@@ -86,6 +92,33 @@ def test_an_experiment_without_research_years_is_refused_before_anything_is_writ
     assert "lack the required research_years" in capsys.readouterr().err
     assert not (tmp_path / "revalidate").exists()
     assert sorted(path.relative_to(experiment) for path in experiment.rglob("*")) == before
+
+
+def test_a_replay_is_resolved_without_the_experiments_reference_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replay mounts no reference workspace, so the worker's resolution is
+    handed none and an experiment whose Pack has left the repository is
+    replayed all the same."""
+
+    experiment = _experiment(tmp_path)
+    params_path = experiment / "hitl" / "params.json"
+    params = json.loads(params_path.read_text(encoding="utf-8"))
+    params["workspace_reference"] = "configs/workspace_refs/retired_pack"
+    params_path.write_text(json.dumps(params), encoding="utf-8")
+    monkeypatch.setattr(tool, "EXPERIMENTS_ROOT", tmp_path)
+    monkeypatch.setattr(tool, "REVALIDATE_ROOT", tmp_path / "revalidate")
+    resolved: dict[str, object] = {}
+
+    def resolve(replayed: dict[str, object], **_paths: object) -> None:
+        resolved.update(replayed)
+        raise RuntimeError("stop before the replay")
+
+    monkeypatch.setattr(tool, "resolve_worker_options", resolve)
+    with pytest.raises(RuntimeError, match="stop before the replay"):
+        tool.main(["--experiment", "experiment", "--node", "valid_012", "--label", "l"])
+    assert resolved["workspace_reference"] == ""
+    assert resolved["research_years"] == params["research_years"]
 
 
 def test_the_step_is_named_by_id_or_handle_in_the_session_that_ended_research(tmp_path: Path) -> None:
