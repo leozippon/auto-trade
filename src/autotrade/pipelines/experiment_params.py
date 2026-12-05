@@ -195,7 +195,7 @@ class SandboxParams:
 class BrokerParams:
     """The account (``broker.BrokerProfile``)."""
 
-    initial_cash: float = _param(200_000.0)
+    initial_cash: float = _param(BrokerProfile().initial_cash)
     max_total_holdings: int | None = _param()
     max_single_name_weight: float | None = _param()
     commission_bps: float = _param(BrokerProfile().commission_bps)
