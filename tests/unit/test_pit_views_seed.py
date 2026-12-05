@@ -118,7 +118,7 @@ def test_matching_seed_hardlinks_views_and_prebuilt_stash(tmp_path: Path) -> Non
     record = _record(raw)
     source_file = _write_seed(seed, record)
 
-    assert seed_pit_views(dest, seed, expected_provider=record) is True
+    seed_pit_views(dest, seed, expected_provider=record)
 
     linked = dest / "decision" / "20240101T235959+0800" / "daily.parquet"
     assert linked.is_file()
@@ -160,7 +160,7 @@ def test_seeded_tree_is_indistinguishable_from_a_cold_build(tmp_path: Path) -> N
     _write_seed(seed, record)
     _freeze_seed(seed)
 
-    assert seed_pit_views(dest, seed, expected_provider=record) is True
+    seed_pit_views(dest, seed, expected_provider=record)
 
     # A seeded view is an immutable read-only hardlink of the seed's own.
     view = dest / "replay" / "paper" / SEED_SLOT
@@ -244,7 +244,7 @@ def test_losing_the_publication_race_does_not_unfreeze_the_view_that_won(
 
     monkeypatch.setattr(pit_views_seed, "chmod_tree", chmod_tree_then_lose_the_race)
 
-    assert seed_pit_views(dest, seed, expected_provider=record) is True
+    seed_pit_views(dest, seed, expected_provider=record)
 
     # The winner stands and nothing of the discarded copy is left beside it.
     assert (target / "daily.parquet").read_bytes() == b"decision-bytes"
@@ -265,10 +265,10 @@ def test_reseeding_an_already_seeded_experiment_changes_nothing(tmp_path: Path) 
     _write_seed(seed, record)
     _freeze_seed(seed)
 
-    assert seed_pit_views(dest, seed, expected_provider=record) is True
+    seed_pit_views(dest, seed, expected_provider=record)
     before = _tree_state(dest)
 
-    assert seed_pit_views(dest, seed, expected_provider=record) is True
+    seed_pit_views(dest, seed, expected_provider=record)
     assert _tree_state(dest) == before
     assert not [path for path in dest.rglob("*") if ".tmp" in path.name]
 
@@ -285,38 +285,13 @@ def _tree_state(root: Path) -> dict[str, tuple[int, int]]:
     }
 
 
-def test_missing_seed_is_a_noop(tmp_path: Path) -> None:
-    dest = tmp_path / "exp" / "pit_views"
-    record = _record(tmp_path / "raw")
-    assert (
-        seed_pit_views(dest, tmp_path / "missing-seed", expected_provider=record) is False
-    )
-    assert not dest.exists()
-
-
-def test_mismatch_does_not_mix_views(tmp_path: Path) -> None:
-    seed = tmp_path / "seed"
-    dest = tmp_path / "exp" / "pit_views"
-    raw = tmp_path / "raw"
-    _write_seed(seed, _record(raw, events=True))
-    assert (
-        seed_pit_views(dest, seed, expected_provider=_record(raw, events=False)) is False
-    )
-    assert not dest.exists() or not any(dest.rglob("*"))
-
-
-def test_required_mismatch_fails_fast(tmp_path: Path) -> None:
+def test_mismatch_fails_fast(tmp_path: Path) -> None:
     seed = tmp_path / "seed"
     dest = tmp_path / "exp" / "pit_views"
     raw = tmp_path / "raw"
     _write_seed(seed, _record(raw, events=True))
     with pytest.raises(RuntimeError, match="refusing to mix"):
-        seed_pit_views(
-            dest,
-            seed,
-            expected_provider=_record(raw, events=False),
-            required=True,
-        )
+        seed_pit_views(dest, seed, expected_provider=_record(raw, events=False))
     assert not dest.exists() or not any(dest.rglob("*"))
 
 
@@ -329,25 +304,21 @@ def test_a_seed_built_on_another_host_links_the_same_release(tmp_path: Path) -> 
     dest = tmp_path / "exp" / "pit_views"
     _write_seed(seed, _record(Path("/elsewhere/auto-trade/data/research_releases/g/raw")))
     expected = _record(tmp_path / "data" / "research_releases" / "g" / "raw")
-    assert seed_pit_views(dest, seed, expected_provider=expected, required=True) is True
+    seed_pit_views(dest, seed, expected_provider=expected)
     assert (dest / f"decision/{SEED_DECISION_KEY}" / "daily.parquet").is_file()
     with pytest.raises(RuntimeError, match="refusing to mix"):
         seed_pit_views(
             tmp_path / "other" / "pit_views",
             seed,
             expected_provider={**expected, "generation_id": "another_generation"},
-            required=True,
         )
 
 
-def test_required_missing_seed_fails_fast(tmp_path: Path) -> None:
+def test_missing_seed_fails_fast(tmp_path: Path) -> None:
     dest = tmp_path / "exp" / "pit_views"
     with pytest.raises(FileNotFoundError, match="does not exist"):
         seed_pit_views(
-            dest,
-            tmp_path / "missing-seed",
-            expected_provider=_record(tmp_path / "raw"),
-            required=True,
+            dest, tmp_path / "missing-seed", expected_provider=_record(tmp_path / "raw")
         )
     assert not dest.exists()
 
@@ -397,7 +368,7 @@ def test_partial_hardlink_failure_is_cleaned_and_retryable(
     assert not list(target.parent.glob(f".{target.name}.*.tmp"))
 
     monkeypatch.setattr(os, "link", real_link)
-    assert seed_pit_views(dest, seed, expected_provider=record) is True
+    seed_pit_views(dest, seed, expected_provider=record)
     assert (target / "daily.parquet").read_bytes() == b"decision-bytes"
     assert (target / "second.parquet").read_bytes() == b"second"
 
@@ -971,9 +942,12 @@ def test_a_seed_from_an_older_cache_format_is_refused_at_create_time(tmp_path: P
     message = str(excinfo.value)
     assert str(SNAPSHOT_CACHE_FORMAT_VERSION - 1) in message and str(SNAPSHOT_CACHE_FORMAT_VERSION) in message
     assert "rebuild the seed under a new directory" in message
-    assert seed_pit_views(tmp_path / "exp" / "pit_views", seed, expected_provider=stale | {
-        "schema_version": SNAPSHOT_CACHE_FORMAT_VERSION
-    }) is False
+    with pytest.raises(RuntimeError, match="refusing to mix"):
+        seed_pit_views(
+            tmp_path / "exp" / "pit_views",
+            seed,
+            expected_provider=stale | {"schema_version": SNAPSHOT_CACHE_FORMAT_VERSION},
+        )
 
 
 def test_a_seed_without_a_contract_is_refused(tmp_path: Path) -> None:

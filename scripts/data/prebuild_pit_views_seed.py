@@ -12,8 +12,8 @@ The geometry defaults to ``DEFAULT_RESEARCH_GEOMETRY`` and the snapshot
 configuration to the console creation defaults; every field of either can be
 overridden. The geometry decides which views a seed carries; the snapshot
 configuration decides what is inside them, and therefore which experiments may
-reuse the seed at all — an experiment selecting datasets the seed was not built
-for finds no matching contract and cold-builds every view. A seed for another
+reuse the seed at all — an experiment that names it while selecting datasets
+it was not built for is refused at create. A seed for another
 snapshot configuration therefore needs its own ``--seed``/``--workspace``
 directory: one tree binds one contract. ``--dry-run`` prints the plan and exits
 without building anything, using a scratch cache root so it never touches the

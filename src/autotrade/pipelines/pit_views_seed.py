@@ -402,16 +402,13 @@ def seed_pit_views(
     seed: Path,
     *,
     expected_provider: Mapping[str, object],
-    required: bool = False,
-) -> bool:
+) -> None:
     """Hardlink completed seed views into an experiment PIT cache.
 
-    Returns True when the seed contract matched and views were applied (or
-    already present). Returns False when the default seed is missing or its
-    contract does not match — the experiment then cold-builds. An explicit
-    seed (``required=True``) fails fast on a missing tree or a mismatch.
-    Never writes outside ``experiment_pit_views``, and re-seeding an already
-    seeded experiment is a no-op.
+    A missing seed or one whose contract differs from ``expected_provider``
+    fails before anything is linked. Never writes outside
+    ``experiment_pit_views``, and re-seeding an already seeded experiment is a
+    no-op.
 
     The result is indistinguishable from a cold build: each view is published
     read-only, exactly as the provider publishes its own, while the layout
@@ -429,9 +426,7 @@ def seed_pit_views(
     dest = Path(experiment_pit_views)
     seed = Path(seed)
     if not seed.exists():
-        if required:
-            raise FileNotFoundError(f"prebuilt view cache does not exist: {seed}")
-        return False
+        raise FileNotFoundError(f"prebuilt view cache does not exist: {seed}")
     if not seed.is_dir() or seed.is_symlink():
         raise RuntimeError(f"prebuilt view cache must be a real directory: {seed}")
     provider_path = seed / "provider.json"
@@ -439,19 +434,16 @@ def seed_pit_views(
         raise RuntimeError(f"prebuilt view cache is missing provider.json: {provider_path}")
     seed_record = read_json_object(provider_path)
     if contract_identity(seed_record) != contract_identity(expected_provider):
-        if required:
-            raise RuntimeError(
-                f"prebuilt view cache {seed} does not match this experiment's provider "
-                "contract; refusing to mix views"
-            )
-        return False
+        raise RuntimeError(
+            f"prebuilt view cache {seed} does not match this experiment's provider "
+            "contract; refusing to mix views"
+        )
     dest_root = dest.resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
     for source_view in _completed_seed_views(seed):
         _publish_seed_entry(source_view, seed, dest_root, dir_mode=0o555)
     for source_stash in _completed_seed_stashes(seed):
         _publish_seed_entry(source_stash, seed, dest_root, dir_mode=0o755)
-    return True
 
 
 def _publish_seed_entry(

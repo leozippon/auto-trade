@@ -272,10 +272,9 @@ class InteractiveWorkerOptions:
     raw_dir: Path | None = None
     fundamental_events_root: Path | None = None
     fundamental_events_status: Path | None = None
-    pit_views_seed: Path | None = None
     # A named seed must apply or the run fails; with none every view is built
     # cold.
-    pit_views_seed_required: bool = False
+    pit_views_seed: Path | None = None
     snapshot_config: SnapshotConfig = field(default_factory=SnapshotConfig)
     max_intraday_row_group_rows: int = 2_000_000
     llm: LLMWorkerSettings | None = None
@@ -548,7 +547,6 @@ def resolve_worker_options(
         fundamental_events_root=events_root,
         fundamental_events_status=events_status,
         pit_views_seed=pit_views_seed,
-        pit_views_seed_required=seed_generation is not None,
         snapshot_config=snapshot_config,
         max_intraday_row_group_rows=positive_int(
             read_param(params, "max_intraday_row_group_rows"), "max_intraday_row_group_rows"
@@ -697,7 +695,6 @@ def build_experiment_pipeline(
             fundamental_events_status=options.fundamental_events_status,
             config=options.snapshot_config,
             pit_views_seed=options.pit_views_seed,
-            pit_views_seed_required=options.pit_views_seed_required,
         )
         evaluator = PITDailyEvaluationBackend(
             options.experiment_dir / "artifacts" / "results",

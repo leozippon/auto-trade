@@ -157,7 +157,6 @@ class ResearchPITSnapshotProvider:
         config: SnapshotConfig | None = None,
         cache_root: str | Path | None = None,
         pit_views_seed: str | Path | None = None,
-        pit_views_seed_required: bool = False,
         generation_id: str | None = None,
     ) -> None:
         self.experiment_dir = Path(experiment_dir).resolve()
@@ -174,12 +173,7 @@ class ResearchPITSnapshotProvider:
         self.cache_root.mkdir(parents=True, exist_ok=True)
         record = self._bind_cache_contract()
         if pit_views_seed is not None:
-            seed_pit_views(
-                self.cache_root,
-                Path(pit_views_seed),
-                expected_provider=record,
-                required=pit_views_seed_required,
-            )
+            seed_pit_views(self.cache_root, Path(pit_views_seed), expected_provider=record)
         self.builder = SnapshotBuilder(
             self.release.raw_dir,
             self.release.fundamental_events_root,
