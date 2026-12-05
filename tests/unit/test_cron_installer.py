@@ -384,6 +384,22 @@ class CronInstallerTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "missing managed cron markers"):
             installer.verify_installed_crontab(removed, removed, begin=begin, end=end)
 
+    def test_reinstalling_blocks_between_others_does_not_grow_the_table(self) -> None:
+        """A block taken from between two others leaves one blank line where it
+        stood, so reinstalling every block again yields the same table."""
+
+        names = ("paper", "tushare", "zgca")
+        blocks = {name: installer.build_managed_block(*installer.BLOCKS[name]) for name in names}
+
+        def reinstall_all(table: str) -> str:
+            for name in names:
+                _, begin, end = installer.BLOCKS[name]
+                table = installer.replace_managed_block(table, blocks[name], begin=begin, end=end)
+            return table
+
+        once = reinstall_all("0 1 * * * unrelated\n\n" + "\n".join(blocks.values()))
+        self.assertEqual(reinstall_all(once), once)
+
     def test_backup_permissions_are_private(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cron_backups" / "crontab.bak"
