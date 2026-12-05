@@ -55,7 +55,6 @@ from autotrade.environment.llm.pricing import (
     CallBudgetExhausted,
     billed_tokens,
 )
-from autotrade.environment.llm.proxy import output_shares_context_window
 from autotrade.environment.runtime import (
     RunManifest,
     SandboxPaths,
@@ -293,7 +292,6 @@ class SessionBudgetLLM(SessionTimeBudgetAware):
         self.context_window_tokens = (
             window if isinstance(window, int) and not isinstance(window, bool) else None
         )
-        self.output_shares_context_window = output_shares_context_window(delegate)
 
     @property
     def time_budget(self) -> InferenceTimeBudget:

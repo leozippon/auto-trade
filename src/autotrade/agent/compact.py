@@ -44,7 +44,6 @@ from autotrade.environment.llm import (
     context_overflow_error,
     context_request_fits,
     estimate_chat_request_tokens,
-    output_shares_context_window,
 )
 from autotrade.environment.runtime import sanitize_for_log
 from autotrade.environment.time_budget import (
@@ -489,7 +488,6 @@ class ContextFitter:
             requested_max_tokens=requested,
             estimated_prompt_tokens=prompt_tokens,
             context_window=context_window,
-            output_shares_window=output_shares_context_window(self.llm),
         )
         if fits:
             return messages, available

@@ -17,7 +17,6 @@ from autotrade.agent.runner import AgentSessionBudgetExhausted, AgentSessionConf
 from autotrade.agent.subagent import AGENT_TOOL_SPEC
 from autotrade.common.env import env_value
 from autotrade.environment.llm import (
-    CONTEXT_OUTPUT_TOKEN_MARGIN,
     MODEL_CHOICES,
     ChatMessage,
     LLMProxyError,
@@ -25,8 +24,6 @@ from autotrade.environment.llm import (
     ProviderRefusalError,
     ToolCall,
     build_model_gateway,
-    context_request_fits,
-    estimate_chat_request_tokens,
     is_context_overflow_error,
     model_profile,
 )
@@ -41,14 +38,11 @@ from autotrade.environment.llm.lighting import (
 )
 from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.llm.pricing import TokenPrices
-from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.environment.tools.base import validate_arguments
-from autotrade.pipelines.research_session import SessionBudgetLLM, SessionCallBudget
 from tests.unit.support.agent_fixture import DeclaredReadOnlyShell, make_runner
 from tests.unit.support.llm_fixture import FakeTransport
 
 MODEL = "gpt-6-astra"
-GEMINI_MODEL = "gemini-4-argon"
 RELAY_DEEPSEEK_MODEL = "DeepSeek-V4.1-Flash"
 
 TOOLS = (
@@ -268,9 +262,7 @@ def test_catalog_registers_every_relay_id_with_its_dialect_and_window():
     assert tuple(profile[0] for profile in MODEL_PROFILES) == (
         MODEL,
         "gpt-6.1-sol",
-        GEMINI_MODEL,
         RELAY_DEEPSEEK_MODEL,
-        "qwen3.8-max-0902",
     )
     # The sourced limits and the relay's list prices (see the module's
     # profile comment): the window a derived compaction threshold relies on
@@ -278,13 +270,10 @@ def test_catalog_registers_every_relay_id_with_its_dialect_and_window():
     limits_and_prices = {
         "gpt-6.1-sol": (1_000_000, 128_000, TokenPrices(2.0, 0.1, 10.0, 2.5, GPT_LONG_CONTEXT_TIER)),
         RELAY_DEEPSEEK_MODEL: (1_000_000, 384_000, TokenPrices(0.2975, 0.0059, 1.1901, 0.2975)),
-        "qwen3.8-max-0902": (983_000, 128_000, TokenPrices(1.7851, 0.2231, 5.3553, 1.7851)),
     }
     for model, expected in limits_and_prices.items():
         profile = model_profile(model)
         assert (profile.context_window_tokens, profile.max_output_tokens, profile.prices) == expected
-        assert profile.output_shares_context_window is True
-    assert model_profile("qwen3.8-max-0902").request_dialect == "openai"
     for model, dialect, window, output, prices in MODEL_PROFILES:
         assert model in MODEL_CHOICES
         profile = model_profile(model)
@@ -342,34 +331,6 @@ def test_gateway_clamps_the_output_budget_to_the_relay_ceiling(tmp_path: Path):
     assert isinstance(relay_deepseek, LightingProxy)
     assert responses_model.config.max_tokens == 128_000
     assert relay_deepseek.config.max_tokens == 384_000
-
-
-def test_gemini_sends_its_whole_output_budget_beside_a_prompt_near_its_window(
-    tmp_path: Path,
-):
-    """gemini-4-argon's window bounds the prompt alone: a prompt that leaves
-    less than the output budget inside the window still sends the whole
-    budget, the session wrapper's pre-flight agrees, and only a prompt past
-    the window (less the tokenizer slack) is refused before the request."""
-    # The budget a session conversation asks for: the model's own maximum.
-    budget = model_profile(GEMINI_MODEL).max_output_tokens
-    proxy, transport = _proxy(
-        tmp_path, [_chat_json(GEMINI_MODEL)], model=GEMINI_MODEL, max_tokens=budget
-    )
-    window = model_profile(GEMINI_MODEL).context_window_tokens
-    assert window == 1_000_000
-    near = [ChatMessage("user", "研" * (window - 20_000))]
-    prompt = estimate_chat_request_tokens(near)
-    assert window - budget < prompt < window - CONTEXT_OUTPUT_TOKEN_MARGIN
-    budgeted = SessionBudgetLLM(
-        proxy, budget=SessionCallBudget(max_calls=1, time_budget=InferenceTimeBudget(duration_seconds=600))
-    )
-    assert context_request_fits(budgeted, near, max_tokens=budget)[0]
-    proxy.complete(near)
-    assert transport.bodies[0]["max_tokens"] == budget
-    with pytest.raises(LLMProxyError, match="before provider request"):
-        proxy.complete([ChatMessage("user", "研" * window)])
-    assert len(transport.bodies) == 1
 
 
 def test_missing_primary_key_fails_naming_the_variable(tmp_path: Path):
@@ -498,12 +459,12 @@ def test_responses_tools_send_optional_parameters_nullable(tmp_path: Path):
         [
             json.dumps(
                 {
-                    "model": GEMINI_MODEL,
+                    "model": RELAY_DEEPSEEK_MODEL,
                     "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
                 }
             ).encode()
         ],
-        model=GEMINI_MODEL,
+        model=RELAY_DEEPSEEK_MODEL,
     )
     chat.complete([ChatMessage("user", "delegate")], tools=(agent,))
     assert chat_transport.bodies[0]["tools"] == [agent]
@@ -1066,95 +1027,6 @@ def test_other_failures_never_move_to_the_alternate_key(
         proxy.complete([ChatMessage("user", "hi")])
 
     assert set(_authorization(transport)) == {"Bearer relay-primary"}
-
-
-def test_gemini_reuses_the_chat_completions_contract_without_a_reasoning_level(
-    tmp_path: Path,
-):
-    proxy, transport = _proxy(
-        tmp_path,
-        [
-            json.dumps(
-                {
-                    "model": GEMINI_MODEL,
-                    "choices": [
-                        {
-                            "message": {
-                                "content": None,
-                                "tool_calls": [
-                                    {
-                                        "id": "call_1",
-                                        "type": "function",
-                                        "function": {
-                                            "name": "get_quote",
-                                            "arguments": '{"symbol":"600519.SH"}',
-                                        },
-                                    }
-                                ],
-                            },
-                            "finish_reason": "tool_calls",
-                        }
-                    ],
-                    "usage": {"total_tokens": 442},
-                }
-            ).encode()
-        ],
-        model=GEMINI_MODEL,
-        thinking_enabled=True,
-        reasoning_effort="xhigh",
-    )
-
-    response = proxy.complete([ChatMessage("user", "quote")], tools=TOOLS)
-
-    body = transport.bodies[0]
-    assert transport.urls[0] == f"{DEFAULT_BASE_URL}/chat/completions"
-    assert body["messages"] == [{"role": "user", "content": "quote"}]
-    assert body["tools"] == [dict(TOOLS[0])]
-    # Gemini thinks at its upstream default: the level is never sent.
-    assert proxy.config.reasoning_effort is None
-    assert not {
-        "input",
-        "reasoning",
-        "reasoning_effort",
-        "thinking",
-        "max_output_tokens",
-    } & body.keys()
-    assert response.tool_calls[0].name == "get_quote"
-    assert response.usage == {"total_tokens": 442}
-
-
-def _chat_json(model: str) -> bytes:
-    return json.dumps(
-        {
-            "model": model,
-            "choices": [{"message": {"content": "done"}, "finish_reason": "stop"}],
-            "usage": {"total_tokens": 5},
-        }
-    ).encode()
-
-
-@pytest.mark.parametrize(
-    ("model", "reply", "temperature"),
-    [
-        (GEMINI_MODEL, _chat_json(GEMINI_MODEL), None),
-        (RELAY_DEEPSEEK_MODEL, _chat_json(RELAY_DEEPSEEK_MODEL), 0.0),
-        (MODEL, _responses_json(content="done"), None),
-    ],
-    ids=["gemini", "relay-deepseek", "gpt-6-responses"],
-)
-def test_only_gemini_leaves_the_temperature_to_the_provider(
-    tmp_path: Path, model: str, reply: bytes, temperature: float | None
-):
-    """gemini-4-argon is sent no temperature; every other relay id sends what
-    it sent before (the Chat Completions ids the configured 0.0, the
-    responses dialect none)."""
-
-    proxy, transport = _proxy(tmp_path, [reply], model=model)
-
-    proxy.complete([ChatMessage("user", "hi")])
-
-    assert transport.bodies[0].get("temperature") == temperature
-    assert ("temperature" in transport.bodies[0]) is (temperature is not None)
 
 
 def test_relay_deepseek_id_uses_the_deepseek_dialect(tmp_path: Path):

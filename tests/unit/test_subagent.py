@@ -3238,7 +3238,6 @@ def test_parent_truncation_is_measured_against_the_cap_the_window_left() -> None
                 requested_max_tokens=max_tokens,
                 estimated_prompt_tokens=prompt_tokens,
                 context_window=window,
-                output_shares_window=True,
             )
             self.calls.append({"messages": tuple(messages), "max_tokens": max_tokens, "sent": sent})
             if len(self.calls) == 1:

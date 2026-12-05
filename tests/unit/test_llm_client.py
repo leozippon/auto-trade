@@ -540,6 +540,7 @@ def _loopback_proxy(base_url: str, *, timeout: float) -> OpenAICompatibleProxy:
             provider="vllm",
             model=LOCAL_QWEN_MODEL,
             base_url=base_url,
+            request_dialect="vllm-qwen",
             timeout_seconds=timeout,
             retry_transient=False,
             conversation_log_dir=None,
@@ -615,6 +616,7 @@ def test_http_error_redacts_long_credential_before_final_truncation():
                 provider="vllm",
                 model=LOCAL_QWEN_MODEL,
                 base_url=f"{root}/credential-boundary/v1",
+                request_dialect="vllm-qwen",
                 conversation_log_dir=None,
             )
         )
@@ -639,6 +641,7 @@ def test_http_error_redacts_long_endpoint_before_final_truncation():
                 provider="vllm",
                 model=LOCAL_QWEN_MODEL,
                 base_url=base_url,
+                request_dialect="vllm-qwen",
                 conversation_log_dir=None,
             )
         )
@@ -1643,6 +1646,7 @@ def test_configured_provider_url_never_enters_persistent_audit(tmp_path: Path):
             provider="vllm",
             model=LOCAL_QWEN_MODEL,
             base_url=custom_url,
+            request_dialect="vllm-qwen",
             conversation_log_dir=tmp_path,
         ),
         transport=FakeTransport([_response({"content": custom_url})]),
@@ -1734,6 +1738,7 @@ def test_openai_compatible_config_rejects_invalid_output_cap():
             provider="vllm",
             model=LOCAL_QWEN_MODEL,
             base_url="http://127.0.0.1:8010/v1",
+            request_dialect="vllm-qwen",
             max_output_tokens=0,
         )
 
@@ -1745,6 +1750,7 @@ def test_generic_provider_rejects_model_path_traversal():
             provider="vllm",
             model="../../escaped",
             base_url="http://127.0.0.1:8010/v1",
+            request_dialect="vllm-qwen",
         )
 
 

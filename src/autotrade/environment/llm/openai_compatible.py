@@ -250,7 +250,7 @@ class OpenAICompatibleConfig:
     provider: str
     model: str
     base_url: str
-    request_dialect: str = "openai"
+    request_dialect: str
     timeout_seconds: float = 60.0
     # Whether transient failures are retried (until the hard deadline) or
     # end the call at once.
@@ -263,8 +263,6 @@ class OpenAICompatibleConfig:
     reasoning_effort: str | None = None
     conversation_log_dir: str | Path | None = None
     context_window_tokens: int | None = None
-    # The profile's ``output_shares_context_window``.
-    output_shares_context_window: bool = True
 
     def __post_init__(self) -> None:
         if not self.api_key or "\r" in self.api_key or "\n" in self.api_key:
@@ -274,12 +272,7 @@ class OpenAICompatibleConfig:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", self.model):
             raise ValueError("model must be a safe identifier")
         _validate_base_url(self.base_url)
-        if self.request_dialect not in {
-            "openai",
-            "deepseek",
-            "vllm-qwen",
-            "openai-responses",
-        }:
+        if self.request_dialect not in {"deepseek", "vllm-qwen", "openai-responses"}:
             raise ValueError("unsupported request dialect")
         if self.timeout_seconds <= 0 or self.max_tokens <= 0:
             raise ValueError("timeout_seconds and max_tokens must be positive")
@@ -371,10 +364,6 @@ class OpenAICompatibleProxy:
     @property
     def context_window_tokens(self) -> int | None:
         return self.config.context_window_tokens
-
-    @property
-    def output_shares_context_window(self) -> bool:
-        return self.config.output_shares_context_window
 
     def with_thinking(
         self, *, enabled: bool, reasoning_effort: str | None
@@ -493,7 +482,6 @@ class OpenAICompatibleProxy:
             requested_max_tokens=requested_max_tokens,
             estimated_prompt_tokens=estimated_prompt_tokens,
             context_window=context_window,
-            output_shares_window=self.output_shares_context_window,
         )
         body = self._build_request_body(
             messages,

@@ -948,7 +948,7 @@ def test_a_hosted_session_that_reaches_its_api_spend_cap_is_completed_by_the_hos
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, synthetic_provider
 ):
     """The real worker, twice, on a gateway priced as the relay's
-    gemini-4-argon: each scripted reply bills 10,000 uncached and 10,000 cached
+    gpt-6.1-sol: each scripted reply bills 10,000 uncached and 10,000 cached
     prompt tokens and 2,000 completion tokens, $0.041. The first attempt
     spends one reply and loses its model; the resumed attempt continues from
     that spend, its next reply reaches the $0.08 cap, and the call after it is
@@ -960,7 +960,7 @@ def test_a_hosted_session_that_reaches_its_api_spend_cap_is_completed_by_the_hos
 
     class HostedLLM(NominatingLLM):
         provider = "lighting"
-        model = "gemini-4-argon"
+        model = "gpt-6.1-sol"
 
     usage = {
         "prompt_tokens": 20_000,

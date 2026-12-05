@@ -105,15 +105,11 @@ def test_a_reply_without_usage_is_estimated_never_free():
 
 
 def test_costs_follow_the_catalog_price_of_the_configured_model():
-    # The relay's single-tier Chat Completions ids at their listed prices,
-    # DeepSeek-V4.1-Flash at the weekday peak: a million each of uncached,
-    # cached and completion tokens.
-    for model, cost in (
-        ("DeepSeek-V4.1-Flash", 0.2975 + 0.0059 + 1.1901),
-        ("qwen3.8-max-0902", 1.7851 + 0.2231 + 5.3553),
-    ):
-        tokens = (1_000_000, 1_000_000, 1_000_000, 0)
-        assert model_profile(model).prices.cost_usd(tokens) == pytest.approx(cost), model
+    # The relay's DeepSeek-V4.1-Flash at its weekday-peak list prices: a
+    # million each of uncached, cached and completion tokens.
+    tokens = (1_000_000, 1_000_000, 1_000_000, 0)
+    cost = model_profile("DeepSeek-V4.1-Flash").prices.cost_usd(tokens)
+    assert cost == pytest.approx(0.2975 + 0.0059 + 1.1901)
 
 
 def test_the_local_model_is_free_and_every_hosted_model_is_priced():

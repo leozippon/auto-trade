@@ -1,13 +1,10 @@
 """LightingTheWord (New API relay) gateway.
 
 The relay serves its gpt-6 family over ``/v1/responses`` — that family refuses
-function tools on Chat Completions — and gemini-4-argon, qwen3.8-max-0902 and
-DeepSeek-V4.1-Flash over ``/v1/chat/completions``, with a primary credential
-and an alternate one: an experiment's ``llm_key`` chooses which its calls start
-on, and the other is the fallback. gemini-4-argon and qwen3.8-max-0902 are sent
-no thinking switch or reasoning level, so an experiment's thinking settings do
-not reach them: they think at their upstream default (on for both), and
-gemini-4-argon keeps the provider's default temperature as well.
+function tools on Chat Completions — and DeepSeek-V4.1-Flash over
+``/v1/chat/completions``, with a primary credential and an alternate one: an
+experiment's ``llm_key`` chooses which its calls start on, and the other is
+the fallback.
 """
 
 from __future__ import annotations
@@ -51,7 +48,6 @@ DEFAULT_BASE_URL = "https://lightingtheword.com/v1"
 # The relay's gpt-6 family needs the responses request contract; every other
 # relay id speaks a dialect the shared gateway already implements.
 RESPONSES_DIALECT = "openai-responses"
-CHAT_DIALECT = "openai"
 DEEPSEEK_DIALECT = "deepseek"
 # The console's defaults (pipelines.hitl_state.WEB_CREATE_DEFAULTS): the
 # relay's gpt-6-astra for the main conversation, its DeepSeek for the
@@ -66,44 +62,30 @@ DEEPSEEK_FLASH_MODEL = "DeepSeek-V4.1-Flash"
 # - gpt-6-astra and gpt-6.1-sol: 1M and 128,000, the project owner's figures
 #   (2026-10-14), backed by the relay pricing a tier past 272k but, as of that
 #   date, not probed with such a request.
-# - gemini-4-argon: a 1M window; its upstream refuses a maxOutputTokens above
-#   1,048,576 (probed 2026-10-26), so its ceiling is kept at 1M, under that.
 # - DeepSeek-V4.1-Flash: DeepSeek lists a "1M" context and a "384K" maximum
 #   output for deepseek-flash
 #   (https://api-docs.deepseek.com/zh-cn/quick_start/pricing, read
 #   2026-11-07); the decimal reading is the safe one.
-# - qwen3.8-max-0902: QwenCloud lists a 1M window, a maximum input of 991K
-#   (983K with thinking, which is its default) and a 131K maximum output
-#   (https://www.qwencloud.com/models/qwen3.8-max-0902, read 2026-11-07), and
-#   Model Studio 128k output for qwen3.8-max
-#   (https://www.alibabacloud.com/help/en/model-studio/text-generation-model,
-#   updated 2026-11-05). Its window here is the thinking-mode maximum input,
-#   983,000, so neither the prompt nor prompt plus output passes a documented
-#   limit, and its ceiling is the smaller output figure.
 # Prices are USD per million uncached prompt / cached prompt / completion /
 # cache-write tokens from the relay's public
 # ``GET https://lightingtheword.com/api/pricing``: as of 2026-10-14, with
-# gemini-4-argon's prices and gpt-6-astra's cache write as of 2026-10-26 and
-# the other ids' as of 2026-11-07. A dated snapshot refreshed by hand by
-# comparing the prices themselves: ``pricing_version`` does not track price
-# edits (a42d372c throughout, while DeepSeek-V4.1-Flash moved from
-# 0.2957 / 1.1829 to 0.2975 / 1.1901 by 2026-11-07).
+# gpt-6-astra's cache write as of 2026-10-26 and the other ids' as of
+# 2026-11-07. A dated snapshot refreshed by hand by comparing the prices
+# themselves: ``pricing_version`` does not track price edits (a42d372c
+# throughout, while DeepSeek-V4.1-Flash moved from 0.2957 / 1.1829 to
+# 0.2975 / 1.1901 by 2026-11-07).
 # The gpt-6 ids bill a request by its length: the short-context tier listed
 # here up to 272,000 prompt tokens, a longer request whole at the
 # long-context tier (GPT_LONG_CONTEXT_TIER), which the spend cap charges too.
-# The other ids bill one tier at any length; DeepSeek-V4.1-Flash is listed at
-# its weekday-peak rate (off-peak bills half).
+# DeepSeek-V4.1-Flash bills one tier at any length and is listed at its
+# weekday-peak rate (off-peak bills half).
 # Cache writes: the gpt-6 ids' at the relay's own (1.25 times the uncached
-# prompt); the Chat Completions ids report none and gemini-4-argon's and
-# qwen3.8-max-0902's prices list no write term, so theirs stay at the uncached
-# prompt.
+# prompt); DeepSeek-V4.1-Flash reports none, so its write price stays at the
+# uncached prompt.
 # Prompt caching (relay audit 2026-11-07, ~7k-token prompts, each with an
-# identical repeat and a shared-prefix call): the gpt-6 ids and
-# qwen3.8-max-0902 read 98-100% of the prompt from cache on every repeat,
-# DeepSeek-V4.1-Flash 87-98% with an occasional cold miss (the relay spreads
-# it over two upstreams); gemini-4-argon caches only a fixed
-# block (75% of that prompt) and missed 3 of 4 shared-prefix calls entirely,
-# billing them uncached.
+# identical repeat and a shared-prefix call): the gpt-6 ids read 98-100% of
+# the prompt from cache on every repeat, DeepSeek-V4.1-Flash 87-98% with an
+# occasional cold miss (the relay spreads it over two upstreams).
 # The relay's ``billing_expr`` for its gpt-6 ids: ``len <= 272000`` bills the
 # short-context tier, a longer prompt bills the whole request at twice every
 # prompt price (uncached, cached and cache write) and 1.5 times the
@@ -126,7 +108,6 @@ MODEL_PROFILES: tuple[tuple[str, str, int, int, TokenPrices], ...] = (
         128_000,
         TokenPrices(2.0, 0.1, 10.0, 2.5, GPT_LONG_CONTEXT_TIER),
     ),
-    ("gemini-4-argon", CHAT_DIALECT, 1_000_000, 1_000_000, TokenPrices(2.0, 0.1, 10.0, 2.0)),
     (
         DEEPSEEK_FLASH_MODEL,
         DEEPSEEK_DIALECT,
@@ -134,23 +115,8 @@ MODEL_PROFILES: tuple[tuple[str, str, int, int, TokenPrices], ...] = (
         384_000,
         TokenPrices(0.2975, 0.0059, 1.1901, 0.2975),
     ),
-    (
-        "qwen3.8-max-0902",
-        CHAT_DIALECT,
-        983_000,
-        128_000,
-        TokenPrices(1.7851, 0.2231, 5.3553, 1.7851),
-    ),
 )
 MODEL_CHOICES = tuple(profile[0] for profile in MODEL_PROFILES)
-# Relay ids whose window bounds the prompt alone, the output having its own
-# ceiling (``ModelProfile.output_shares_context_window``): Google documents a
-# Gemini model's input and output token limits separately. The other relay ids
-# share their window between prompt and output, as OpenAI and DeepSeek document
-# (qwen3.8-max-0902's window above bounds its prompt as well).
-INPUT_ONLY_WINDOW_MODELS = ("gemini-4-argon",)
-# No temperature: Google's Gemini 3 guide keeps the default 1.0 (lower can loop).
-PROVIDER_TEMPERATURE_MODELS = ("gemini-4-argon",)
 
 # A rejected or exhausted relay key answers with 401/402/403, or with a
 # 400/429 whose message names the account state ("insufficient quota",
@@ -220,20 +186,12 @@ def build_gateway(
                 max_output_tokens=profile.max_output_tokens,
                 temperature=temperature,
                 thinking_enabled=thinking_enabled,
-                # Only the relay's two dialects that carry a level get one:
-                # gemini-4-argon and qwen3.8-max-0902 think at their upstream
-                # default, and the responses dialect sends no field when
-                # thinking is off (the relay's gpt-6 ids have no "none" tier).
-                reasoning_effort=(
-                    reasoning_effort
-                    if thinking_enabled
-                    and profile.request_dialect
-                    in {RESPONSES_DIALECT, DEEPSEEK_DIALECT}
-                    else None
-                ),
+                # A level rides only with thinking on: the responses dialect
+                # sends no field when thinking is off (the relay's gpt-6 ids
+                # have no "none" tier).
+                reasoning_effort=reasoning_effort if thinking_enabled else None,
                 conversation_log_dir=conversation_log_dir,
                 context_window_tokens=profile.context_window_tokens,
-                output_shares_context_window=profile.output_shares_context_window,
             ),
             fallback_api_key=env_value(fallback_key_env, env_file),
             fallback_key_env=fallback_key_env,
@@ -244,9 +202,9 @@ def build_gateway(
 class LightingProxy(OpenAICompatibleProxy):
     """The relay's own dialect and credential fallback.
 
-    Its Gemini and DeepSeek ids use the shared Chat Completions dialects;
-    only the gpt-6 family replaces the request payload and the response parser
-    with the responses contract.
+    Its DeepSeek id uses the shared Chat Completions dialect; only the gpt-6
+    family replaces the request payload and the response parser with the
+    responses contract.
     """
 
     def __init__(
@@ -355,16 +313,13 @@ class LightingProxy(OpenAICompatibleProxy):
         max_tokens: int,
     ) -> dict[str, object]:
         if self.config.request_dialect != RESPONSES_DIALECT:
-            body = super()._build_request_body(
+            return super()._build_request_body(
                 messages,
                 tools=tools,
                 tool_choice=tool_choice,
                 stream=stream,
                 max_tokens=max_tokens,
             )
-            if self.config.model in PROVIDER_TEMPERATURE_MODELS:
-                del body["temperature"]
-            return body
         return _responses_body(
             self.config,
             messages,
@@ -851,11 +806,9 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "GPT_ASTRA_MODEL",
     "GPT_LONG_CONTEXT_TIER",
-    "INPUT_ONLY_WINDOW_MODELS",
     "LLM_KEY_ENVS",
     "MODEL_CHOICES",
     "MODEL_PROFILES",
-    "PROVIDER_TEMPERATURE_MODELS",
     "LightingProxy",
     "build_gateway",
     "is_credential_failure",
