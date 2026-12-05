@@ -541,6 +541,7 @@ main {
  margin: 0 0 var(--space-3);
  font-size: 1.03rem;
  display: flex;
+ flex-wrap: nowrap;
  align-items: center;
  gap: var(--space-2);
 }
@@ -596,15 +597,6 @@ progress.progress::-moz-progress-bar {
  background: var(--accent);
  border-radius: 999px;
  transition: width 0.3s;
-}
-progress.progress.done {
- color: var(--ok);
-}
-progress.progress.done::-webkit-progress-value {
- background: var(--ok);
-}
-progress.progress.done::-moz-progress-bar {
- background: var(--ok);
 }
 
 /* stat tiles — proportional figures on big values */
@@ -1295,6 +1287,7 @@ blockquote.quote {
  max-width: 100%;
  font-size: 1.19rem;
  display: flex;
+ flex-wrap: nowrap;
  gap: var(--space-3);
  align-items: center;
 }
@@ -1332,15 +1325,13 @@ blockquote.quote {
  align-items: start;
  min-width: 0;
 }
-.session-detail {
- min-width: 0;
-}
 /* Right column of the detail grid. Cards keep one rhythm via the flex gap;
    per-card .section-gap top margins (meant for stacked flow layouts) are
    neutralized so the first visible card tops out flush with the left panel,
    and empty placeholder spans are removed from the flow so they cannot double
    the gap or become the "first" child. */
 .session-detail {
+ min-width: 0;
  display: flex;
  flex-direction: column;
  gap: var(--space-4);
@@ -2000,6 +1991,9 @@ pre.code-view.pre-wrap {
  display: block;
  width: 100%;
  margin: 0;
+ font-family: inherit;
+ line-height: inherit;
+ color: inherit;
  text-align: left;
  cursor: pointer;
 }
@@ -2038,11 +2032,6 @@ pre.code-view.pre-wrap {
  padding: 0.5rem 0.15rem 0.15rem;
  border-top: 1px solid var(--border);
  background: var(--panel);
-}
-.trace-dock-block {
- font-family: inherit;
- line-height: inherit;
- color: inherit;
 }
 /* Specific enough to win over the running card's own border colour. */
 .trace-subagent-dock .trace-dock-block:hover,
@@ -2148,35 +2137,6 @@ pre.code-view.pre-wrap {
 .markdown {
  font-size: 0.97rem;
 }
-.markdown h2 {
- font-size: 1.06rem;
- margin: 1rem 0 0.45rem;
- border-bottom: 1px solid var(--border);
- padding-bottom: 0.25rem;
-}
-.markdown h3 {
- font-size: 1rem;
- margin: 0.8rem 0 0.3rem;
-}
-.markdown pre {
- background: var(--code-bg);
- border: 1px solid var(--border);
- border-radius: var(--radius-sm);
- padding: 0.75rem;
- overflow: auto;
- font: 0.875rem / 1.5 var(--mono);
- color: var(--code-ink);
-}
-.markdown code {
- background: var(--code-bg);
- border-radius: 0.25rem;
- padding: 0 0.3rem;
- font-family: var(--mono);
- font-size: 0.875rem;
-}
-.markdown ul {
- padding-left: 1.4rem;
-}
 
 /* file viewer */
 .file-list {
@@ -2193,8 +2153,7 @@ pre.code-view.pre-wrap {
  background: var(--panel-2);
  color: var(--text);
 }
-.file-chip:hover,
-.file-chip.active {
+.file-chip:hover {
  border-color: var(--accent);
  color: var(--accent);
 }
@@ -2324,7 +2283,6 @@ body.modal-open #app {
 }
 .field select {
  padding-right: 1.7rem;
- background-color: var(--input-bg);
 }
 /* Numeric fields: left-aligned tabular figures; native (unstylable) WebKit
    spinners are hidden — integer fields get drawn steppers instead. */
@@ -2836,12 +2794,6 @@ details.advanced .form-grid {
  font-weight: 700;
  letter-spacing: 0.01em;
 }
-.memory-section-head .sub {
- margin-top: 0.2rem;
- color: var(--muted);
- font-size: 0.875rem;
- line-height: 1.55;
-}
 .memory-filter {
  flex: 1;
 }
@@ -3085,13 +3037,10 @@ details.issue-evidence > summary:hover {
  overscroll-behavior: contain;
 }
 
-/* A long experiment id truncates instead of reflowing its heading: the name is
-   the elastic column and the badges keep their own, so every card's badges line
-   up on the same edge. The full id stays in the title attribute. */
-.card h3,
-.page-head h2 {
- flex-wrap: nowrap;
-}
+/* A long experiment id truncates instead of reflowing its heading (which does
+   not wrap): the name is the elastic column and the badges keep their own, so
+   every card's badges line up on the same edge. The full id stays in the
+   title attribute. */
 .exp-name {
  display: block;
  flex: 1;
