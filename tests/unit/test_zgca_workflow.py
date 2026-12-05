@@ -3,7 +3,7 @@
 The mock `instance` (the shared lifecycle entry) and the mock `dev` (whose
 copy, put, bootstrap and report primitives verify their own results) record
 their arguments and the instance they were pointed at, and answer from the
-environment; both are tested for real in ~/compute/zgca-zenith/tests, and the
+environment; both are tested for real in ~/compute/tests/zgca-zenith-offline.py, and the
 workflow reaches the API through those two alone. The mock copy moves nothing or,
 given a stand-in of the instance's file system, is a real rsync verified by a
 dry run as `dev copy` verifies. The remote script's steps run for real against a temporary layout (a root with its

@@ -1,6 +1,6 @@
 # ZGCA A100 工作流
 
-`ops/zgca/zgca.py` 把在 ZGCA A100 开发机上跑一轮研究的整个周期做成八个子命令：`up`、`deploy`、`run`、`resume`、`status`、`sync`、`sync-rounds`、`down`。它只调用平台工具包的两个入口：`instance` 查看与启停实例，`dev` 经跳板登录开发机，并用它的四个原语补装基础工具（`bootstrap`）、做带比对的传输（`copy`）、写仅属主可读的文件（`put`）和报告 GPU、磁盘与 tmux（`report`）。工具包是 `~/compute` 仓库里 ZGCA Zenith 集群的目录 `~/compute/zgca-zenith`，工作流按这个路径直接调用其中的入口，不经 `~/compute` 的统一命令 `compute`（cron 的 `PATH` 里没有它）。实例生命周期、传输吞吐、个人存储和火山 Docker 这些与项目无关的平台事实只记在工具包里（规则在 `README.md`，带日期的观察在 `PLATFORM_RECORDS.md`），这里只写本项目的步骤。沙箱隔离按执行器原样：平台提供的 rootless Docker、`--network none`、非 root 的 agent 用户、只读的策略挂载，这里一概不动；除了填充循环和定时同步，这里不安排任何定时任务，不缓存平台端点，也不在仓库里存放密钥。开发机那一侧的步骤都在 `remote.sh` 里，每次调用把本地这份脚本原样发过去，在登录 shell 里执行，开发机上不会留下过期副本。
+`ops/zgca/zgca.py` 把在 ZGCA A100 开发机上跑一轮研究的整个周期做成八个子命令：`up`、`deploy`、`run`、`resume`、`status`、`sync`、`sync-rounds`、`down`。它只调用平台工具包的两个入口：`instance` 查看与启停实例，`dev` 经跳板登录开发机，并用它的四个原语补装基础工具（`bootstrap`）、做带比对的传输（`copy`）、写仅属主可读的文件（`put`）和报告 GPU、磁盘与 tmux（`report`）。工具包是 `~/compute` 仓库里 ZGCA Zenith 集群的目录 `~/compute/zgca-zenith`，工作流按这个路径直接调用其中的入口，不经 `~/compute` 的统一命令 `compute`（cron 的 `PATH` 里没有它）。实例生命周期、个人存储和火山 Docker 这些与项目无关的平台规则只记在工具包的 `README.md` 里，这里只写本项目的步骤和它依赖的实测（GPU 驱动、传输吞吐、宿主上的容器遥测）。沙箱隔离按执行器原样：平台提供的 rootless Docker、`--network none`、非 root 的 agent 用户、只读的策略挂载，这里一概不动；除了填充循环和定时同步，这里不安排任何定时任务，不缓存平台端点，也不在仓库里存放密钥。开发机那一侧的步骤都在 `remote.sh` 里，每次调用把本地这份脚本原样发过去，在登录 shell 里执行，开发机上不会留下过期副本。
 
 ```bash
 python ops/zgca/zgca.py up
@@ -59,17 +59,17 @@ TuShare 令牌、`HF_TOKEN` 等其余变量不离开本机。种子、release �
 
 镜像里的 torch 2.13 要 CUDA 13，开发机的内核驱动却是 535（CUDA 12.2），`--gpus` 把宿主的这份驱动注入容器。A100 是数据中心卡，可以用 NVIDIA 的前向兼容：较新的用户态驱动跑在较旧的内核驱动上。开发机的构建因此带上构建参数 `CUDA_COMPAT_URL` 和它的摘要 `CUDA_COMPAT_SHA256`（下载的包与摘要不符即构建失败），Dockerfile 的最后一层把 `cuda-compat-13-0` 解到 `/usr/local/cuda-compat`，并只在这时把 `LD_LIBRARY_PATH` 指向它；平台的 GPU 钩子不会自己选用兼容库。本机构建不传这个参数（驱动是 580 以上），那一层是空的。
 
-钉住的是 580.196.07（`zgca.py` 的 `CUDA_COMPAT_*`，摘要与 NVIDIA Debian 12 源的包索引一致；驱动版本与兼容包的探测见工具包的平台记录）。平台若把内核驱动升到兼容包的版本或更高，兼容包就比内核驱动旧，NVIDIA 不支持这种组合，准备步骤的 GPU 检查会失败：那时换钉更新的兼容包，或在 `remote.sh` 里不再传这个参数。
+钉住的是 580.196.07（`zgca.py` 的 `CUDA_COMPAT_*`，摘要与 NVIDIA Debian 12 源的包索引一致）。2026-10-24 在实例上实测（当时是两卡）：内核驱动 535.129.03，`--gpus` 注入容器的是它的用户态驱动（`cuDriverGetVersion` 返回 12020）；宿主上的 `nvidia-smi` 显示 CUDA 12.9，是因为实例自带的镜像装了 `cuda-compat-12-9`；`cuda-compat-13-0` 的 580.65.06 与 580.196.07 都在只读、非 root、断网的容器里 `cuInit` 成功，驱动 API 为 13000，两张卡各分配得到 1 GiB 显存。平台若把内核驱动升到兼容包的版本或更高，兼容包就比内核驱动旧，NVIDIA 不支持这种组合，准备步骤的 GPU 检查会失败：那时换钉更新的兼容包，或在 `remote.sh` 里不再传这个参数。
 
 ## 幂等与失败
 
-启停的幂等意图（键何时写下、保留或删除）和平台暂时拒绝时的退避重试都由 `instance` 负责，见 `~/compute/zgca-zenith/README.md` 的“API 与生命周期”；启停没有确认到目标状态时，重跑同一个子命令即可。每一步都校验自己的结果，失败就以非零退出并说明原因，没有静默回退。一次平台查询 120 秒得不到回答时，`~/compute/zgca-zenith` 的入口对读请求隔 5 秒重试一次；仍无回答，或请求是写操作，就以一行错误失败，不会无限期地等下去。
+启停的幂等意图（键何时写下、保留或删除）和平台暂时拒绝时的退避重试都由 `instance` 负责，见 `~/compute/zgca-zenith/README.md` 的“API 与实例生命周期”；启停没有确认到目标状态时，重跑同一个子命令即可。每一步都校验自己的结果，失败就以非零退出并说明原因，没有静默回退。一次平台查询 120 秒得不到回答时，`~/compute/zgca-zenith` 的入口对读请求隔 5 秒重试一次；仍无回答，或请求是写操作，就以一行错误失败，不会无限期地等下去。
 
 ## 存储布局
 
 本项目在每个资源区用两处存储。个人存储上的 `/personal_fast_storage/auto-trade` 是这个区的仓库根：代码、`.env`、种子、实验和日志都在这里，同一资源区的实例共用这一份。实验的 `pit_views/` 硬链接种子的文件，所以种子和 `experiments/` 必须在同一个文件系统上。
 
-个人存储 `/personal_fast_storage` 是 GPFS 上有 100 GiB 硬配额的一块（工具包的平台记录；`zgca.py` 的 `STORAGE_QUOTA`）。`df` 和 `statvfs` 在那里看到的是整个 3.8 PB 的共享文件系统，所以 `dev report`、控制台建实验时的余量检查和 Agent 工具的余量下限都看不到配额；容器里也没有任何配额工具，`remote.sh` 只能用 `du` 量整棵树，硬链接只算一次，与配额的算法一致，2026-11-20 量一次约一秒；GPFS 上也有过一个小时不返回的 `du`，所以每次最多等 300 秒，超时按量不出来处理。量的结果由 `status` 显示；填充循环和 `resume` 在配额下的余量不足 40 GiB（`STORAGE_FLOOR`）或量不出来时不起新实验，因为一次会话的沙箱工作区长到过 20 GiB，worker 在每次尝试结束时又把工作区（单个超过 64 MiB 的文件和 `refs/` 除外）归档进实验的 `artifacts/run_*/workspace`。2026-11-20 配额写满：一条跑了 18 小时的会话以 `Disk quota exceeded` 失败，随后的填充又建了同轮的两条实验，都当场失败。已完成的实验同步回本机之后由 `sync` 释放它在开发机上的大件（见上文），其余的配额由种子、研究包载荷、venv、日志和还可能续跑的实验占着；载荷每包至多 512 MiB，每次尝试开局另复制一份进会话工作区的 `refs/`；这份能从研究包和载荷库重建，所以不随工作区归档，只在归档旁的省略清单 `workspace.omitted.json` 里记下它和它的字节数。
+个人存储 `/personal_fast_storage` 是 GPFS 上有 100 GiB 硬配额的一块（工具包 README 的“存储与配额边界”；`zgca.py` 的 `STORAGE_QUOTA`）。`df` 和 `statvfs` 在那里看到的是整个 3.8 PB 的共享文件系统，所以 `dev report`、控制台建实验时的余量检查和 Agent 工具的余量下限都看不到配额；容器里也没有任何配额工具，`remote.sh` 只能用 `du` 量整棵树，硬链接只算一次，与配额的算法一致，2026-11-20 量一次约一秒；GPFS 上也有过一个小时不返回的 `du`，所以每次最多等 300 秒，超时按量不出来处理。量的结果由 `status` 显示；填充循环和 `resume` 在配额下的余量不足 40 GiB（`STORAGE_FLOOR`）或量不出来时不起新实验，因为一次会话的沙箱工作区长到过 20 GiB，worker 在每次尝试结束时又把工作区（单个超过 64 MiB 的文件和 `refs/` 除外）归档进实验的 `artifacts/run_*/workspace`。2026-11-20 配额写满：一条跑了 18 小时的会话以 `Disk quota exceeded` 失败，随后的填充又建了同轮的两条实验，都当场失败。已完成的实验同步回本机之后由 `sync` 释放它在开发机上的大件（见上文），其余的配额由种子、研究包载荷、venv、日志和还可能续跑的实验占着；载荷每包至多 512 MiB，每次尝试开局另复制一份进会话工作区的 `refs/`；这份能从研究包和载荷库重建，所以不随工作区归档，只在归档旁的省略清单 `workspace.omitted.json` 里记下它和它的字节数。
 
 预训练模型库和 research release 放在实例自己的盘上，即 `/ebs/auto-trade/pretrained` 和 `/ebs/auto-trade/research_releases`，仓库根的 `data/pretrained` 和 `data/research_releases` 是指向它们的链接。两者放在个人存储上都会和种子与实验抢这份配额，又都能放到别处：它们只被原地读取，从不硬链接进实验，本机也各有一份，丢了可以重传。实验只钉住库的一个代次（那一代清单的摘要）和 release 的 generation id；容器启动时解析库的链接、挂载它下面所钉代次的目录，release 只由宿主侧的 worker 经链接读，钉住时实验里只写下清单和质量文件的副本，所以除了这两条链接没有别处知道它们在哪。种子不能这样搬，每个实验都硬链接它。2026-11-27 之前部署的开发机上，`data/research_releases` 还是个人存储上的真实目录，部署建目录那一步拒绝它、什么也不动：开发机上没有实验还要续跑时直接删掉它（`~/compute/zgca-zenith/dev rm -rf /personal_fast_storage/auto-trade/data/research_releases`），否则先把它们钉着的 generation 搬进实例盘（`~/compute/zgca-zenith/dev bash -lc 'mkdir -p /ebs/auto-trade/research_releases && mv /personal_fast_storage/auto-trade/data/research_releases/<generation> /ebs/auto-trade/research_releases/ && rm -rf /personal_fast_storage/auto-trade/data/research_releases'`），再部署。
 
@@ -87,7 +87,7 @@ TuShare 令牌、`HF_TOKEN` 等其余变量不离开本机。种子、release �
 
 ## 一个周期的开销
 
-卡时规则见 `~/compute/zgca-zenith/README.md` 的“配额、规格与存储”。全新的根要把种子（十年那颗约 20 GB）、release 里种子要读的部分（约 13 GB）和模型库（约 54 GB）传一遍。按工具包平台记录里的 3.1–3.7 MB/s，种子与 release 要两个多小时，模型库四到五小时；实例盘上已有的模型和 release 不再传。之后 `deploy` 只传差异，几分钟内完成；准备步骤冷构建镜像加 GPU 检查约二十分钟，镜像缓存命中时不到一分钟。起步策略的冒烟约两小时；一条 HCM 整期实验约七小时。
+卡时规则见 `~/compute/zgca-zenith/README.md` 的“存储与配额边界”。全新的根要把种子（十年那颗约 20 GB）、release 里种子要读的部分（约 13 GB）和模型库（约 54 GB）传一遍。本机经跳板向开发机 rsync 的吞吐 2026-10-19 实测为 3.1–3.7 MB/s（每 10 GB 约 45–55 分钟），按它算，种子与 release 要两个多小时，模型库四到五小时；实例盘上已有的模型和 release 不再传。之后 `deploy` 只传差异，几分钟内完成；准备步骤冷构建镜像加 GPU 检查约二十分钟，镜像缓存命中时不到一分钟。起步策略的冒烟约两小时；一条 HCM 整期实验约七小时。
 
 ## 已接受的局限
 
@@ -109,4 +109,4 @@ TuShare 令牌、`HF_TOKEN` 等其余变量不离开本机。种子、release �
 
 配额的检查只是某一时刻的量：40 GiB 是留出的余量而不是保证，已经在跑的会话仍可能把配额写满；`du` 遍历时正赶上会话删除文件会报错，那一次按量不出来处理（`status` 显示 unknown，填充那一遍不建）。释放只覆盖同步回来的已完成实验，failed 和 stopped 的实验、旧种子与 release、对话日志都不在其内。worker 在每次会话结束时把工作区复制（而不是移动）进实验的 `artifacts`，所以那一刻要另有一份工作区大小的余量。
 
-开发机上的容器遥测缺少峰值内存和 GPU 峰值，开发机上的一切又都以 root 运行，原因见工具包 README 的“火山平台 Docker”；所以在开发机宿主上跑单元测试时，依赖目录权限位的测试会失败，Docker 沙箱以 uid 61000 运行，不受影响。离线测试在 `tests/unit/test_zgca_workflow.py`，用模拟的 `instance`、`dev` 和本机 `docker`，不访问网络也不启停实例；那些入口本身的测试在 `~/compute/zgca-zenith/tests`。
+开发机上的容器遥测缺少峰值内存和 GPU 峰值，因为平台的 Docker daemon 在自己的 PID 命名空间里、不向宿主暴露容器的 cgroup；开发机上的一切又都以 root 运行，不受目录权限位约束。所以在开发机宿主上跑单元测试时，依赖目录权限位的测试会失败，Docker 沙箱以 uid 61000 运行，不受影响。离线测试在 `tests/unit/test_zgca_workflow.py`，用模拟的 `instance`、`dev` 和本机 `docker`，不访问网络也不启停实例；那些入口本身的测试是 `~/compute/tests/zgca-zenith-offline.py`。
