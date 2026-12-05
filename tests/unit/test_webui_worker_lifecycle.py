@@ -41,7 +41,6 @@ from autotrade.common.records import write_json_atomic
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.replay.style import MIN_REGRESSION_DAYS
 from autotrade.pipelines.config import DEFAULT_RESEARCH_GEOMETRY
-from autotrade.pipelines.experiment_params import read_param
 from autotrade.pipelines.hitl_state import (
     ARCHIVED_NAME,
     GPU_CLAIM_NAME,
@@ -839,7 +838,7 @@ class CreatePreflightTest(unittest.TestCase):
         template = repository / str(params["strategy_path"])
         template.parent.mkdir(parents=True)
         template.write_text("def generate_orders(context):\n    return []\n", encoding="utf-8")
-        (repository / str(read_param(params, "llm_env_file"))).write_text(
+        (repository / ".env").write_text(
             "LIGHTING_API_KEY=test-only\n", encoding="utf-8"
         )
         heldout = pd.bdate_range(

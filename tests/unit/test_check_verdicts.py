@@ -27,9 +27,11 @@ from scripts.dev.check_verdicts import (
     main,
 )
 from tests.unit.support.synthetic_experiment import (
+    NoShellRunner,
     SyntheticPITProvider,
     few_baseline_draws,
     make_experiment,
+    one_validation_llm,
 )
 
 # Each test runs a synthetic experiment end to end before it checks a reading.
@@ -51,8 +53,17 @@ def experiment(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(worker, "ResearchPITSnapshotProvider", SyntheticPITProvider)
-        repo, experiment = make_experiment(tmp_path_factory.mktemp("judged"), _created_at=utc_now("auto"))
-        result = run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+        patch.setenv("VLLM_API_KEY", "local-test-key")
+        # One call: the session validates the template, its budget ends and the
+        # host registers that Validation and completes the record.
+        repo, experiment = make_experiment(
+            tmp_path_factory.mktemp("judged"), max_llm_calls=1, _created_at=utc_now("auto")
+        )
+        result = run_local_interactive_worker(
+            load_worker_options(experiment, repo_root=repo),
+            llm=one_validation_llm(),
+            command_runner_factory=lambda _workspace: NoShellRunner(),
+        )
     assert result["verdict"] == {"status": "registered_with_record", "reasons": []}
     return experiment
 

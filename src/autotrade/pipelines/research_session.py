@@ -19,8 +19,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pandas as pd
-
 from autotrade.agent.compact import (
     ContextCompactionConfig,
     compaction_summary_message,
@@ -44,7 +42,6 @@ from autotrade.environment.artifacts import (
 )
 from autotrade.environment.commands import PersistentCommandRunner
 from autotrade.environment.contract_fingerprint import assert_image_contract_current
-from autotrade.environment.data.pit import yyyymmdd
 from autotrade.environment.data.summary import write_agent_data_summary
 from autotrade.environment.executor import IMPORTED_RUNTIME_FINGERPRINT
 from autotrade.environment.gpu import GpuUnavailableError
@@ -411,12 +408,13 @@ class LLMResearchDeveloper:
         self,
         *,
         llm: LLMProxy,
-        subagent_llm: LLMProxy | None = None,
-        compact_llm: LLMProxy | None = None,
-        context_compaction: ContextCompactionConfig | None = None,
+        subagent_llm: LLMProxy,
+        # None: the experiment runs without runtime compaction.
+        compact_llm: LLMProxy | None,
+        context_compaction: ContextCompactionConfig,
         # The children's compaction budget, derived from their own model's
-        # window; defaults to the parent's.
-        subagent_compaction: ContextCompactionConfig | None = None,
+        # window.
+        subagent_compaction: ContextCompactionConfig,
         baseline_strategy: str | Path,
         artifact_store: FilesystemArtifactStore,
         evaluator: EvaluationBackend,
@@ -425,22 +423,22 @@ class LLMResearchDeveloper:
         ledger: ExperimentLedger,
         experiment_dir: str | Path,
         runtime_root: str | Path,
-        sandbox_spec: SandboxSpec | None = None,
+        sandbox_spec: SandboxSpec,
         command_runner_factory: Callable[[Path], CommandRunner] | None = None,
         # The longest reply one call asks for: the main model's own maximum
         # for the parent, the sub-agent model's for its children.
         max_response_tokens: int,
         subagent_max_response_tokens: int,
-        research_directive: str = "",
-        workspace_reference: str = "",
-        skill_library: str = "none",
+        research_directive: str,
+        workspace_reference: str,
+        skill_library: str,
         repo_root: str | Path | None = None,
     ) -> None:
         self.llm = llm
-        self.subagent_llm = subagent_llm or llm
+        self.subagent_llm = subagent_llm
         self.compact_llm = compact_llm
-        self.context_compaction = context_compaction or ContextCompactionConfig()
-        self.subagent_compaction = subagent_compaction or self.context_compaction
+        self.context_compaction = context_compaction
+        self.subagent_compaction = subagent_compaction
         self.baseline_strategy = Path(baseline_strategy).resolve(strict=True)
         self.artifact_store = artifact_store
         self.experiment_dir = Path(experiment_dir).resolve()
@@ -450,7 +448,7 @@ class LLMResearchDeveloper:
         self.broker_profile = broker_profile
         self.ledger = ledger
         self.runtime_root = Path(runtime_root).resolve()
-        self.sandbox_spec = sandbox_spec or SandboxSpec()
+        self.sandbox_spec = sandbox_spec
         self.command_runner_factory = command_runner_factory
         self.max_response_tokens = max_response_tokens
         self.subagent_max_response_tokens = subagent_max_response_tokens
@@ -975,12 +973,13 @@ class LLMResearchDeveloper:
             ),
         ]
         null_control_tool = (
-            NullControlTool(backtest, max_calls=request.max_null_controls)
+            NullControlTool(
+                backtest, max_calls=request.max_null_controls, used=int(used.null_controls)
+            )
             if request.max_null_controls > 0
             else None
         )
         if null_control_tool is not None:
-            null_control_tool.used = int(used.null_controls)
             tools.append(null_control_tool)
         tools.append(
             StepRollbackTool(tree, output_dir, models_dir, session_ref=session_ref)
@@ -1270,44 +1269,12 @@ class LLMResearchDeveloper:
         the end of the research years) as its ``/mnt/snapshot`` for the whole
         session, over whatever an earlier attempt left there."""
 
-        snapshot = request.snapshot
-        source = Path(snapshot.decision_ref).resolve(strict=True)
-        target = local.paths.current_snapshot
-        end = yyyymmdd(request.decision_time)
-        start = months_before(end, request.window_months)
-        if source.is_dir():
-            local.bind_snapshot_view(source)
-        elif source.is_file():
-            frame_between = getattr(self.evaluator, "frame_between", None)
-            if not callable(frame_between):
-                raise TypeError(
-                    "file-backed snapshot requires an evaluator with frame_between"
-                )
-            visible = frame_between(start, end)
-            if not isinstance(visible, pd.DataFrame) or visible.empty:
-                raise ValueError(f"Agent daily view is empty for {start}..{end}")
-            rmtree_keeping_file_modes(target)
-            target.mkdir(parents=True)
-            visible.to_parquet(target / "daily.parquet", index=False)
-            write_json_atomic(
-                target / "manifest.json",
-                {
-                    "snapshot_id": snapshot.snapshot_id,
-                    "kind": "local_daily",
-                    "period_start": yyyymmdd(start),
-                    "period_end": yyyymmdd(end),
-                },
-            )
-            chmod_tree(target, file_mode=0o444, dir_mode=0o555)
-        else:  # pragma: no cover - resolve(strict=True) already rejects this
-            raise ValueError(
-                f"snapshot decision_ref is neither a file nor directory: {source}"
-            )
+        local.bind_snapshot_view(Path(request.snapshot.decision_ref).resolve(strict=True))
         install_agent_data_contract(
             local.paths,
             kind=SessionKind.RESEARCH,
             session_ref=self.ref_store.get_or_create("session", request.session_key),
-            views={"snapshot": (target, "/mnt/snapshot")},
+            views={"snapshot": (local.paths.current_snapshot, "/mnt/snapshot")},
         )
 
     def _write_session_facts(
@@ -1506,7 +1473,7 @@ def session_manifest(
     schedule,
     broker_profile,
     attempt: int,
-    sandbox_spec: SandboxSpec | None,
+    sandbox_spec: SandboxSpec,
     research_directive: str,
     max_llm_calls: int,
     max_api_spend_usd: float,
@@ -1562,7 +1529,7 @@ def session_manifest(
         "schedule": schedule.to_record(),
         "broker_profile": broker_profile.to_record(),
         "attempt": attempt,
-        "sandbox_spec": sandbox_spec.to_record() if sandbox_spec is not None else None,
+        "sandbox_spec": sandbox_spec.to_record(),
         "exploration_directive": research_directive.strip(),
         "budgets": {
             "validates_per_step": int(acceptance_rules["validates_per_step"]),  # type: ignore[call-overload]
@@ -1684,7 +1651,7 @@ def _completed_candidate(finish: Mapping[str, object]) -> str:
 
 
 _WORKSPACE_STARTER_DIR = "starter"
-_REFERENCE_SKIP_NAMES = frozenset({".git", "__pycache__", "node_modules", ".venv"})
+_REFERENCE_SKIP_NAMES = frozenset({"__pycache__", "node_modules"})
 _REFERENCE_PDF_MAX_BYTES = 256 * 1024
 
 
@@ -1741,8 +1708,6 @@ def _resolve_workspace_reference(
         if repo_root is None:
             raise FileNotFoundError(f"workspace_reference does not exist: {raw}")
         seed = Path(repo_root) / seed
-    if not seed.exists():
-        raise FileNotFoundError(f"workspace_reference does not exist: {raw}")
     try:
         seed = seed.resolve(strict=True)
     except FileNotFoundError as exc:
@@ -1826,7 +1791,7 @@ def install_workspace_reference(
     if dest.exists():
         raise FileExistsError(f"workspace refs directory already exists: {dest}")
     dest.mkdir()
-    _copy_workspace_reference_tree(seed, dest, seed_root=seed)
+    _copy_workspace_reference_tree(seed, dest)
     for relative, source in payload:
         target = dest / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1864,9 +1829,7 @@ def _skip_workspace_reference_name(name: str) -> bool:
     return name.startswith(".") or name in _REFERENCE_SKIP_NAMES
 
 
-def _copy_workspace_reference_tree(
-    source: Path, dest: Path, *, seed_root: Path
-) -> None:
+def _copy_workspace_reference_tree(source: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for child in source.iterdir():
         if _skip_workspace_reference_name(child.name):
@@ -1874,9 +1837,7 @@ def _copy_workspace_reference_tree(
         if child.is_symlink():
             continue
         if child.is_dir():
-            _copy_workspace_reference_tree(
-                child, dest / child.name, seed_root=seed_root
-            )
+            _copy_workspace_reference_tree(child, dest / child.name)
             continue
         if not child.is_file():
             continue
@@ -1884,12 +1845,6 @@ def _copy_workspace_reference_tree(
             child.suffix.lower() == ".pdf"
             and child.stat().st_size > _REFERENCE_PDF_MAX_BYTES
         ):
-            continue
-        try:
-            resolved = child.resolve(strict=True)
-        except OSError:
-            continue
-        if resolved != seed_root and seed_root not in resolved.parents:
             continue
         shutil.copy2(child, dest / child.name, follow_symlinks=False)
 

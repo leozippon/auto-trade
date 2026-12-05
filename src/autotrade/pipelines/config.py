@@ -21,6 +21,7 @@ from autotrade.environment.data.contracts import (
     DEFAULT_BENCHMARK_INDEX,
     benchmark_index_label,
 )
+from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.replay.null_control import BASELINE_DRAWS
 from autotrade.environment.replay.stats import TRADING_DAYS_PER_YEAR
 from autotrade.environment.sandbox import SandboxConfig
@@ -114,10 +115,6 @@ class StrategyExperimentConfig:
     broker_profile: BrokerProfile = field(default_factory=BrokerProfile)
     execution_mode: ExecutionMode = "sandbox"
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
-    # The strategy's frozen ``models/`` tree, mounted read-only when it has
-    # one. The per-replay state directory is not a configuration knob:
-    # the replay creates it empty and discards it with the run.
-    models_dir: Path | None = None
 
     def __post_init__(self) -> None:
         path = Path(self.strategy_path).resolve()
@@ -126,11 +123,6 @@ class StrategyExperimentConfig:
         if self.execution_mode not in ("sandbox", "trusted"):
             raise ValueError("execution_mode must be sandbox or trusted")
         object.__setattr__(self, "strategy_path", path)
-        if self.models_dir is not None:
-            models = Path(self.models_dir).resolve()
-            if not models.is_dir():
-                raise ValueError(f"models directory does not exist: {models}")
-            object.__setattr__(self, "models_dir", models)
 
 
 def _finite_number(value: object, name: str) -> float:
@@ -722,6 +714,12 @@ FORWARD_PHASE = "heldout"
 
 
 class SnapshotProvider(Protocol):
+    """The views an experiment replays and reads
+    (``pit_backend.ResearchPITSnapshotProvider``). ``config`` is the snapshot
+    configuration every view is built under."""
+
+    config: SnapshotConfig
+
     def prepare(
         self,
         *,
@@ -903,7 +901,8 @@ class EvaluationResult:
 
 
 class EvaluationBackend(Protocol):
-    """A replay backend (``LocalDailyEvaluationBackend``, ``PITDailyEvaluationBackend``).
+    """The replay backend (``pit_backend.PITDailyEvaluationBackend``): everything
+    the pipeline and a session's tools ask of it.
 
     ``sandbox`` is the strategy container every replay runs in. ``max_days``,
     ``start_day`` and ``end_day`` truncate a replay (``calendar.replay_window``).
@@ -919,6 +918,23 @@ class EvaluationBackend(Protocol):
         start_day: str | None = None,
         end_day: str | None = None,
     ) -> EvaluationResult: ...
+
+    def require_prebuilt_asof_state(self, request: EvaluationRequest) -> None:
+        """Refuse (``RuntimeError``) a replay whose first slot has no prebuilt
+        as-of state: what a replay of the validation span opens on."""
+
+    def null_control(
+        self,
+        result_path: str | Path,
+        *,
+        start: str,
+        end: str,
+        profile: BrokerProfile,
+        schedule: StrategySchedule,
+        seed: int,
+        step: tuple[str, str] | None = None,
+    ) -> dict[str, object]:
+        """The random-portfolio null control of one completed evaluation."""
 
 
 @dataclass(frozen=True)

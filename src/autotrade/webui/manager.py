@@ -477,7 +477,7 @@ class ExperimentManager:
         except (TypeError, ValueError) as exc:
             raise ManagerError(str(exc)) from exc
         sandbox = options.agent_sandbox
-        if sandbox is None or sandbox.gpu is None:
+        if sandbox.gpu is None:
             return  # a CPU-only session allocates no device
         self._claimable_gpus(sandbox.gpu_count)
 

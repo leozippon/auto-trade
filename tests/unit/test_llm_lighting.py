@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from autotrade.agent.runner import AgentSessionBudgetExhausted, AgentSessionConfig
+from autotrade.agent.runner import AgentSessionBudgetExhausted
 from autotrade.agent.subagent import AGENT_TOOL_SPEC
 from autotrade.common.env import env_value
 from autotrade.environment.llm import (
@@ -39,7 +39,11 @@ from autotrade.environment.llm.lighting import (
 from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.llm.pricing import TokenPrices
 from autotrade.environment.tools.base import validate_arguments
-from tests.unit.support.agent_fixture import DeclaredReadOnlyShell, make_runner
+from tests.unit.support.agent_fixture import (
+    DeclaredReadOnlyShell,
+    make_runner,
+    session_config,
+)
 from tests.unit.support.llm_fixture import FakeTransport
 
 MODEL = "gpt-6-astra"
@@ -511,7 +515,7 @@ def test_a_reasoning_summary_is_traced_and_never_sent_back(tmp_path: Path):
         llm=proxy,
         tools=[DeclaredReadOnlyShell()],
         system_prompt="inspect",
-        config=AgentSessionConfig(max_llm_calls=2),
+        config=session_config(max_llm_calls=2),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
     with pytest.raises(AgentSessionBudgetExhausted):

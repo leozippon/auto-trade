@@ -118,7 +118,6 @@ from autotrade.common.records import read_json_object
 from autotrade.environment import pretrained
 from autotrade.environment.artifacts import ArtifactRevision, FilesystemArtifactStore
 from autotrade.environment.gpu import GpuUnavailableError, host_min_free_gpu_memory_mib
-from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.runtime import rmtree_keeping_file_modes
 from autotrade.environment.sandbox import GpuMode
 from autotrade.pipelines.calendar import FULL_SPAN
@@ -422,7 +421,7 @@ def _smoke_replays(merged: Mapping[str, object], starter: Path) -> str:
         # The admission margin is the console's own, so a card the console would
         # start the experiment on is not refused here for being busy.
         spec = options.agent_sandbox
-        if spec is not None and spec.gpu == GpuMode.AUTO:
+        if spec.gpu == GpuMode.AUTO:
             try:
                 margin = host_min_free_gpu_memory_mib()
             except ValueError as exc:
@@ -440,7 +439,6 @@ def _smoke_replays(merged: Mapping[str, object], starter: Path) -> str:
             options,
             ledger=ExperimentLedger(experiment_dir / "ledgers" / "experiment_ledger.jsonl"),
             store=FilesystemArtifactStore(experiment_dir / "artifacts" / "strategy"),
-            ref_store=AgentRefStore(experiment_dir),
         ).pipeline
         output = scratch / "output"
         shutil.copytree(starter, output, ignore=shutil.ignore_patterns("__pycache__"))

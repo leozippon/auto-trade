@@ -10,7 +10,8 @@ accounting surface.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
@@ -20,22 +21,27 @@ from autotrade.environment.artifacts import readonly_baseline
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.broker_core import BOARDS
 from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
+from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.strategy import StrategySchedule
 from autotrade.environment.time_budget import InferenceTimeBudget
-from autotrade.environment.tools.base import ToolError
+from autotrade.environment.tools.base import ToolError, ToolRegistry
 from autotrade.environment.tools.modification_check import ModificationCheckTool
 from autotrade.environment.tools.workspace import SafeWorkspace
-from autotrade.pipelines.config import (
-    ReplaySpan,
-    ResearchSessionRequest,
-    SnapshotBundle,
-)
-from autotrade.pipelines.local_backend import LocalDailyEvaluationBackend
+from autotrade.pipelines.config import ReplaySpan, ResearchSessionRequest
+from autotrade.pipelines.pit_backend import PITDailyEvaluationBackend
 from autotrade.pipelines.session_tools import SMOKE_BACKTEST_MAX_DAYS, SmokeBacktestTool
+from tests.unit.support import synthetic_experiment
 from tests.unit.support.acceptance_fixture import RULES
 from tests.unit.support.agent_fixture import FakeClock
+from tests.unit.support.synthetic_experiment import (
+    SyntheticPITProvider,
+    decision_anchor,
+    research_year_spans,
+)
 
-DAYS = [stamp.strftime("%Y%m%d") for stamp in pd.bdate_range("2025-10-01", periods=12)]
+# The research year of the synthetic release (``RULES`` researches on one).
+RESEARCH_START, RESEARCH_END = "20220701", "20230630"
+DAYS = [day for day in synthetic_experiment.DAYS if RESEARCH_START <= day <= RESEARCH_END]
 
 WORKING_STRATEGY = """def generate_orders(context):
     # The real ABI: AccountSnapshot is an object, not a mapping.
@@ -59,38 +65,46 @@ SUBSCRIPT_STRATEGY = """def generate_orders(context):
 TEMPLATE_README = "# Strategy output contract\n\nRead-only template text.\n"
 
 
+@pytest.fixture(scope="module")
+def research_years(tmp_path_factory: pytest.TempPathFactory) -> tuple[ReplaySpan, ...]:
+    """The synthetic PIT release's two years, prepared once: every rehearsal of
+    this module replays the first through the real PIT backend."""
+
+    provider = SyntheticPITProvider(
+        experiment_dir=tmp_path_factory.mktemp("release"), config=SnapshotConfig()
+    )
+    return research_year_spans(provider)
+
+
+@pytest.fixture
+def smoke_tool(research_years: tuple[ReplaySpan, ...]):
+    """``_tool`` over the prepared release: ``smoke_tool(root, strategy, ...)``."""
+
+    return partial(_tool, years=research_years)
+
+
 def _tool(
     root: Path,
     strategy: str,
     *,
+    years: tuple[ReplaySpan, ...],
     check=None,
     evaluator=None,
     time_budget: InferenceTimeBudget | None = None,
 ) -> SmokeBacktestTool:
-    daily = root / "daily.parquet"
-    pd.DataFrame(
-        {
-            "trade_date": DAYS,
-            "symbol": ["000001.SZ"] * len(DAYS),
-            "open": [10.0] * len(DAYS),
-            "close": [10.5] * len(DAYS),
-            "pre_close": [10.5] * len(DAYS),
-        }
-    ).to_parquet(daily, index=False)
     output = root / "output"
     output.mkdir(parents=True)
     (output / "main.py").write_text(strategy, encoding="utf-8")
     (output / "README.md").write_text(TEMPLATE_README, encoding="utf-8")
     models = root / "models"
     models.mkdir()
-    snapshot = SnapshotBundle("snap", str(daily), str(daily))
     request = ResearchSessionRequest(
         experiment_id="exp",
         run_id="run_x",
-        snapshot=snapshot,
-        decision_time=datetime(2025, 9, 30, 23, 59, 59, tzinfo=UTC),
-        years=(ReplaySpan("Y1", "valid", DAYS[0], DAYS[-1], snapshot),),
-        validation=ReplaySpan("validation", "valid", "20260101", "20261231", snapshot),
+        snapshot=years[0].snapshot,
+        decision_time=decision_anchor(RESEARCH_END),
+        years=years,
+        validation=replace(years[1], label="validation"),
         window_months=24,
         max_llm_calls=200,
         deadline_seconds=1200.0,
@@ -111,8 +125,8 @@ def _tool(
             )
         ),
         evaluator=evaluator
-        or LocalDailyEvaluationBackend(
-            daily, root / "results", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX
+        or PITDailyEvaluationBackend(
+            root / "results", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX
         ),
         schedule=StrategySchedule("day", "09:00"),
         broker_profile=BrokerProfile(initial_cash=100_000, permitted_boards=BOARDS),
@@ -124,6 +138,7 @@ def _tool(
 
 def test_a_session_interrupt_aborts_the_session_instead_of_reading_as_a_bad_strategy(
     tmp_path: Path,
+    smoke_tool,
 ) -> None:
     """Every other smoke failure is an observation the Agent can act on. A
     session interrupt is not: the session is over, so it must leave the tool as
@@ -134,7 +149,7 @@ def test_a_session_interrupt_aborts_the_session_instead_of_reading_as_a_bad_stra
         def evaluate(self, _request, max_days=None, start_day=None):
             raise SessionInterrupt("the session was interrupted")
 
-    tool = _tool(tmp_path, WORKING_STRATEGY, evaluator=InterruptedEvaluator())
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY, evaluator=InterruptedEvaluator())
     with pytest.raises(SessionInterrupt):
         tool.invoke({"days": 1})
     # The rehearsal copy is still cleaned up on the way out.
@@ -143,6 +158,7 @@ def test_a_session_interrupt_aborts_the_session_instead_of_reading_as_a_bad_stra
 
 def test_the_rehearsal_replays_a_snapshot_the_agent_cannot_reach(
     tmp_path: Path,
+    smoke_tool,
 ) -> None:
     """The session is not frozen during a rehearsal, so what runs must be a copy
     outside the Agent's mounts: a write to output/ while the replay is running
@@ -162,11 +178,8 @@ def test_the_rehearsal_replays_a_snapshot_the_agent_cannot_reach(
             )
             return self.inner.evaluate(request, max_days=max_days, start_day=start_day)
 
-    daily = tmp_path / "daily.parquet"
-    tool = _tool(tmp_path, WORKING_STRATEGY)
-    tool.evaluator = RecordingEvaluator(
-        LocalDailyEvaluationBackend(daily, tmp_path / "results", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX)
-    )
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
+    tool.evaluator = RecordingEvaluator(tool.evaluator)
     result = tool.invoke({"days": 2})
 
     assert result.value["status"] == "ok", result.value
@@ -177,8 +190,8 @@ def test_the_rehearsal_replays_a_snapshot_the_agent_cannot_reach(
     )
 
 
-def test_smoke_runs_the_real_replay_over_a_short_window(tmp_path: Path) -> None:
-    tool = _tool(tmp_path, WORKING_STRATEGY)
+def test_smoke_runs_the_real_replay_over_a_short_window(tmp_path: Path, smoke_tool) -> None:
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
     result = tool.invoke({"days": 3})
 
     assert result.ok
@@ -202,8 +215,8 @@ def test_smoke_runs_the_real_replay_over_a_short_window(tmp_path: Path) -> None:
     assert all(seconds >= 0.0 for seconds in value["seconds_per_day"].values())
 
 
-def test_smoke_is_outside_every_official_accounting_surface(tmp_path: Path) -> None:
-    tool = _tool(tmp_path, WORKING_STRATEGY)
+def test_smoke_is_outside_every_official_accounting_surface(tmp_path: Path, smoke_tool) -> None:
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
     value = tool.invoke({}).value
 
     assert value["status"] == "ok"
@@ -215,8 +228,8 @@ def test_smoke_is_outside_every_official_accounting_surface(tmp_path: Path) -> N
     assert not results.exists() or not any(results.iterdir())
 
 
-def test_a_failing_strategy_returns_the_exact_exception_text(tmp_path: Path) -> None:
-    tool = _tool(tmp_path, SUBSCRIPT_STRATEGY)
+def test_a_failing_strategy_returns_the_exact_exception_text(tmp_path: Path, smoke_tool) -> None:
+    tool = smoke_tool(tmp_path, SUBSCRIPT_STRATEGY)
     result = tool.invoke({"days": 2})
 
     # The point of the tool: the Agent reads the real failure instead of a
@@ -227,23 +240,29 @@ def test_a_failing_strategy_returns_the_exact_exception_text(tmp_path: Path) -> 
     assert "not subscriptable" in str(result.value["error"])
 
 
-def test_days_argument_is_bounded(tmp_path: Path) -> None:
-    tool = _tool(tmp_path, WORKING_STRATEGY)
-    for days in (0, SMOKE_BACKTEST_MAX_DAYS + 1):
-        with pytest.raises(ToolError, match="between 1 and"):
-            tool.invoke({"days": days})
-    with pytest.raises(ToolError, match="must be an integer"):
-        tool.invoke({"days": "3"})
+def test_days_argument_is_bounded(tmp_path: Path, smoke_tool) -> None:
+    """The spec bounds the window, and the registry every session and
+    sub-agent calls the tool through holds a call to it."""
+
+    registry = ToolRegistry([smoke_tool(tmp_path, WORKING_STRATEGY)])
+    for days, refusal in (
+        (0, "below its minimum 1"),
+        (SMOKE_BACKTEST_MAX_DAYS + 1, f"above its maximum {SMOKE_BACKTEST_MAX_DAYS}"),
+        ("3", "days must be integer"),
+    ):
+        result = registry.invoke("smoke_backtest", {"days": days})
+        assert not result.ok and refusal in result.error
+    assert registry.invoke("smoke_backtest", {"days": 1}).value["status"] == "ok"
 
 
-def test_smoke_enforces_the_same_static_gate_as_the_official_run(tmp_path: Path) -> None:
+def test_smoke_enforces_the_same_static_gate_as_the_official_run(tmp_path: Path, smoke_tool) -> None:
     class RejectingCheck:
         def invoke(self, _arguments):
             from autotrade.environment.tools.base import ToolResult
 
             return ToolResult(False, error="formal output exceeds 8 files")
 
-    tool = _tool(tmp_path, WORKING_STRATEGY, check=RejectingCheck())
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY, check=RejectingCheck())
     with pytest.raises(ToolError, match="blocked by modification_check"):
         tool.invoke({})
 
@@ -284,7 +303,7 @@ def test_modification_check_rejects_reading_an_asof_domain_as_a_flat_file(
     assert check.invoke({}).ok
 
 
-def test_a_rehearsal_does_not_spend_the_session_thinking_clock(tmp_path: Path) -> None:
+def test_a_rehearsal_does_not_spend_the_session_thinking_clock(tmp_path: Path, smoke_tool) -> None:
     """The negative path of the clock contract: a smoke costs no thinking time.
 
     A 5-day rehearsal is dominated by the same full ``fit`` a Validation runs,
@@ -307,7 +326,7 @@ def test_a_rehearsal_does_not_spend_the_session_thinking_clock(tmp_path: Path) -
 
     clock = FakeClock()
     budget = InferenceTimeBudget(duration_seconds=1200.0, clock=clock)
-    tool = _tool(
+    tool = smoke_tool(
         tmp_path,
         WORKING_STRATEGY,
         evaluator=FitCapEvaluator(clock),
@@ -342,64 +361,62 @@ def test_smoke_backtest_is_registered_for_fold_sessions() -> None:
     assert "before a full-span validate" in description
 
 
-def test_result_json_is_not_left_behind_for_a_ledger_to_find(tmp_path: Path) -> None:
-    tool = _tool(tmp_path, WORKING_STRATEGY)
+def test_result_json_is_not_left_behind_for_a_ledger_to_find(tmp_path: Path, smoke_tool) -> None:
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
     tool.invoke({"days": 2})
     leftovers = list((tmp_path / "results").rglob("result.json"))
     assert leftovers == [], f"smoke run left {leftovers} behind"
     assert json.dumps(tool.invoke({"days": 2}).value)  # strict-JSON serialisable
 
 
-def test_start_probes_a_later_window_inside_the_research_period(tmp_path: Path) -> None:
+def test_start_probes_a_later_window_inside_the_research_period(tmp_path: Path, smoke_tool) -> None:
     """A rehearsal at the start of the span does not size a fit deep inside it.
 
     alpha158_lgbm read 335.7 s off a 3-day smoke at the start of a four-year
     period and then lost 12 replay-years to fits that ran past the cap late in
     the same period. ``start`` is how that reading is taken where it matters, so
-    the window really has to open there: asking for five days from the third-last
+    the window really has to open there: asking for five days from the second-last
     trading day can only return the days that are actually left.
     """
 
-    tool = _tool(tmp_path, WORKING_STRATEGY)
-    value = tool.invoke({"days": 5, "start": DAYS[10]}).value
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
+    value = tool.invoke({"days": 5, "start": DAYS[-2]}).value
 
     assert value["status"] == "ok", value
-    assert value["start"] == DAYS[10]
+    assert value["start"] == DAYS[-2]
     assert value["replayed_trade_days"] == 2
-    assert value["last_day"] == DAYS[11]
+    assert value["last_day"] == DAYS[-1]
     # The default window opens at the start of the research period.
     assert tool.invoke({"days": 2}).value["start"] == tool.request.full_span.start
 
 
-def test_start_outside_the_research_period_is_refused(tmp_path: Path) -> None:
+def test_start_outside_the_research_period_is_refused(tmp_path: Path, smoke_tool) -> None:
     """The session may measure a fit anywhere it researches, and nowhere else."""
 
-    tool = _tool(tmp_path, WORKING_STRATEGY)
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
     for outside in ("20250101", "20260101"):
         with pytest.raises(ToolError, match="outside the research years"):
             tool.invoke({"start": outside})
-    with pytest.raises(ToolError, match="must be a YYYYMMDD string"):
-        tool.invoke({"start": 20251010})
     # An impossible calendar date is refused as one, not read as a bound.
     for garbage in ("not-a-day", "20251032"):
         with pytest.raises(ToolError, match="is not a date"):
             tool.invoke({"start": garbage})
 
 
-def test_the_example_a_shape_error_returns_is_a_call_the_tool_accepts(tmp_path: Path) -> None:
+def test_the_example_a_shape_error_returns_is_a_call_the_tool_accepts(tmp_path: Path, smoke_tool) -> None:
     """A shape error answers with the spec's example as one correct call. Every
     experiment shares the spec, so the example names no date: one inside an
     experiment's research period is outside another's."""
 
     example = dict(SmokeBacktestTool.spec.example)
-    tool = _tool(tmp_path, WORKING_STRATEGY)
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
     candidate = tmp_path / str(example["path"])
     candidate.mkdir(parents=True)
     (candidate / "main.py").write_text(WORKING_STRATEGY, encoding="utf-8")
     assert tool.invoke(example).value["status"] == "ok"
 
 
-def test_the_one_off_window_build_is_never_reported_per_day(tmp_path: Path) -> None:
+def test_the_one_off_window_build_is_never_reported_per_day(tmp_path: Path, smoke_tool) -> None:
     """Opening a late window publishes the whole as-of prefix once, on the
     window's first day, and costs minutes of host wall clock. Divided by the
     probe's days it reads as a per-day rate, and an audited session sized a
@@ -425,8 +442,8 @@ def test_the_one_off_window_build_is_never_reported_per_day(tmp_path: Path) -> N
                 str(tmp_path / "gone" / "result.json"),
             )
 
-    value = _tool(tmp_path, WORKING_STRATEGY, evaluator=LateWindowEvaluator()).invoke(
-        {"days": 3, "start": "20251015"}
+    value = smoke_tool(tmp_path, WORKING_STRATEGY, evaluator=LateWindowEvaluator()).invoke(
+        {"days": 3, "start": DAYS[-10]}
     ).value
     assert value["seconds_per_day"] == {"strategy": 1.5}
     assert value["window_build_seconds"] == 335.7
@@ -436,7 +453,7 @@ def test_the_one_off_window_build_is_never_reported_per_day(tmp_path: Path) -> N
     assert "window_build_seconds is the one-off opening of a late window" in description
 
 
-def test_a_rehearsal_reports_what_it_cost_its_container(tmp_path: Path) -> None:
+def test_a_rehearsal_reports_what_it_cost_its_container(tmp_path: Path, smoke_tool) -> None:
     """The rehearsal is where a batch is sized, so it carries the telemetry.
 
     An experiment that profiled its fit under ``shell`` concluded the replay was
@@ -468,7 +485,7 @@ def test_a_rehearsal_reports_what_it_cost_its_container(tmp_path: Path) -> None:
                 str(tmp_path / "gone" / "result.json"),
             )
 
-    tool = _tool(tmp_path, WORKING_STRATEGY, evaluator=MeasuredEvaluator())
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY, evaluator=MeasuredEvaluator())
     # Measured readings as validate rows carry them; the limits are facts.
     assert tool.invoke({"days": 2}).value["resources"] == {
         "peak_memory_bytes": 7_883_149_312,
@@ -477,7 +494,7 @@ def test_a_rehearsal_reports_what_it_cost_its_container(tmp_path: Path) -> None:
     }
 
 
-def test_a_failed_rehearsal_still_reports_what_it_was_using(tmp_path: Path) -> None:
+def test_a_failed_rehearsal_still_reports_what_it_was_using(tmp_path: Path, smoke_tool) -> None:
     """A fit that died on its clock is exactly the run worth measuring."""
 
     from types import SimpleNamespace
@@ -495,7 +512,7 @@ def test_a_failed_rehearsal_still_reports_what_it_was_using(tmp_path: Path) -> N
             )
             raise error
 
-    tool = _tool(tmp_path, WORKING_STRATEGY, evaluator=FitCapEvaluator())
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY, evaluator=FitCapEvaluator())
     value = tool.invoke({"days": 1}).value
     assert value["status"] == "failed"
     assert list(value) == ["path", "status", "start", "error", "resources"]
@@ -503,16 +520,16 @@ def test_a_failed_rehearsal_still_reports_what_it_was_using(tmp_path: Path) -> N
     # A replay that reported nothing carries no empty block.
     plain = tmp_path / "plain"
     plain.mkdir()
-    assert "resources" not in _tool(plain, WORKING_STRATEGY).invoke({"days": 1}).value
+    assert "resources" not in smoke_tool(plain, WORKING_STRATEGY).invoke({"days": 1}).value
 
 
-def test_a_candidate_directory_is_smoked_by_its_path(tmp_path: Path) -> None:
+def test_a_candidate_directory_is_smoked_by_its_path(tmp_path: Path, smoke_tool) -> None:
     """Sessions keep several candidates under ``candidates/<name>/``; smoking
     one must not mean copying it over the working copy. The path is the one a
     batch_validate candidate names, and the read-only template is supplied the
     same way."""
 
-    tool = _tool(tmp_path, SUBSCRIPT_STRATEGY)
+    tool = smoke_tool(tmp_path, SUBSCRIPT_STRATEGY)
     candidate = tmp_path / "candidates" / "good"
     candidate.mkdir(parents=True)
     (candidate / "main.py").write_text(WORKING_STRATEGY, encoding="utf-8")
@@ -532,8 +549,8 @@ def test_a_candidate_directory_is_smoked_by_its_path(tmp_path: Path) -> None:
     assert "laid out and checked like a validate candidate's" in SmokeBacktestTool.spec.description
 
 
-def test_a_smoked_path_is_held_to_the_batch_candidate_rules(tmp_path: Path) -> None:
-    tool = _tool(tmp_path, WORKING_STRATEGY)
+def test_a_smoked_path_is_held_to_the_batch_candidate_rules(tmp_path: Path, smoke_tool) -> None:
+    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
     for reserved in ("models", "."):
         with pytest.raises(ToolError, match="reserved workspace root") as caught:
             tool.invoke({"path": reserved})
@@ -542,10 +559,8 @@ def test_a_smoked_path_is_held_to_the_batch_candidate_rules(tmp_path: Path) -> N
         tool.invoke({"path": "../output"})
     with pytest.raises(ToolError):
         tool.invoke({"path": "candidates/missing"})
-    with pytest.raises(ToolError, match="non-empty string"):
-        tool.invoke({"path": 7})
-    with pytest.raises(ToolError, match="exceeds 200 characters"):
-        tool.invoke({"path": "c" * 201})
+    with pytest.raises(ToolError, match="non-empty relative path"):
+        tool.invoke({"path": "  "})
     # A candidate carrying its own edit of the read-only contract is refused,
     # not corrected: only the host-seeded working copy is restored.
     edited = tmp_path / "candidates" / "edited"
@@ -557,7 +572,7 @@ def test_a_smoked_path_is_held_to_the_batch_candidate_rules(tmp_path: Path) -> N
     assert (edited / "README.md").read_text(encoding="utf-8") == "# my own contract\n"
 
 
-def test_a_rehearsal_states_how_far_back_each_domain_reaches(tmp_path: Path) -> None:
+def test_a_rehearsal_states_how_far_back_each_domain_reaches(tmp_path: Path, smoke_tool) -> None:
     """A session ran five debug smokes to learn the as-of view's date
     coverage, and its notes first recorded it wrongly. The rehearsal now says,
     per domain, its rows and the first and last of each date column on the
@@ -594,23 +609,13 @@ def test_a_rehearsal_states_how_far_back_each_domain_reaches(tmp_path: Path) -> 
         "universe": {"rows": 1},
     }
 
-    class _WithPit:
-        """The local backend, with the pit block a PIT replay records."""
-
-        def __init__(self, inner) -> None:
-            self.inner = inner
-
-        def evaluate(self, request, **window):
-            result = self.inner.evaluate(request, **window)
-            path = Path(result.result_ref)
-            record = json.loads(path.read_text(encoding="utf-8"))
-            record["pit"] = {"asof_domains": sorted(ranges), "asof_date_ranges": ranges}
-            path.write_text(json.dumps(record), encoding="utf-8")
-            return result
-
+    # The rehearsal reports the view of the last decision it replayed: every
+    # domain of the replay, the daily bars up to the day before that decision.
     root = tmp_path / "session"
     root.mkdir()
-    tool = _tool(root, WORKING_STRATEGY)
-    tool.evaluator = _WithPit(tool.evaluator)
-    value = tool.invoke({"days": 2}).value
-    assert value["asof_date_ranges"] == ranges
+    value = smoke_tool(root, WORKING_STRATEGY).invoke({"days": 2}).value
+    assert value["last_day"] == DAYS[1]
+    reported = value["asof_date_ranges"]
+    assert {"daily", "macro", "universe"} <= set(reported)
+    assert reported["daily"]["trade_date"][1] == DAYS[0]
+    assert reported["universe"] == {"rows": len(synthetic_experiment.SYMBOLS)}

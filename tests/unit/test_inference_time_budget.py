@@ -54,6 +54,7 @@ from tests.unit.support.agent_fixture import (
     TerminalTool,
     make_engine,
     make_runner,
+    session_config,
 )
 from tests.unit.support.llm_fixture import ScriptedLLM
 from tests.unit.support.validate_session_fixture import _write_style_sidecar
@@ -228,7 +229,7 @@ def test_backtest_failure_past_wall_deadline_keeps_llm_repair_budget(
             TerminalTool(tree),
         ],
         system_prompt="repair a failed validation and finish",
-        config=AgentSessionConfig(
+        config=session_config(
             max_llm_calls=3,
             deadline_seconds=2.0,
         ),
@@ -349,7 +350,7 @@ def test_a_validation_completing_inside_the_grace_keeps_the_conversation(
             TerminalTool(tree),
         ],
         system_prompt="fold system prompt",
-        config=AgentSessionConfig(
+        config=session_config(
             max_llm_calls=4,
             deadline_seconds=budget_seconds,
             deadline_grace_seconds=grace_seconds,
@@ -418,7 +419,7 @@ def test_api_spend_notices_then_one_wrap_up_before_the_cap_ends_the_session() ->
     runner = make_runner(
         llm=SessionBudgetLLM(gateway, budget=shared, role="main"),
         tools=[RecordingShell()],
-        config=AgentSessionConfig(max_llm_calls=40, deadline_seconds=100_000.0),
+        config=session_config(max_llm_calls=40, deadline_seconds=100_000.0),
         time_budget=time_budget,
         session_budget=shared,
         event_sink=lambda event, payload: events.append((event, payload)),
@@ -475,7 +476,7 @@ def test_model_call_notices_then_the_wrap_up_leave_the_last_call_for_test() -> N
     runner = make_runner(
         llm=SessionBudgetLLM(scripted, budget=shared, role="main"),
         tools=[RecordingShell(), finish],
-        config=AgentSessionConfig(max_llm_calls=10, deadline_seconds=100_000.0),
+        config=session_config(max_llm_calls=10, deadline_seconds=100_000.0),
         time_budget=time_budget,
         session_budget=shared,
         event_sink=lambda event, payload: events.append((event, payload)),
@@ -508,7 +509,7 @@ def test_a_test_result_states_where_each_session_budget_stands() -> None:
     runner = make_runner(
         llm=SessionBudgetLLM(scripted, budget=shared, role="main"),
         tools=[RecordingShell(), TerminalTool()],
-        config=AgentSessionConfig(max_llm_calls=8, deadline_seconds=100_000.0),
+        config=session_config(max_llm_calls=8, deadline_seconds=100_000.0),
         time_budget=time_budget,
         session_budget=shared,
         event_sink=lambda event, payload: events.append((event, payload)),
@@ -562,7 +563,7 @@ def test_reserve_without_complete_node_keeps_research_and_compaction_available()
         llm=main,
         tools=[shell],
         system_prompt="research until a validation exists",
-        config=AgentSessionConfig(
+        config=session_config(
             max_llm_calls=2,
             deadline_seconds=10.0,
             max_response_tokens=500,
@@ -862,7 +863,7 @@ class CountingChildLLM:
 def _reserved_fold_config() -> AgentSessionConfig:
     """A session whose wrap-up tail is 100s of a 1000s budget."""
 
-    return AgentSessionConfig(
+    return session_config(
         deadline_seconds=1000.0,
         deadline_grace_seconds=100.0,
         max_llm_calls=8,

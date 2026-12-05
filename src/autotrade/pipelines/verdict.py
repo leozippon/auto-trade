@@ -361,16 +361,12 @@ def _loadings(analysis: Mapping[str, object], start: str, end: str) -> dict[str,
     }
 
 
-def _measured(
-    analysis: Mapping[str, object], start: str, end: str
-) -> tuple[dict[str, Any], np.ndarray]:
+def _measured(analysis: Mapping[str, object], start: str, end: str) -> dict[str, Any]:
     """``stats.plain_statistics`` of a span's ``strategy_daily`` with its
     loadings beside them (:func:`_loadings`, ``None`` each where they cannot
-    be fitted), and the daily series they read. ``ValueError`` when the span
-    holds fewer than two days."""
+    be fitted). ``ValueError`` when the span holds fewer than two days."""
 
-    daily = np.asarray([value for _date, value in _strategy_returns(analysis, start, end)])
-    statistics = plain_statistics(daily.tolist())
+    statistics = plain_statistics([value for _date, value in _strategy_returns(analysis, start, end)])
     if statistics["plain_excess"] is None:
         raise ValueError(
             f"{start or 'start'}..{end or 'end'} holds fewer than two days to measure"
@@ -379,7 +375,7 @@ def _measured(
     return {
         **statistics,
         **{name: loadings.get(name) for name, _series in stored_factor_series(analysis)},
-    }, daily
+    }
 
 
 # The series every reading grades, named in each record: the strategy's daily
@@ -425,7 +421,7 @@ def graded_statistics(
 
     start = _date(start, "start") if start else ""
     end = _date(end, "end") if end else ""
-    return {**_measured(_graded(analysis), start, end)[0], "series": GRADED_SERIES}
+    return {**_measured(_graded(analysis), start, end), "series": GRADED_SERIES}
 
 
 def _mandate(analysis: Mapping[str, object], start: str, end: str) -> dict[str, object]:
@@ -503,8 +499,7 @@ def excess_at_cost_stress(
     F5 reads on the forward months: the graded series'
     annualised plain excess less ``(cost_stress_multiplier − 1) ×
     slippage_bps`` more per side on ``turnover``, the span's traded notional
-    over its opening equity, annualised over its ``days`` days. A research
-    row reports it."""
+    over its opening equity, annualised over its ``days`` days."""
 
     years = days / TRADING_DAYS_PER_YEAR
     return (
@@ -551,15 +546,6 @@ def _compounded(series: object, start: str, end: str) -> float | None:
     return compounded_return(values) if values else None
 
 
-def baseline_return(analysis: Mapping[str, object]) -> float | None:
-    """What the random-baseline composite itself earned over the sidecar's
-    span, after its own costs: the return of the random-name copies of the
-    book's trade skeleton on the book's own capital. ``None`` on a sidecar
-    without a random baseline."""
-
-    return _compounded(analysis.get("baseline_daily"), "", "")
-
-
 def holder_readings(
     analysis: Mapping[str, object], *, start: str = "", end: str = ""
 ) -> dict[str, float | None]:
@@ -577,9 +563,8 @@ def holder_readings(
     take the whole sidecar.
 
     One structure wherever the holder is read: the ``raw_readings`` of a
-    forward or Held-out slice and of a seed replicate's, and of a research
-    row over its span and its last two years
-    (``session_tools.SessionValidations.raw_readings``).
+    forward or Held-out slice and of a seed replicate's, and the book reading
+    of a research row over its span (``session_tools.book_reading``).
     """
 
     strategy = _compounded(analysis.get("strategy_daily"), start, end)
@@ -888,33 +873,27 @@ def forward_slice(
     """The forward slice's readings under the experiment's ``rules``: reported,
     never judged (docs/PIPELINE_DESIGN.md, the readout).
 
-    The graded series is read as it is (:func:`graded_statistics`) and
-    through the residual-IR significance test (``residual_reading`` with its
-    :func:`significance_flag` on the slice's plain excess; what
-    :func:`pooled_reading` pools across registered strategies). F2 is
-    ``lower_bound``, the ``forward_confidence`` lower bound of its plain
+    What a Held-out slice carries (:func:`heldout_slice`; its residual reading
+    is what :func:`pooled_reading` pools across registered strategies), and
+    beside it what only the forward months are read for. F2 is
+    ``lower_bound``, the ``forward_confidence`` lower bound of the plain
     excess over the book and the seed replicates the registration accepted
-    together (:func:`forward_lower_bound`). ``seed_replicates`` are those
-    replicates, replayed like the book, each as what names it and its
-    replay's sidecar; with any, the slice also carries their own slices and
-    the :func:`seed_mean` with the book. F5, the cost stress, and the active
-    drawdown read the book's own graded series; the equity drawdown, the
-    strategy's own tracking error and beta (``mandate``), the round trips and
-    the mean gross exposure are read beside them. The holder's readings
-    (:func:`holder_readings`) ride on every slice. ``start``/``end`` are the
-    slice's calendar bounds. ``turnover`` (traded notional over the slice's
-    opening equity), ``round_trips`` and ``mean_gross`` are the slice's own
-    figures from the replay; ``slippage_bps`` is the Broker profile's. The
-    cost stress charges ``(cost_stress_multiplier − 1) × slippage_bps ×
-    turnover × 1e−4``, annualised over the slice's days, against the plain
-    excess (:func:`excess_at_cost_stress`). ``parameters`` states what the
-    readings were taken at, the random baseline's draws as the replay holds
-    them (:func:`_baseline_draws`).
+    together (:func:`forward_lower_bound`). F5, the cost stress, charges
+    ``(cost_stress_multiplier − 1) × slippage_bps × turnover × 1e−4``,
+    annualised over the slice's days, against the book's plain excess
+    (:func:`excess_at_cost_stress`). The strategy's own tracking error and
+    beta (``mandate``), the turnover and the round trips are read beside them.
+    ``seed_replicates`` are the replicates, replayed like the book, each as
+    what names it and its replay's sidecar. ``start``/``end`` are the slice's
+    calendar bounds. ``turnover`` (traded notional over the slice's opening
+    equity), ``round_trips`` and ``mean_gross`` are the slice's own figures
+    from the replay; ``slippage_bps`` is the Broker profile's. ``parameters``
+    states what the readings were taken at, the random baseline's draws as the
+    replay holds them (:func:`_baseline_draws`).
     """
 
     start, end = _span(start, end)
     turnover = _non_negative(turnover, "turnover")
-    mean_gross = _non_negative(mean_gross, "mean_gross")
     slippage_bps = _non_negative(slippage_bps, "slippage_bps")
     if (
         isinstance(round_trips, bool)
@@ -924,32 +903,16 @@ def forward_slice(
         raise ValueError(
             f"round_trips must be a non-negative integer, got {round_trips!r}"
         )
-    graded = _graded(analysis)
-    statistics, _daily = _measured(graded, start, end)
-    drawdown = _max_slice_drawdown(analysis, start, end)
-    active_drawdown = _max_slice_drawdown(graded, start, end)
-    mandate = _mandate(analysis, start, end)
-    stressed_excess = excess_at_cost_stress(
-        statistics["plain_excess"],
-        statistics["days"],
-        cost_stress_multiplier=rules.cost_stress_multiplier,
-        slippage_bps=slippage_bps,
-        turnover=turnover,
+    block = heldout_slice(
+        analysis,
+        rules=rules,
+        start=start,
+        end=end,
+        mean_gross=mean_gross,
+        seed_replicates=seed_replicates,
     )
-    readings = {
-        "plain_excess": statistics["plain_excess"],
-        "raw_readings": holder_readings(analysis, start=start, end=end),
-    }
     return {
-        "start": start,
-        "end": end,
-        "series": GRADED_SERIES,
-        **statistics,
-        **readings,
-        **_with_seed_replicates(readings, seed_replicates, start, end),
-        "residual_reading": _reported_residual(
-            analysis, start=start, end=end, alpha=rules.alpha, plain_excess=statistics["plain_excess"]
-        ),
+        **block,
         "lower_bound": forward_lower_bound(
             [analysis, *(sidecar for _identity, sidecar in seed_replicates)],
             start=start,
@@ -957,13 +920,16 @@ def forward_slice(
             seed_key=seed_key,
             confidence=rules.forward_confidence,
         ),
-        "max_drawdown": drawdown,
-        "active_max_drawdown": active_drawdown,
-        "mandate": mandate,
-        "excess_at_cost_stress": stressed_excess,
+        "mandate": _mandate(analysis, start, end),
+        "excess_at_cost_stress": excess_at_cost_stress(
+            block["plain_excess"],  # type: ignore[arg-type]
+            block["days"],  # type: ignore[arg-type]
+            cost_stress_multiplier=rules.cost_stress_multiplier,
+            slippage_bps=slippage_bps,
+            turnover=turnover,
+        ),
         "turnover": turnover,
         "round_trips": round_trips,
-        "mean_gross": mean_gross,
         "parameters": {
             "forward_confidence": rules.forward_confidence,
             "bootstrap_block_days": BOOTSTRAP_BLOCK_DAYS,
@@ -986,20 +952,18 @@ def heldout_slice(
     """The Held-out slice's readings under the experiment's ``rules``: reported,
     never judged (docs/PIPELINE_DESIGN.md, the readout).
 
-    The graded series' statistics and its residual reading with its
-    :func:`significance_flag`, the equity and the graded series' drawdowns
-    and the mean gross exposure, the holder's
-    readings (:func:`holder_readings`), and the seed replicates' slices and
-    their :func:`seed_mean` with the book, which the slice carries as
-    :func:`forward_slice` does.
+    The graded series' statistics (:func:`graded_statistics`) and its residual
+    reading with its :func:`significance_flag`, the equity and the graded
+    series' drawdowns and the mean gross exposure, the holder's readings
+    (:func:`holder_readings`), and with any ``seed_replicates`` their own
+    slices and their :func:`seed_mean` with the book. :func:`forward_slice`
+    carries the same block.
     """
 
     start, end = _span(start, end)
     mean_gross = _non_negative(mean_gross, "mean_gross")
     graded = _graded(analysis)
-    statistics, _daily = _measured(graded, start, end)
-    drawdown = _max_slice_drawdown(analysis, start, end)
-    active_drawdown = _max_slice_drawdown(graded, start, end)
+    statistics = _measured(graded, start, end)
     readings = {
         "plain_excess": statistics["plain_excess"],
         "raw_readings": holder_readings(analysis, start=start, end=end),
@@ -1014,8 +978,8 @@ def heldout_slice(
         "residual_reading": _reported_residual(
             analysis, start=start, end=end, alpha=rules.alpha, plain_excess=statistics["plain_excess"]
         ),
-        "max_drawdown": drawdown,
-        "active_max_drawdown": active_drawdown,
+        "max_drawdown": _max_slice_drawdown(analysis, start, end),
+        "active_max_drawdown": _max_slice_drawdown(graded, start, end),
         "mean_gross": mean_gross,
     }
 

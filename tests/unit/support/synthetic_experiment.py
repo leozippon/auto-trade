@@ -13,11 +13,11 @@ The market: 30 names (the size factor needs 30 per day), CSI 300 in the
 slot's ``macro.parquet``, and one name, ``000001.SZ``, with a steady daily
 edge over the market that ``STRATEGY`` trades twice a month.
 
-The scripted developer that drives the worker's LLM sessions lives here too:
+The scripted model that drives the worker's sessions lives here too:
 ``NominatingLLM`` replays a script whose ``test`` names the last working-copy
-row the session read, ``agent_then`` launches children before a call, and
-``NoShellRunner`` refuses every shell command. ``daily_experiment`` is the
-smaller trusted-daily experiment the worker-option tests load.
+row the session read, ``one_validation_llm`` is the shortest session that
+leaves a registrable candidate, ``agent_then`` launches children before a
+call, and ``NoShellRunner`` refuses every shell command.
 """
 
 from __future__ import annotations
@@ -37,7 +37,13 @@ from autotrade.environment.replay.null_control import run_null_control
 from autotrade.environment.runtime import chmod_tree
 from autotrade.environment.strategy import CN_TZ, StrategySchedule
 from autotrade.environment.tools.base import CommandResult
-from autotrade.pipelines.config import SNAPSHOT_CACHE_FORMAT_VERSION, SnapshotBundle
+from autotrade.pipelines.calendar import ResearchGeometry
+from autotrade.pipelines.config import (
+    RESEARCH_PHASE,
+    SNAPSHOT_CACHE_FORMAT_VERSION,
+    ReplaySpan,
+    SnapshotBundle,
+)
 from autotrade.pipelines.pit_backend import prebuild_asof_stash
 from tests.unit.support.acceptance_fixture import REQUIRED_RULES
 from tests.unit.support.llm_fixture import ScriptedLLM
@@ -290,9 +296,7 @@ def make_experiment(tmp_path: Path, **params: object) -> tuple[Path, Path]:
             {
                 "experiment_id": "experiment",
                 "strategy_path": "strategies/main.py",
-                "data_backend": "pit",
                 "execution_mode": "trusted",
-                "developer_mode": "baseline",
                 # The local model the tests' VLLM credential serves; a file
                 # that leaves the roles out runs on the hosted default.
                 "model": LOCAL_QWEN_MODEL,
@@ -330,58 +334,23 @@ def decision_anchor(day: str) -> datetime:
     return datetime(int(day[:4]), int(day[4:6]), int(day[6:]), 23, 59, 59, tzinfo=CN_TZ)
 
 
-def daily_experiment(
-    tmp_path: Path, *, developer_mode: str = "baseline"
-) -> tuple[Path, Path]:
-    repo = tmp_path / "repo"
-    experiment = repo / "experiments" / "smoke"
-    hitl = experiment / "hitl"
-    hitl.mkdir(parents=True)
-    strategy = repo / "strategies" / "main.py"
-    strategy.parent.mkdir(parents=True)
-    strategy.write_text(
-        "def generate_orders(context):\n    return []\n", encoding="utf-8"
+def research_year_spans(provider: SyntheticPITProvider) -> tuple[ReplaySpan, ...]:
+    """The research years of ``GEOMETRY`` as the pipeline prepares them
+    (``ExperimentPipeline.research_spans``): one single-slot span each, over
+    its slot and the decision view at its anchor."""
+
+    return tuple(
+        ReplaySpan(
+            slot.label,
+            RESEARCH_PHASE,
+            slot.start,
+            slot.end,
+            provider.prepare(
+                phase=RESEARCH_PHASE, start=slot.start, end=slot.end, decision_time=slot.anchor
+            ),
+        )
+        for slot in ResearchGeometry(**GEOMETRY).research_years
     )
-    daily = repo / "data" / "daily.parquet"
-    daily.parent.mkdir(parents=True)
-    # Reaches into the default Held-out, which is all the loader checks.
-    days = pd.bdate_range("2026-06-01", "2026-09-30")
-    pd.DataFrame(
-        {
-            "trade_date": [stamp.strftime("%Y%m%d") for stamp in days],
-            "symbol": ["000001.SZ"] * len(days),
-            "open": [10.0] * len(days),
-            "close": [10.0] * len(days),
-            "pre_close": [10.0] * len(days),
-        }
-    ).to_parquet(daily, index=False)
-    (hitl / "params.json").write_text(
-        json.dumps(
-            {
-                "experiment_id": "smoke",
-                "strategy_path": "strategies/main.py",
-                "daily_path": "data/daily.parquet",
-                "execution_mode": "trusted",
-                "developer_mode": developer_mode,
-                # The local model the tests' VLLM credential serves; a file
-                # that leaves the roles out runs on the hosted default.
-                "model": LOCAL_QWEN_MODEL,
-                "subagent_model": LOCAL_QWEN_MODEL,
-                "compact_model": LOCAL_QWEN_MODEL,
-                "data_backend": "daily",
-                "initial_control_mode": "auto",
-                "strategy_period": "day",
-                "inference_time": "08:30",
-                "initial_cash": 100_000,
-                **REQUIRED_RULES,
-            }
-        ),
-        encoding="utf-8",
-    )
-    (hitl / "control.json").write_text(
-        json.dumps({"schema_version": 1, "mode": "auto"}), encoding="utf-8"
-    )
-    return repo, experiment
 
 
 class NoShellRunner:
@@ -433,6 +402,14 @@ TEST_WORKING_COPY = ToolCall("test", "test", {"candidate": LAST_WORKING_COPY_NOD
 
 # The arguments a scripted call may name the last working-copy node in.
 _NODE_ARGUMENTS = ("candidate", "node_id")
+
+
+def one_validation_llm() -> NominatingLLM:
+    """A session that spends its one model call (``max_llm_calls=1``) validating
+    the working copy: the budget then ends it, and the host registers that
+    Validation and completes the validation record from it."""
+
+    return NominatingLLM([ProviderResponse(tool_calls=(VALIDATE_WORKING_COPY,))])
 
 
 class NominatingLLM(ScriptedLLM):

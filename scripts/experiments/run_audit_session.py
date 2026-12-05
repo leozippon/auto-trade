@@ -42,7 +42,6 @@ from _cli import (
 )
 
 from autotrade.environment.artifacts import FilesystemArtifactStore
-from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.sandbox import DEFAULT_IMAGE
 from autotrade.pipelines import ExperimentLedger
 from autotrade.pipelines.experiment import SessionContext
@@ -116,12 +115,11 @@ def main() -> int:
     # differs, and with it the two things a single audited session has no place
     # for: the worker's per-experiment image (this entrypoint takes
     # ``--sandbox-image`` instead) and its smoke-test command runner.
-    pipeline, _trading_days, _developer_label = build_experiment_pipeline(
+    pipeline = build_experiment_pipeline(
         options,
         ledger=ExperimentLedger(options.experiment.ledger_path),
         store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
-        ref_store=AgentRefStore(options.experiment_dir),
-    )
+    ).pipeline
     record = pipeline.run_research_session(
         session_context=SessionContext(directive=directive) if directive else None,
     )

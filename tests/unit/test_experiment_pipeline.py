@@ -64,6 +64,7 @@ from tests.unit.support.pipeline_fixture import (
     DAYS,
     GEOMETRY,
     RELEASE_END,
+    CannedBackend,
     Snapshots,
     _write_result,
 )
@@ -71,7 +72,7 @@ from tests.unit.support.pipeline_fixture import (
 MAIN = "def generate_orders(context):\n    return []\n"
 
 
-class Evaluator:
+class Evaluator(CannedBackend):
     """Writes a result record and its style sidecar for the requested span.
 
     The daily strategy return is ``alpha`` plus CSI 300 and size exposure plus

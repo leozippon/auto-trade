@@ -618,9 +618,6 @@ def test_experiment_gpu_request_reaches_the_formal_strategy_container() -> None:
         SandboxSpec(gpu=None, gpu_count=0), fit_timeout_seconds=3600
     )
     assert cpu_only.spec.gpu_count == 0
-    assert (
-        strategy_sandbox_from_spec(None, fit_timeout_seconds=3600).spec.gpu_count == 0
-    )
 
 
 def test_the_experiments_boundary_reaches_the_strategy_containers_flags(tmp_path: Path) -> None:
@@ -708,7 +705,7 @@ def test_every_container_of_an_experiment_carries_its_label(tmp_path: Path):
     command = executor.docker_command()
     assert command[command.index("--label") + 1] == "adm.experiment=exp_x"
     # Without an experiment (a Paper account, the console preview) no label.
-    assert not strategy_sandbox_from_spec(None, fit_timeout_seconds=60).labels
+    assert not strategy_sandbox_from_spec(SandboxSpec(gpu=None), fit_timeout_seconds=60).labels
     with patch.object(DockerStrategyExecutor, "_start"):
         unlabelled = DockerStrategyExecutor(_strategy(package)).docker_command()
     assert "--label" not in unlabelled

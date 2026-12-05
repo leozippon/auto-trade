@@ -14,10 +14,7 @@ parameter that is not text). A key no field declares is refused. Keys
 beginning with ``_`` are the file's own stamps (who created it and when),
 not parameters. A missing key takes its field's default. That is the
 parameter's one default: the console stamps it at creation, and the worker
-reads it for a worker-side file that leaves the key out (:func:`read_param`). A parameter
-the worker derives from another one when unset says so beside its field (a
-worker-side ``llm_model`` stands in for an unset main model,
-:func:`session_models`).
+reads it for a worker-side file that leaves the key out (:func:`read_param`).
 """
 
 from __future__ import annotations
@@ -37,6 +34,7 @@ from functools import cache
 from types import UnionType
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
+from autotrade.agent.compact import ContextCompactionConfig
 from autotrade.common.ids import EXPERIMENT_ID, is_experiment_id
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.snapshot import SnapshotConfig
@@ -44,7 +42,6 @@ from autotrade.environment.llm.lighting import (
     DEEPSEEK_FLASH_MODEL,
     GPT_ASTRA_MODEL,
 )
-from autotrade.environment.llm.model_profiles import DEFAULT_LLM_RETRY_BACKOFF_SECONDS
 from autotrade.environment.sandbox import DEFAULT_IMAGE, SandboxSpec
 
 from .config import (
@@ -119,9 +116,6 @@ class ScheduleParams:
 
     strategy_period: str = _param("day")
     inference_time: str = _param("08:00")
-    # Sets nothing and nothing writes it: an inert key older params.json files
-    # carry, declared so that they still read.
-    initial_control_mode: str = _host("auto")
     benchmark_index: str = _param(experiment_default("benchmark_index"))
 
 
@@ -178,16 +172,12 @@ class BudgetParams:
     session_max_attempts: int = _param(experiment_default("session_max_attempts"))
     max_research_minutes: int = _param(experiment_default("max_research_minutes"))
     per_call_timeout_seconds: int = _param(experiment_default("per_call_timeout_seconds"))
-    # Sets nothing and nothing writes it: a failed Validation always leaves its
-    # dead-end node. An inert key older params.json files carry, declared so
-    # that they still read.
-    record_failed_attempts: bool = _host(True)
 
 
 @dataclass(frozen=True, kw_only=True)
 class SandboxParams:
     """The strategy container's boundary, the experiment's GPU request and the
-    session container's limits (``sandbox.SandboxSpec``)."""
+    session container's image (``sandbox.SandboxSpec``)."""
 
     strategy_fit_timeout_seconds: int = _param(experiment_default("strategy_fit_timeout_seconds"))
     strategy_inference_timeout_seconds: int = _param(experiment_default("strategy_inference_timeout_seconds"))
@@ -196,11 +186,6 @@ class SandboxParams:
     strategy_state_disk: str = _param(experiment_default("strategy_state_disk"))
     gpu_count: int = _param(SandboxSpec().gpu_count)
     agent_sandbox_image: str | None = _host(DEFAULT_IMAGE)
-    # Left out: the strategy container's strategy_cpus and strategy_memory.
-    agent_sandbox_cpus: float | None = _host()
-    agent_sandbox_memory: str | None = _host()
-    agent_sandbox_pids: int | None = _host(SandboxSpec().pids)
-    agent_sandbox_tmpfs: str | None = _host(SandboxSpec().tmpfs_size)
     # Stamped by the console at creation from the host's pretrained store
     # (``environment.pretrained``), never requested.
     pretrained_manifest_sha256: str | None = _host()
@@ -210,7 +195,7 @@ class SandboxParams:
 class BrokerParams:
     """The account (``broker.BrokerProfile``)."""
 
-    initial_cash: float = _param(1_000_000.0)
+    initial_cash: float = _param(200_000.0)
     max_total_holdings: int | None = _param()
     max_single_name_weight: float | None = _param()
     commission_bps: float = _param(BrokerProfile().commission_bps)
@@ -248,20 +233,9 @@ class AgentParams:
     # (``worker.LLMWorkerSettings.compaction_for``). A value is a lower
     # threshold; one above the bound is refused.
     compact_token_threshold: int | None = _param()
-    compact_keep_recent_messages: int = _param(10)
-    compact_max_tokens: int = _param(10_000)
-    compact_max_calls: int = _param(10)
-    llm_env_file: str | None = _host(".env")
-    # Stands in for a main role the file leaves out or empty (:func:`session_models`).
-    llm_model: str | None = _host()
-    # Left out: per_call_timeout_seconds.
-    llm_timeout_seconds: float | None = _host()
-    llm_retry_backoff_seconds: float | None = _host(DEFAULT_LLM_RETRY_BACKOFF_SECONDS)
-    llm_temperature: float | None = _host(0.0)
-    # Left out: the main conversation and the sub-agents each ask for their
-    # own model's maximum reply (``ModelProfile.max_output_tokens``); a value
-    # caps both.
-    llm_max_response_tokens: int | None = _host()
+    compact_keep_recent_messages: int = _param(ContextCompactionConfig.keep_recent_messages)
+    compact_max_tokens: int = _param(ContextCompactionConfig.max_response_tokens)
+    compact_max_calls: int = _param(ContextCompactionConfig.max_calls)
 
 
 def _managed(stamp: str, *, default: object = MISSING) -> Any:
@@ -279,18 +253,28 @@ class EnvironmentParams:
     worker-side params.json or the command line."""
 
     strategy_path: str | None = _managed("configs/agent_output_template/main.py", default=None)
-    # Left out: pit for an LLM experiment on a host with the raw lake, else daily.
-    data_backend: str | None = _managed("pit", default=None)
     raw_dir: str | None = _managed("data/raw")
     fundamental_events_root: str | None = _managed("data/pit/fundamental_events")
     fundamental_events_status: str | None = _managed(
         "results/data_quality/fundamental_events_status.json"
     )
     execution_mode: str | None = _managed("sandbox")
-    developer_mode: str | None = _managed("llm", default="baseline")
-    daily_path: str | None = _host()
     experiments_root: str | None = _host()
     work_root: str | None = _host(".runtime/sandboxes")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetiredParams:
+    """Keys that set nothing and that nothing writes: params.json files created
+    while each was a parameter carry them, so they are declared and those
+    files still read."""
+
+    initial_control_mode: str | None = _host()
+    # A failed Validation always leaves its dead-end node.
+    record_failed_attempts: bool | None = _host()
+    # Every experiment replays the PIT research release under the LLM Agent.
+    data_backend: str | None = _host()
+    developer_mode: str | None = _host()
 
 
 # The console's own value of each required acceptance rule
@@ -366,6 +350,7 @@ class ExperimentParams:
     broker: BrokerParams = field(default_factory=BrokerParams)
     agent: AgentParams = field(default_factory=AgentParams)
     environment: EnvironmentParams = field(default_factory=EnvironmentParams)
+    retired: RetiredParams = field(default_factory=RetiredParams)
 
     @classmethod
     def from_record(cls, record: Mapping[str, object]) -> ExperimentParams:
@@ -521,13 +506,10 @@ def read_param_or_default(params: Mapping[str, object], name: str) -> object:
 
 def session_models(params: Mapping[str, object]) -> tuple[str, str, str]:
     """The models an experiment's main, sub-agent and compaction roles run on.
-
-    A role the file leaves out or empty takes its own default, except that
-    a worker-side ``llm_model`` stands in for the main role.
-    """
+    A role the file leaves out or empty takes its own default."""
 
     return (
-        str(params.get("model") or params.get("llm_model") or PARAMETERS["model"].default),
+        str(read_param_or_default(params, "model")),
         str(read_param_or_default(params, "subagent_model")),
         str(read_param_or_default(params, "compact_model")),
     )
@@ -596,6 +578,7 @@ __all__ = [
     "GeometryParams",
     "PackParams",
     "ParameterSpec",
+    "RetiredParams",
     "SandboxParams",
     "ScheduleParams",
     "Surface",

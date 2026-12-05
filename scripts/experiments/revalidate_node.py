@@ -58,7 +58,6 @@ REPO_ROOT = add_repo_src(__file__)
 from autotrade.common.records import read_json_object, write_json_atomic
 from autotrade.common.time import utc_now
 from autotrade.environment.artifacts import ArtifactRevision, FilesystemArtifactStore
-from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.sandbox import GpuMode
 from autotrade.environment.sandbox_images import (
     SANDBOX_IMAGE_STATE_NAME,
@@ -248,22 +247,20 @@ def main(argv: list[str] | None = None) -> int:
         }
         options = resolve_worker_options({**params, **overrides}, experiment_dir=experiment_dir, repo_root=REPO_ROOT)
         spec = options.agent_sandbox
-        if spec is not None:
-            if spec.gpu == GpuMode.AUTO:
-                devices = select_gpus(EXPERIMENTS_ROOT, spec.gpu_count, require_name=spec.gpu_name_filter)
-                spec = replace(spec, gpu=tuple(devices))
-            # The experiment's own image tag, as its worker resolves it.
-            shutil.copyfile(finished / "hitl" / SANDBOX_IMAGE_STATE_NAME, experiment_dir / "hitl" / SANDBOX_IMAGE_STATE_NAME)
-            spec = prepare_experiment_sandbox_image(spec, experiment_id=args.experiment, experiment_dir=experiment_dir)
-            options = replace(options, agent_sandbox=spec)
-            reading["gpu_devices"] = list(spec.gpu) if isinstance(spec.gpu, tuple) else spec.gpu
-            reading["sandbox_image"] = spec.image
+        if spec.gpu == GpuMode.AUTO:
+            devices = select_gpus(EXPERIMENTS_ROOT, spec.gpu_count, require_name=spec.gpu_name_filter)
+            spec = replace(spec, gpu=tuple(devices))
+        # The experiment's own image tag, as its worker resolves it.
+        shutil.copyfile(finished / "hitl" / SANDBOX_IMAGE_STATE_NAME, experiment_dir / "hitl" / SANDBOX_IMAGE_STATE_NAME)
+        spec = prepare_experiment_sandbox_image(spec, experiment_id=args.experiment, experiment_dir=experiment_dir)
+        options = replace(options, agent_sandbox=spec)
+        reading["gpu_devices"] = list(spec.gpu) if isinstance(spec.gpu, tuple) else spec.gpu
+        reading["sandbox_image"] = spec.image
         write_json_atomic(out / "reading.json", reading)
         pipeline = build_experiment_pipeline(
             options,
             ledger=ExperimentLedger(experiment_dir / "ledgers" / "experiment_ledger.jsonl"),
             store=FilesystemArtifactStore(experiment_dir / "artifacts" / "strategy"),
-            ref_store=AgentRefStore(experiment_dir),
         ).pipeline
         # The spans the session resolved a node's span over: its research years.
         _, years = pipeline.research_inputs()

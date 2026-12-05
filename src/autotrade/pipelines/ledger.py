@@ -1,6 +1,6 @@
 """The single experiment ledger (docs/PIPELINE_DESIGN.md §4.1).
 
-One JSONL file per experiment. The pipeline writes three record types:
+One JSONL file per experiment. The pipeline writes four record types:
 
 - ``research_session``: the experiment's one research session, its outcome and the
   Steps of every attempt; it carries the experiment's ``registered`` block when the
@@ -56,12 +56,6 @@ class SessionKind(StrEnum):
 # appended by the session's ``test`` as the step completes, or by the host
 # completing the record after the session; a step is recorded exactly once.
 TEST_STEP_RECORD_TYPE = "test_step"
-# How a research session ends the experiment without a registration (``experiment_end.status``).
-# ``no_deliverable`` is a research outcome: the budget ran out before any test
-# and no full-span candidate registers on its own. ``environment_blocked`` is not one: the
-# host kept failing the session's replays on one span and ended the session
-# (``session_tools.EnvironmentBlocked``), so nothing there was tested. Such an
-# experiment is flagged on the console's home list.
 
 
 class VerdictStatus(StrEnum):
@@ -76,6 +70,12 @@ class VerdictStatus(StrEnum):
 
 # Also the research session's outcome that ends the experiment with this status.
 ENVIRONMENT_BLOCKED = VerdictStatus.ENVIRONMENT_BLOCKED
+# How a research session ends the experiment without a registration
+# (``experiment_end.status``). ``no_deliverable`` is a research outcome: the
+# budget ran out before any test and no full-span candidate registers on its
+# own. ``environment_blocked`` is not one: the host kept failing the session's
+# replays on one span and ended the session
+# (``session_tools.EnvironmentBlocked``), so nothing there was tested.
 EXPERIMENT_END_STATUSES = (VerdictStatus.NO_DELIVERABLE, VerdictStatus.ENVIRONMENT_BLOCKED)
 PIPELINE_RECORD_TYPES = (
     "research_session",
@@ -145,13 +145,11 @@ def is_registered_artifact_mutation(record: Mapping[str, object]) -> bool:
 
 
 def is_durable_success_record(
-    record: Mapping[str, object],
-    *,
-    record_types: tuple[str, ...] | None = None,
+    record: Mapping[str, object], *, record_types: tuple[str, ...]
 ) -> bool:
-    """Business rows that may be treated as completed work."""
-    types = record_types if record_types is not None else DURABLE_SUCCESS_TYPES
-    if record.get("record_type") not in types:
+    """A business row of one of ``record_types`` that may be treated as
+    completed work."""
+    if record.get("record_type") not in record_types:
         return False
     return not is_registered_artifact_mutation(record)
 
@@ -408,15 +406,12 @@ class ExperimentLedger:
             self.path, record, schema_version=LEDGER_RECORD_SCHEMA_VERSION
         )
 
-    def read(self, record_type: str | None = None) -> list[dict[str, object]]:
-        records = read_versioned_jsonl(
+    def read(self) -> list[dict[str, object]]:
+        return read_versioned_jsonl(
             self.path,
             schema_version=LEDGER_RECORD_SCHEMA_VERSION,
             label="ledger record",
         )
-        if record_type is None:
-            return records
-        return [record for record in records if record.get("record_type") == record_type]
 
 
 class RunMarkers:

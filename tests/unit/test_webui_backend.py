@@ -118,13 +118,10 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
     assert (
         not {
             "strategy_path",
-            "data_backend",
-            "daily_path",
             "raw_dir",
             "fundamental_events_root",
             "fundamental_events_status",
             "execution_mode",
-            "developer_mode",
         }
         & fields.keys()
     )
@@ -187,15 +184,7 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
     assert fields["compact_keep_recent_messages"]["default"] == 10
     assert fields["compact_max_tokens"]["default"] == 10_000
     assert fields["compact_max_calls"]["default"] == 10
-    assert (
-        not {
-            "llm_model",
-            "llm_max_response_tokens",
-            "llm_temperature",
-            "nl_model",
-        }
-        & fields.keys()
-    )
+    assert "nl_model" not in fields
     # The host NL interface is gone: a create request naming one of its
     # parameters is an unknown parameter, not a default to stamp.
     assert "nl_model" not in WEB_CREATE_DEFAULTS
@@ -355,17 +344,11 @@ def test_experiment_endpoint_rejects_console_managed_unknown_and_missing_paramet
     tmp_path: Path,
 ):
     client = TestClient(create_app(tmp_path))
-    closed = client.post("/api/experiments", json={"params": {"data_backend": "daily"}})
+    closed = client.post("/api/experiments", json={"params": {"execution_mode": "trusted"}})
     assert closed.status_code == 400
     assert (
         closed.json()["detail"]
-        == "console-managed parameters are not accepted: data_backend"
-    )
-    old_model = client.post("/api/experiments", json={"params": {"llm_model": "deepseek-chat"}})
-    assert old_model.status_code == 400
-    assert (
-        old_model.json()["detail"]
-        == "console-managed parameters are not accepted: llm_model"
+        == "console-managed parameters are not accepted: execution_mode"
     )
     endpoint = client.post(
         "/api/experiments",
@@ -421,9 +404,7 @@ def test_experiment_endpoint_creates_only_persistent_sandbox_research(tmp_path: 
         )
     )
     assert params["strategy_path"] == "configs/agent_output_template/main.py"
-    assert params["data_backend"] == "pit"
     assert params["execution_mode"] == "sandbox"
-    assert params["developer_mode"] == "llm"
     assert params["strategy_period"] == "quarter"
     assert params["inference_time"] == "23:59"
     assert params["daily_window_months"] == 18
@@ -709,7 +690,6 @@ class WebuiBackendTest(unittest.TestCase):
             "fundamental_events_status",
             "experiments_root",
             "work_root",
-            "llm_env_file",
         )
         params = {
             "model": "gpt-6.1-sol",
@@ -1290,10 +1270,12 @@ class WebuiBackendTest(unittest.TestCase):
 
     def test_creation_stamps_the_boards_the_initial_cash_qualifies_for(self) -> None:
         """ChiNext from CNY 100,000, STAR and Beijing from 500,000, written into
-        params.json; a request that names the boards keeps its own."""
+        params.json; a request that names the boards keeps its own, and one
+        that names no cash opens the CNY 200,000 account every experiment runs."""
 
         manager = ExperimentManager(self.repo_root, self.experiments_root)
         for experiment_id, request, boards in (
+            ("exp_default", {}, ["main", "gem"]),
             ("exp_99999", {"initial_cash": 99_999}, ["main"]),
             ("exp_100000", {"initial_cash": 100_000}, ["main", "gem"]),
             ("exp_499999", {"initial_cash": 499_999}, ["main", "gem"]),
@@ -1311,6 +1293,7 @@ class WebuiBackendTest(unittest.TestCase):
                 (self.experiments_root / experiment_id / "hitl/params.json").read_text(encoding="utf-8")
             )
             with self.subTest(experiment=experiment_id):
+                self.assertEqual(written["initial_cash"], request.get("initial_cash", 200_000))
                 self.assertEqual(written["permitted_boards"], boards)
                 # So are the exchange's delisting rules, for every new experiment.
                 self.assertIs(written["delisting_rules"], True)

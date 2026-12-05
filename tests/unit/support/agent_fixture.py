@@ -5,7 +5,9 @@ whose real body replays a candidate; these tests are about the runner, so
 ``TerminalTool`` stands in: it ends the session with the node it is given and
 refuses nothing, exactly the surface the runner's terminal rules read.
 ``make_runner`` and ``make_engine`` build a session runner and a sub-agent
-engine over scripted replies, with the defaults the tests share.
+engine over scripted replies, with the budgets the tests share
+(``session_config``, ``subagent_config``): the pipeline hands every session
+its experiment's own, so the classes carry none.
 """
 
 from __future__ import annotations
@@ -18,12 +20,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from autotrade.agent.experiment_facts import build_experiment_facts
-from autotrade.agent.runner import AgentSessionRunner
-from autotrade.agent.subagent import SubAgentEngine
+from autotrade.agent.runner import AgentSessionConfig, AgentSessionRunner
+from autotrade.agent.subagent import SubAgentConfig, SubAgentEngine
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.identity import AgentRefStore
-from autotrade.environment.llm import LLMProxy, ProviderResponse, ToolCall
+from autotrade.environment.llm import (
+    MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,
+    LLMProxy,
+    ProviderResponse,
+    ToolCall,
+)
 from autotrade.environment.step_tree import StepTree
 from autotrade.environment.tools.base import ToolRegistry, ToolResult, ToolSpec
 from autotrade.pipelines.config import (
@@ -95,19 +102,41 @@ def _scripted(responses: tuple[ProviderResponse, ...], llm: LLMProxy | None) -> 
     return llm
 
 
+def session_config(**budgets: object) -> AgentSessionConfig:
+    """A session's budgets, roomy enough that a test meets only the one it
+    names: 200 calls in twenty minutes with a ten-minute wrap-up, replies up
+    to the narrowest catalog model's limit."""
+    values: dict[str, object] = {
+        "deadline_grace_seconds": 600.0,
+        "max_llm_calls": 200,
+        "deadline_seconds": 1_200.0,
+        "max_response_tokens": MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS,
+    }
+    return AgentSessionConfig(**{**values, **budgets})  # type: ignore[arg-type]
+
+
+def subagent_config(**limits: object) -> SubAgentConfig:
+    """A sub-agent engine's limits: replies up to the narrowest catalog
+    model's limit, the engine's own turn budget and pool width unless named."""
+    return SubAgentConfig(**{"max_tokens": MIN_CONTEXT_WINDOW_MAX_OUTPUT_TOKENS, **limits})  # type: ignore[arg-type]
+
+
 def make_runner(
     *responses: ProviderResponse,
     llm: LLMProxy | None = None,
     tools: Iterable[object] = (),
     system_prompt: str = "research",
+    config: AgentSessionConfig | None = None,
     **kwargs: object,
 ) -> AgentSessionRunner:
-    """A session runner over ``responses`` (or ``llm``) and ``tools``; any
-    other keyword goes to ``AgentSessionRunner`` unchanged."""
+    """A session runner over ``responses`` (or ``llm``) and ``tools`` under
+    ``config`` (``session_config()`` unless given); any other keyword goes to
+    ``AgentSessionRunner`` unchanged."""
     return AgentSessionRunner(
         llm=_scripted(responses, llm),
         tools=ToolRegistry(list(tools)),
         system_prompt=system_prompt,
+        config=config or session_config(),
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -116,14 +145,17 @@ def make_engine(
     *responses: ProviderResponse,
     llm: LLMProxy | None = None,
     tools: Iterable[object] | None = None,
+    config: SubAgentConfig | None = None,
     **kwargs: object,
 ) -> SubAgentEngine:
-    """A sub-agent engine over ``responses`` (or ``llm``) whose tools default
-    to one ``DeclaredReadOnlyShell``; any other keyword goes to
-    ``SubAgentEngine`` unchanged."""
+    """A sub-agent engine over ``responses`` (or ``llm``) under ``config``
+    (``subagent_config()`` unless given) whose tools default to one
+    ``DeclaredReadOnlyShell``; any other keyword goes to ``SubAgentEngine``
+    unchanged."""
     return SubAgentEngine(
         llm=_scripted(responses, llm),
         tools=ToolRegistry([DeclaredReadOnlyShell()] if tools is None else list(tools)),
+        config=config or subagent_config(),
         **kwargs,  # type: ignore[arg-type]
     )
 

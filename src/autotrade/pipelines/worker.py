@@ -1,4 +1,4 @@
-"""Strict local assembly for persistent interactive daily experiments."""
+"""Strict local assembly for persistent interactive experiments."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import pandas as pd
-
 from autotrade.agent.compact import ContextCompactionConfig
 from autotrade.common.records import read_json_object, write_json_atomic
 from autotrade.common.time import utc_now
@@ -20,7 +18,6 @@ from autotrade.environment.artifacts import (
 from autotrade.environment.broker import BrokerProfile, stamped_permitted_boards
 from autotrade.environment.broker_core import BOARDS
 from autotrade.environment.data.contracts import benchmark_index_label
-from autotrade.environment.data.pit import yyyymmdd
 from autotrade.environment.data.research_release import (
     pin_research_release,
     published_research_release,
@@ -95,11 +92,6 @@ from .ledger import (
     paper_candidate,
     research_records,
 )
-from .local_backend import (
-    DeterministicBaselineDeveloper,
-    LocalDailyEvaluationBackend,
-    LocalDailySnapshotProvider,
-)
 from .pack_payload import pack_payload
 from .pit_backend import (
     PITDailyEvaluationBackend,
@@ -123,11 +115,6 @@ class LLMWorkerSettings:
     subagent_model: str
     compact_model: str
     timeout_seconds: float
-    retry_backoff_seconds: float
-    temperature: float
-    # The experiment's ``llm_max_response_tokens``: None = each conversation
-    # role asks for its own model's maximum reply (``max_tokens_for``).
-    max_response_tokens: int | None
     thinking_enabled: bool
     reasoning_effort: str
     compact_enabled: bool
@@ -159,15 +146,10 @@ class LLMWorkerSettings:
         model: str | None = None,
         requested: int | None = None,
     ) -> int:
-        selected_model = model or self.model_for(role)
-        configured = (
-            requested
-            if requested is not None
-            else self.compaction.max_response_tokens
-            if role == "compact"
-            else self.max_response_tokens
-        )
-        return effective_max_output_tokens(selected_model, configured)
+        # A conversation role asks for its own model's maximum reply.
+        if requested is None and role == "compact":
+            requested = self.compaction.max_response_tokens
+        return effective_max_output_tokens(model or self.model_for(role), requested)
 
     def build_gateway(
         self,
@@ -188,9 +170,7 @@ class LLMWorkerSettings:
             # A failed compaction falls through to the emergency fit path by
             # design: it takes one attempt, never the wait for a provider.
             retry_transient=role != "compact",
-            retry_backoff_seconds=self.retry_backoff_seconds,
             max_tokens=effective_max_tokens,
-            temperature=self.temperature,
             thinking_enabled=self.thinking_enabled if role != "compact" else False,
             reasoning_effort=self.reasoning_effort_for(role),
             require_credentials=require_credentials,
@@ -259,22 +239,19 @@ class InteractiveWorkerOptions:
     experiment_dir: Path
     repo_root: Path
     baseline_strategy: Path
-    daily_path: Path | None
-    data_backend: str
     execution_mode: str
-    developer_mode: str
     experiment: ExperimentConfig
     work_root: Path
-    raw_dir: Path | None = None
-    fundamental_events_root: Path | None = None
-    fundamental_events_status: Path | None = None
+    raw_dir: Path
+    fundamental_events_root: Path
+    fundamental_events_status: Path
+    llm: LLMWorkerSettings
+    agent_sandbox: SandboxSpec
     # A named seed must apply or the run fails; with none every view is built
     # cold.
     pit_views_seed: Path | None = None
     snapshot_config: SnapshotConfig = field(default_factory=SnapshotConfig)
     max_intraday_row_group_rows: int = 2_000_000
-    llm: LLMWorkerSettings | None = None
-    agent_sandbox: SandboxSpec | None = None
 
 
 def load_worker_options(
@@ -294,7 +271,7 @@ def load_worker_options(
     # first container that asks for one refuses to start.
     claim = read_gpu_claim(directory / "hitl")
     spec = options.agent_sandbox
-    if claim is None or spec is None or spec.gpu is None:
+    if claim is None or spec.gpu is None:
         return options
     if len(claim) != spec.gpu_count:
         raise ValueError(
@@ -361,59 +338,24 @@ def resolve_worker_options(
     baseline = _repo_path(
         repository, read_param(params, "strategy_path"), "baseline strategy", file=existing_file
     )
-    requested_backend = params.get("data_backend")
-    if requested_backend in (None, ""):
-        production_raw = repository / "data" / "raw"
-        data_backend = (
-            "pit"
-            if str(read_param_or_default(params, "developer_mode")) == "llm"
-            and production_raw.is_dir()
-            else "daily"
-        )
-    else:
-        data_backend = str(requested_backend)
-    if data_backend not in {"daily", "pit"}:
-        raise ValueError("data_backend must be daily or pit")
-    daily = (
-        _repo_path(repository, params.get("daily_path"), "daily Parquet", file=existing_file)
-        if data_backend == "daily"
-        else None
-    )
     execution_mode = str(read_param_or_default(params, "execution_mode"))
     if execution_mode not in {"sandbox", "trusted"}:
         raise ValueError("execution_mode must be sandbox or trusted")
-    developer_mode = str(read_param_or_default(params, "developer_mode"))
-    if developer_mode not in {"baseline", "llm"}:
-        raise ValueError("developer_mode must be baseline or llm")
-    llm_settings, sandbox_spec = (
-        _llm_settings(params, repository, preflight=preflight)
-        if developer_mode == "llm"
-        else (None, None)
-    )
+    llm_settings, sandbox_spec = _llm_settings(params, repository, preflight=preflight)
     snapshot_config = _snapshot_config(params)
     # The experiment's benchmark: refused here if it is not an index the lake carries,
     # and checked against the pinned release's partitions below.
     benchmark_index = str(read_param(params, "benchmark_index"))
     benchmark_index_label(benchmark_index)
-    raw_dir = (
-        _repo_path(repository, read_param(params, "raw_dir"), "raw_dir")
-        if data_backend == "pit"
-        else None
+    raw_dir = _repo_path(repository, read_param(params, "raw_dir"), "raw_dir")
+    events_root = _repo_path(
+        repository, read_param(params, "fundamental_events_root"), "fundamental_events_root"
     )
-    events_root = (
-        _repo_path(repository, read_param(params, "fundamental_events_root"), "fundamental_events_root")
-        if data_backend == "pit"
-        else None
+    events_status = _repo_path(
+        repository, read_param(params, "fundamental_events_status"), "fundamental_events_status"
     )
-    events_status = (
-        _repo_path(repository, read_param(params, "fundamental_events_status"), "fundamental_events_status")
-        if data_backend == "pit"
-        else None
-    )
-    pit_views_seed, seed_generation = (
-        _pit_views_seed(read_param(params, "pit_views_seed"), repository, snapshot_config)
-        if data_backend == "pit"
-        else (None, None)
+    pit_views_seed, seed_generation = _pit_views_seed(
+        read_param(params, "pit_views_seed"), repository, snapshot_config
     )
     # A named seed must have been built under this code's refresh nodes and
     # stamps. Checked when an experiment is created, never at a worker start: a
@@ -423,54 +365,41 @@ def resolve_worker_options(
     geometry = ResearchGeometry(**{name: read_param(params, name) for name in GEOMETRY_PARAMETERS})
     # None: a pre-flight without a named seed reads no data (see the docstring).
     trading_days: list[str] | None = None
-    if data_backend == "daily":
-        if not preflight:
-            assert daily is not None
-            frame = pd.read_parquet(daily, columns=["trade_date"])
-            trading_days = sorted(set(frame["trade_date"].map(yyyymmdd).tolist()))
-    else:
-        assert (
-            raw_dir is not None
-            and events_root is not None
-            and events_status is not None
+    required_raw_datasets = required_release_raw_datasets(snapshot_config)
+    release_raw_dir: Path | None = None
+    if seed_generation is not None:
+        assert pit_views_seed is not None
+        release_raw_dir, trading_days = _seed_release_trading_days(
+            pit_views_seed,
+            seed_generation,
+            experiment_dir=directory,
+            raw_dir=raw_dir,
+            fundamental_events_root=events_root,
+            fundamental_events_status=events_status,
+            required_raw_datasets=required_raw_datasets,
+            preflight=preflight,
         )
-        required_raw_datasets = required_release_raw_datasets(snapshot_config)
-        release_raw_dir: Path | None = None
-        if seed_generation is not None:
-            assert pit_views_seed is not None
-            release_raw_dir, trading_days = _seed_release_trading_days(
-                pit_views_seed,
-                seed_generation,
-                experiment_dir=directory,
-                raw_dir=raw_dir,
-                fundamental_events_root=events_root,
-                fundamental_events_status=events_status,
-                required_raw_datasets=required_raw_datasets,
-                preflight=preflight,
-            )
-        elif not preflight:
-            release = pin_research_release(
-                experiment_dir=directory,
-                raw_dir=raw_dir,
-                fundamental_events_root=events_root,
-                fundamental_events_status=events_status,
-                required_raw_datasets=required_raw_datasets,
-            )
-            release_raw_dir = release.raw_dir
-            trading_days = load_sse_trading_days(release.raw_dir)
-        # The benchmark the experiment will be graded against has to exist in the
-        # release it pins, from before the research period on, and a create
-        # request is the last place that can say so: by replay end the missing
-        # series is only an unmeasured verdict.
-        if release_raw_dir is not None:
-            require_benchmark_index(
-                release_raw_dir,
-                benchmark_index,
-                datasets=required_raw_datasets,
-                research_start=geometry.research_start,
-            )
-    if trading_days is not None and not trading_days:
-        raise ValueError("daily Parquet has no trading days")
+    elif not preflight:
+        release = pin_research_release(
+            experiment_dir=directory,
+            raw_dir=raw_dir,
+            fundamental_events_root=events_root,
+            fundamental_events_status=events_status,
+            required_raw_datasets=required_raw_datasets,
+        )
+        release_raw_dir = release.raw_dir
+        trading_days = load_sse_trading_days(release.raw_dir)
+    # The benchmark the experiment will be graded against has to exist in the
+    # release it pins, from before the research period on, and a create
+    # request is the last place that can say so: by replay end the missing
+    # series is only an unmeasured verdict.
+    if release_raw_dir is not None:
+        require_benchmark_index(
+            release_raw_dir,
+            benchmark_index,
+            datasets=required_raw_datasets,
+            research_start=geometry.research_start,
+        )
     if trading_days is not None:
         # The release must reach into Held-out; the forward replay clips the
         # Held-out slot to its last trading day.
@@ -533,10 +462,7 @@ def resolve_worker_options(
         experiment_dir=directory,
         repo_root=repository,
         baseline_strategy=baseline,
-        daily_path=daily,
-        data_backend=data_backend,
         execution_mode=execution_mode,
-        developer_mode=developer_mode,
         experiment=config,
         work_root=work_root,
         raw_dir=raw_dir,
@@ -567,7 +493,7 @@ def strategy_boundary(config: ExperimentConfig) -> dict[str, Any]:
 
 
 def strategy_sandbox_from_spec(
-    spec: SandboxSpec | None,
+    session: SandboxSpec,
     *,
     fit_timeout_seconds: float,
     inference_timeout_seconds: float | None = None,
@@ -576,7 +502,8 @@ def strategy_sandbox_from_spec(
     state_disk: str | None = None,
     experiment_id: str | None = None,
 ) -> SandboxConfig:
-    """The strategy container's boundary, derived from the Agent session's spec.
+    """The strategy container's boundary, derived from the Agent session's spec
+    (``session``).
 
     The wall clocks, CPU quota, memory ceiling and state disk quota are the
     experiment's own (``ExperimentConfig.strategy_*``); one left as None keeps the
@@ -602,7 +529,6 @@ def strategy_sandbox_from_spec(
     container mounts the store the session container does.
     """
 
-    session = spec if spec is not None else SandboxSpec(gpu=None)
     resources: dict[str, Any] = {}
     if cpus is not None:
         resources["cpus"] = float(cpus)
@@ -634,7 +560,6 @@ class ExperimentPipelineBuild(NamedTuple):
 
     pipeline: ExperimentPipeline
     trading_days: list[str]
-    developer_label: str
 
 
 def build_experiment_pipeline(
@@ -642,7 +567,6 @@ def build_experiment_pipeline(
     *,
     ledger: ExperimentLedger,
     store: FilesystemArtifactStore,
-    ref_store: AgentRefStore,
     llm: LLMProxy | None = None,
     command_runner_factory: Callable[[Path], CommandRunner] | None = None,
 ) -> ExperimentPipelineBuild:
@@ -657,6 +581,7 @@ def build_experiment_pipeline(
     evaluator selection, the strategy sandbox wall clocks, and the Agent
     adapter.
 
+    ``llm`` stands in for every gateway role (a scripted model in tests).
     ``command_runner_factory`` replaces the session sandbox with a trusted
     in-process runner (the non-Docker test path). The one step that is not
     shared is the worker's per-experiment image: it is applied to ``options``
@@ -664,116 +589,70 @@ def build_experiment_pipeline(
     ``--sandbox-image`` instead.
     """
 
-    agent = options.developer_mode == "llm" and options.llm is not None
-    main_gateway = llm or (options.llm.build_gateway("main") if agent else None)
-    subagent_gateway = llm or (options.llm.build_gateway("subagent") if agent else None)
+    main_gateway = llm or options.llm.build_gateway("main")
+    subagent_gateway = llm or options.llm.build_gateway("subagent")
     compact_gateway = llm or (
-        options.llm.build_gateway("compact")
-        if agent and options.llm.compact_enabled
-        else None
+        options.llm.build_gateway("compact") if options.llm.compact_enabled else None
     )
-    strategy_sandbox = strategy_sandbox_from_spec(
-        options.agent_sandbox,
-        **strategy_boundary(options.experiment),
-        experiment_id=options.experiment_id,
+    snapshots = ResearchPITSnapshotProvider(
+        experiment_dir=options.experiment_dir,
+        raw_dir=options.raw_dir,
+        fundamental_events_root=options.fundamental_events_root,
+        fundamental_events_status=options.fundamental_events_status,
+        config=options.snapshot_config,
+        pit_views_seed=options.pit_views_seed,
     )
-    if options.data_backend == "pit":
-        if (
-            options.raw_dir is None
-            or options.fundamental_events_root is None
-            or options.fundamental_events_status is None
-        ):
-            raise ValueError("data_backend=pit is missing validated raw/PIT paths")
-        snapshots = ResearchPITSnapshotProvider(
-            experiment_dir=options.experiment_dir,
-            raw_dir=options.raw_dir,
-            fundamental_events_root=options.fundamental_events_root,
-            fundamental_events_status=options.fundamental_events_status,
-            config=options.snapshot_config,
-            pit_views_seed=options.pit_views_seed,
-        )
-        evaluator = PITDailyEvaluationBackend(
-            options.experiment_dir / "artifacts" / "results",
-            execution_mode=options.execution_mode,
-            max_intraday_row_group_rows=options.max_intraday_row_group_rows,
-            sandbox=strategy_sandbox,
-            benchmark_index=options.experiment.benchmark_index,
-            # Read from the pinned release only where the profile acts on it.
-            delistings=(
-                DelistingTable.from_raw(snapshots.release.raw_dir)
-                if options.experiment.broker_profile.delisting_rules
-                else None
-            ),
-        )
-        trading_days = snapshots.trading_days
-    else:
-        if options.daily_path is None:
-            raise ValueError("data_backend=daily requires daily_path")
-        snapshots = LocalDailySnapshotProvider(options.daily_path)
-        evaluator = LocalDailyEvaluationBackend(
-            options.daily_path,
-            options.experiment_dir / "artifacts" / "results",
-            execution_mode=options.execution_mode,
-            benchmark_index=options.experiment.benchmark_index,
-            sandbox=strategy_sandbox,
-        )
-        trading_days = evaluator.trading_days
-    if options.developer_mode == "llm":
-        if options.llm is None or options.agent_sandbox is None:
-            raise ValueError(
-                "developer_mode=llm is missing validated LLM or sandbox settings"
-            )
-        if main_gateway is None:
-            raise ValueError("developer_mode=llm requires an initialized LLM gateway")
-        developer = LLMResearchDeveloper(
-            llm=main_gateway,
-            subagent_llm=subagent_gateway,
-            compact_llm=compact_gateway,
-            context_compaction=options.llm.compaction,
-            subagent_compaction=options.llm.compaction_for("subagent"),
-            baseline_strategy=options.baseline_strategy,
-            artifact_store=store,
-            evaluator=evaluator,
-            schedule=options.experiment.schedule,
-            broker_profile=options.experiment.broker_profile,
-            ledger=ledger,
-            experiment_dir=options.experiment_dir,
-            runtime_root=options.work_root / options.experiment_id,
-            sandbox_spec=options.agent_sandbox,
-            command_runner_factory=command_runner_factory,
-            # Each conversation asks for its own model's longest reply.
-            max_response_tokens=options.llm.max_tokens_for("main"),
-            subagent_max_response_tokens=options.llm.max_tokens_for("subagent"),
-            research_directive=options.experiment.research_directive,
-            workspace_reference=options.experiment.workspace_reference,
-            skill_library=options.experiment.skill_library,
-            repo_root=options.repo_root,
-        )
-        developer_label = "llm_research_agent"
-    else:
-        developer = DeterministicBaselineDeveloper(
-            baseline_strategy=options.baseline_strategy,
-            artifact_store=store,
-            evaluator=evaluator,
-            schedule=options.experiment.schedule,
-            broker_profile=options.experiment.broker_profile,
-            ref_store=ref_store,
-        )
-        developer_label = "deterministic_baseline_no_agent_improvement"
+    evaluator = PITDailyEvaluationBackend(
+        options.experiment_dir / "artifacts" / "results",
+        execution_mode=options.execution_mode,
+        max_intraday_row_group_rows=options.max_intraday_row_group_rows,
+        sandbox=strategy_sandbox_from_spec(
+            options.agent_sandbox,
+            **strategy_boundary(options.experiment),
+            experiment_id=options.experiment_id,
+        ),
+        benchmark_index=options.experiment.benchmark_index,
+        # Read from the pinned release only where the profile acts on it.
+        delistings=(
+            DelistingTable.from_raw(snapshots.release.raw_dir)
+            if options.experiment.broker_profile.delisting_rules
+            else None
+        ),
+    )
+    developer = LLMResearchDeveloper(
+        llm=main_gateway,
+        subagent_llm=subagent_gateway,
+        compact_llm=compact_gateway,
+        context_compaction=options.llm.compaction,
+        subagent_compaction=options.llm.compaction_for("subagent"),
+        baseline_strategy=options.baseline_strategy,
+        artifact_store=store,
+        evaluator=evaluator,
+        schedule=options.experiment.schedule,
+        broker_profile=options.experiment.broker_profile,
+        ledger=ledger,
+        experiment_dir=options.experiment_dir,
+        runtime_root=options.work_root / options.experiment_id,
+        sandbox_spec=options.agent_sandbox,
+        command_runner_factory=command_runner_factory,
+        # Each conversation asks for its own model's longest reply.
+        max_response_tokens=options.llm.max_tokens_for("main"),
+        subagent_max_response_tokens=options.llm.max_tokens_for("subagent"),
+        research_directive=options.experiment.research_directive,
+        workspace_reference=options.experiment.workspace_reference,
+        skill_library=options.experiment.skill_library,
+        repo_root=options.repo_root,
+    )
     pipeline = ExperimentPipeline(
         options.experiment,
         snapshots=snapshots,
         artifacts=store,
         evaluator=evaluator,
         developer=developer,
-        trading_days=trading_days,
+        trading_days=snapshots.trading_days,
         ledger=ledger,
     )
-    return ExperimentPipelineBuild(
-        pipeline=pipeline,
-        trading_days=trading_days,
-        developer_label=developer_label,
-    )
+    return ExperimentPipelineBuild(pipeline=pipeline, trading_days=snapshots.trading_days)
 
 
 def run_local_interactive_worker(
@@ -816,23 +695,19 @@ def run_local_interactive_worker(
         write_json_atomic(hitl / "status.json", payload)
         _release_finished_experiment(options, payload)
         return payload
-    if (
-        command_runner_factory is None
-        and (options.execution_mode == "sandbox" or options.developer_mode == "llm")
-    ):
+    if command_runner_factory is None:
         options = replace(
             options,
             agent_sandbox=prepare_experiment_sandbox_image(
-                options.agent_sandbox or SandboxSpec(gpu=None),
+                options.agent_sandbox,
                 experiment_id=options.experiment_id,
                 experiment_dir=options.experiment_dir,
             ),
         )
-    pipeline, trading_days, developer_label = build_experiment_pipeline(
+    pipeline, trading_days = build_experiment_pipeline(
         options,
         ledger=ledger,
         store=store,
-        ref_store=ref_store,
         llm=llm,
         command_runner_factory=command_runner_factory,
     )
@@ -860,9 +735,7 @@ def run_local_interactive_worker(
     result = interactive.run()
     if result["status"] != "complete":
         return result
-    payload = _terminal_status(
-        ledger, {"completed_at": utc_now("auto")}, developer_mode=developer_label
-    )
+    payload = _terminal_status(ledger, {"completed_at": utc_now("auto")})
     # No book opens here: the operator opens a registered strategy's Paper account
     # from the console, on the experiment page's 读出 view or the best-experiment
     # panel (``paper.books.open_registered_book``).
@@ -958,12 +831,7 @@ def release_pit_views(experiment_dir: Path) -> None:
         raise OSError(f"pit_views still exists after removal: {views}")
 
 
-def _terminal_status(
-    ledger: ExperimentLedger,
-    source: Mapping[str, object],
-    *,
-    developer_mode: str | None = None,
-) -> dict[str, object]:
+def _terminal_status(ledger: ExperimentLedger, source: Mapping[str, object]) -> dict[str, object]:
     """Durable completion status. The experiment's evidence stays in the append-only
     ledger; status.json only records that the run reached its end, so a resume
     republishes it without re-running or re-recording anything. ``verdict`` and
@@ -975,7 +843,6 @@ def _terminal_status(
         "state": ExperimentState.COMPLETED,
         "pid": os.getpid(),
         "completed_at": source.get("completed_at") or utc_now("auto"),
-        "developer_mode": developer_mode or source.get("developer_mode"),
         "completed_sessions": len(research_records(records))
         + sum(1 for record in records if record.get("record_type") == "forward"),
         "verdict": experiment_verdict(records),
@@ -1105,7 +972,6 @@ def _llm_settings(
     *,
     preflight: bool = False,
 ) -> tuple[LLMWorkerSettings, SandboxSpec]:
-    env_file = _repo_path(repository, read_param(params, "llm_env_file"), "llm_env_file")
     fold_model, subagent_model, compact_model = session_models(params)
     compact_max_tokens = positive_int(
         read_param(params, "compact_max_tokens"), "compact_max_tokens"
@@ -1129,24 +995,12 @@ def _llm_settings(
         ),
     )
     settings = LLMWorkerSettings(
-        env_file=env_file,
+        env_file=repository / ".env",
         model=fold_model,
         subagent_model=subagent_model,
         compact_model=compact_model,
         timeout_seconds=positive_number(
-            params.get("llm_timeout_seconds")
-            if params.get("llm_timeout_seconds") is not None
-            else read_param(params, "per_call_timeout_seconds"),
-            "llm_timeout_seconds",
-        ),
-        retry_backoff_seconds=positive_number(
-            read_param(params, "llm_retry_backoff_seconds"), "llm_retry_backoff_seconds"
-        ),
-        temperature=_bounded_float(
-            read_param(params, "llm_temperature"), "llm_temperature", 0.0, 2.0
-        ),
-        max_response_tokens=_optional_positive_int(
-            read_param(params, "llm_max_response_tokens"), "llm_max_response_tokens"
+            read_param(params, "per_call_timeout_seconds"), "per_call_timeout_seconds"
         ),
         thinking_enabled=not _strict_bool(read_param(params, "no_thinking"), "no_thinking"),
         reasoning_effort=_reasoning_effort(read_param(params, "reasoning_effort")),
@@ -1176,23 +1030,12 @@ def _llm_settings(
     settings.compaction_for("subagent")
     settings = replace(settings, compaction=settings.compaction_for("main"))
     gpu_count = _gpu_count(read_param(params, "gpu_count"))
-    # One boundary with the strategy container: the experiment's strategy CPUs and
-    # memory, unless the internal agent_sandbox_* knobs name others; an experiment that
-    # names neither keeps the shared default.
-    cpus_key = (
-        "agent_sandbox_cpus" if params.get("agent_sandbox_cpus") is not None else "strategy_cpus"
-    )
-    memory_key = (
-        "agent_sandbox_memory"
-        if params.get("agent_sandbox_memory") is not None
-        else "strategy_memory"
-    )
+    # One boundary with the strategy container: the experiment's strategy
+    # CPUs and memory.
     sandbox = SandboxSpec(
         image=str(read_param_or_default(params, "agent_sandbox_image")),
-        cpus=positive_number(read_param(params, cpus_key), cpus_key),
-        memory=docker_size(read_param(params, memory_key), memory_key),
-        pids=positive_int(read_param(params, "agent_sandbox_pids"), "agent_sandbox_pids"),
-        tmpfs_size=docker_size(read_param(params, "agent_sandbox_tmpfs"), "agent_sandbox_tmpfs"),
+        cpus=positive_number(read_param(params, "strategy_cpus"), "strategy_cpus"),
+        memory=docker_size(read_param(params, "strategy_memory"), "strategy_memory"),
         gpu=None if gpu_count == 0 else GpuMode.AUTO,
         gpu_count=gpu_count,
         # The store the experiment pinned at creation; an experiment created before the store
@@ -1311,8 +1154,6 @@ def _required_text(params: dict[str, object], key: str) -> str:
     return value.strip()
 
 
-
-
 def _gpu_count(value: object) -> int:
     count = nonnegative_int(value, "gpu_count")
     if count > MAX_GPU_COUNT:
@@ -1349,21 +1190,6 @@ def _optional_positive_float(value: object, name: str) -> float | None:
     if value in (None, ""):
         return None
     return positive_number(value, name)
-
-
-
-
-
-
-
-
-def _bounded_float(value: object, name: str, lower: float, upper: float) -> float:
-    number = nonnegative_number(value, name)
-    if not lower <= number <= upper:
-        raise ValueError(f"{name} must be between {lower} and {upper}")
-    return number
-
-
 
 
 __all__ = [

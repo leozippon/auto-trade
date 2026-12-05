@@ -318,8 +318,9 @@ class SmokeBacktestTool(SessionTimeBudgetAware):
 
     def invoke(self, arguments: Mapping[str, object]) -> ToolResult:
         # Argument validation is the Agent's own mistake and stays on its
-        # clock; the replay itself does not.
-        days = self._days(arguments)
+        # clock; the replay itself does not. The registry has already held the
+        # call to the spec's types and bounds.
+        days = int(arguments.get("days", SMOKE_BACKTEST_DEFAULT_DAYS))  # type: ignore[call-overload]
         start = self._start(arguments)
         path, directory = self._directory(arguments)
         with self.time_budget.pause():
@@ -401,34 +402,11 @@ class SmokeBacktestTool(SessionTimeBudgetAware):
         target.mkdir(parents=True, exist_ok=False)
         return target
 
-    def _days(self, arguments: Mapping[str, object]) -> int:
-        raw = arguments.get("days", SMOKE_BACKTEST_DEFAULT_DAYS)
-        if isinstance(raw, bool) or not isinstance(raw, int):
-            raise ToolError("smoke_backtest days must be an integer")
-        if not 1 <= raw <= SMOKE_BACKTEST_MAX_DAYS:
-            raise ToolError(
-                f"smoke_backtest days must be between 1 and {SMOKE_BACKTEST_MAX_DAYS}"
-            )
-        return raw
-
     def _directory(self, arguments: Mapping[str, object]) -> tuple[str, Path]:
         """The strategy directory to smoke, under the rules a batch candidate's
         path follows (:func:`strategy_directory`); ``output`` by default."""
 
-        raw = arguments.get("path", _WORKING_COPY)
-        if not isinstance(raw, str) or not raw.strip():
-            raise ToolError(
-                "smoke_backtest path must be a non-empty string",
-                error_type="schema_error",
-                blocked_target="path",
-            )
-        path = raw.strip()
-        if len(path) > STRATEGY_PATH_MAX_CHARS:
-            raise ToolError(
-                f"smoke_backtest path exceeds {STRATEGY_PATH_MAX_CHARS} characters",
-                error_type="schema_error",
-                blocked_target="path",
-            )
+        path = str(arguments.get("path", _WORKING_COPY)).strip()
         return path, strategy_directory(self.workspace, path, who="smoke_backtest path")
 
     def _start(self, arguments: Mapping[str, object]) -> str | None:
@@ -442,8 +420,6 @@ class SmokeBacktestTool(SessionTimeBudgetAware):
         raw = arguments.get("start")
         if raw is None:
             return None
-        if not isinstance(raw, str):
-            raise ToolError("smoke_backtest start must be a YYYYMMDD string")
         try:
             day = yyyymmdd(raw)
         except ValueError as exc:
@@ -2492,7 +2468,6 @@ class TestTool(SessionTimeBudgetAware):
             # The prebuilt as-of state the replay opens on must be in the seed before
             # the replay runs: a seed that lacks it ends the attempt by name.
             try:
-                require_prebuilt = getattr(backtest.evaluator, "require_prebuilt_asof_state", None)
                 requests = [
                     backtest.validation_request(
                         backtest.artifact_store.revision(leg.revision_id),
@@ -2500,8 +2475,7 @@ class TestTool(SessionTimeBudgetAware):
                     )
                     for leg in legs
                 ]
-                if callable(require_prebuilt):
-                    require_prebuilt(requests[0])
+                backtest.evaluator.require_prebuilt_asof_state(requests[0])
                 # Each leg's latest earlier replay of the same bytes, whose
                 # book this replay's is compared with once it completes
                 # (``validation_record.reproduction``): one the record names
@@ -2845,12 +2819,13 @@ class NullControlTool(SessionTimeBudgetAware):
         example={"node_id": NODE_REFERENCE_EXAMPLE},
     )
 
-    def __init__(self, backtest: SessionValidations, *, max_calls: int) -> None:
+    def __init__(self, backtest: SessionValidations, *, max_calls: int, used: int = 0) -> None:
         if isinstance(max_calls, bool) or not isinstance(max_calls, int) or max_calls <= 0:
             raise ValueError("run_null_control max_calls must be a positive integer")
         self.backtest = backtest
         self.max_calls = max_calls
-        self.used = 0
+        # What an interrupted attempt of the session already spent.
+        self.used = used
         # Successful blocks by node id, exactly as the ledger records them.
         self.blocks: dict[str, dict[str, object]] = {}
         self.spec = replace(self.spec, description=_null_control_description(max_calls))
@@ -2900,14 +2875,11 @@ class NullControlTool(SessionTimeBudgetAware):
                 "registration.",
                 error_type="null_control_budget_exhausted",
             )
-        runner = getattr(self.backtest.evaluator, "null_control", None)
-        if not callable(runner):
-            raise ToolError("run_null_control is not available on this evaluation backend")
         # The attempt is charged before it runs: the compute is spent either way.
         self.used += 1
         with self.backtest.time_budget.pause():
             try:
-                block = runner(
+                block = self.backtest.evaluator.null_control(
                     step.validation.result_ref,
                     start=span.start,
                     end=span.end,

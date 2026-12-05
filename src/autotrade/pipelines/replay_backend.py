@@ -1,9 +1,7 @@
-"""What both evaluation backends share: the strategy replay itself, the
-checks a request passes before it replays, the summary a finished replay
-returns, and the seed of every random baseline.
-
-The backends (``local_backend``, ``pit_backend``) build on this module and
-never on the experiment orchestration (``experiment``).
+"""What the evaluation backend (``pit_backend``) is built on: the strategy
+replay itself, the checks a request passes before it replays, the summary a
+finished replay returns, and the seed of every random baseline. Nothing here
+reads the experiment orchestration (``experiment``).
 """
 
 from __future__ import annotations
@@ -74,7 +72,7 @@ class DailyStrategyPipeline:
         """``corporate_actions`` is the replay slot's ex-date table; the Broker
         credits its cash dividends on the ex-date (the share leg comes from the
         daily frame's ``pre_close``). The PIT backend always passes it; None is
-        only for the local ``daily`` development backend and unit tests.
+        only for unit tests.
         ``delistings`` is the release's delisting table, which a profile with
         the delisting rules requires (``broker.BrokerProfile``)."""
 
@@ -120,16 +118,9 @@ class DailyStrategyPipeline:
                 raise TypeError("executor_factory must return a StrategyExecutor")
             return executor
         if self.config.execution_mode == "trusted":
-            return TrustedStrategyExecutor.from_path(
-                self.config.strategy_path,
-                state_dir=state_dir,
-                models_dir=self.config.models_dir,
-            )
+            return TrustedStrategyExecutor.from_path(self.config.strategy_path, state_dir=state_dir)
         return DockerStrategyExecutor(
-            self.config.strategy_path,
-            self.config.sandbox,
-            models_dir=self.config.models_dir,
-            state_dir=state_dir,
+            self.config.strategy_path, self.config.sandbox, state_dir=state_dir
         )
 
 

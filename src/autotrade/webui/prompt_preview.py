@@ -142,10 +142,8 @@ class _SessionContext:
         )
 
     @property
-    def context_compaction(self) -> dict[str, object] | None:
+    def context_compaction(self) -> dict[str, object]:
         llm = self.options.llm
-        if llm is None:
-            return None
         return {
             "enabled": llm.compact_enabled,
             "token_threshold": llm.compaction.token_threshold,
@@ -170,7 +168,6 @@ def _research_prompt(
 
     config = context.experiment
     llm = context.options.llm
-    agent_sandbox = context.options.agent_sandbox
     budgets = session_budgets(config, resource_override)
     # What a first attempt's run manifest holds: no steps, nothing used, and
     # no run id, so the facts mint no reference for one.
@@ -180,9 +177,9 @@ def _research_prompt(
         run_id="",
         conversation_id=RUNTIME_PLACEHOLDER,
         provider=RUNTIME_PLACEHOLDER,
-        model=llm.model if llm is not None else RUNTIME_PLACEHOLDER,
+        model=llm.model,
         subagent_provider=RUNTIME_PLACEHOLDER,
-        subagent_model=llm.subagent_model if llm is not None else RUNTIME_PLACEHOLDER,
+        subagent_model=llm.subagent_model,
         years=config.geometry.research_years,
         window_months=config.window_months,
         steps_tested=0,
@@ -195,11 +192,7 @@ def _research_prompt(
         schedule=config.schedule,
         broker_profile=config.broker_profile,
         attempt=1,
-        sandbox_spec=(
-            session_sandbox_spec(agent_sandbox, sandbox_gpu_count)
-            if agent_sandbox is not None
-            else None
-        ),
+        sandbox_spec=session_sandbox_spec(context.options.agent_sandbox, sandbox_gpu_count),
         research_directive=config.research_directive,
         max_llm_calls=budgets["max_llm_calls"],
         max_api_spend_usd=budgets["max_api_spend_usd"],

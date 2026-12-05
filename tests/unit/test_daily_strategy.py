@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -28,8 +27,9 @@ from autotrade.environment.strategy_loader import (
 from autotrade.pipelines import DailyStrategyPipeline, StrategyExperimentConfig
 
 # The optional fit(context) half of the strategy ABI: it may only write under
-# context.state_dir and read the frozen models tree, and both directories must
-# reach it on every path that runs a strategy.
+# context.state_dir and read the frozen models tree. The replay gives it a
+# state directory of its own; a backend mounts the models tree through its
+# executor factory.
 FIT_STRATEGY = """import numpy as np
 
 REFIT_PERIOD = "day"
@@ -469,21 +469,19 @@ def test_pipeline_loads_strategy_and_returns_in_memory_result(tmp_path: Path):
     assert result.executions == ()
 
 
-def test_pipeline_runs_a_fit_and_models_strategy(tmp_path: Path):
+def test_pipeline_runs_a_fit_strategy_in_a_state_directory_of_its_own(tmp_path: Path):
     """The replay owns the per-run state directory, so a fit strategy runs here
-    too; the strategy's frozen models tree is mounted alongside it."""
+    too."""
 
     path = tmp_path / "main.py"
-    path.write_text(FIT_STRATEGY, encoding="utf-8")
-    models = tmp_path / "models"
-    models.mkdir()
-    np.save(models / "lot.npy", np.array([100]))
-    config = StrategyExperimentConfig(
-        strategy_path=path, execution_mode="trusted", models_dir=models
+    path.write_text(
+        FIT_STRATEGY.replace('int(np.load(context.models_dir + "/lot.npy")[0])', "100"),
+        encoding="utf-8",
     )
+    config = StrategyExperimentConfig(strategy_path=path, execution_mode="trusted")
     result = DailyStrategyPipeline(config).run(_daily())
     assert len(result.inference_dates) == 2
-    # Both days decided, so both read a fitted state and the models lot size.
+    # Both days decided, so both read a fitted state.
     assert [row["quantity"] for row in result.executions] == [100, 100]
     assert [row["status"] for row in result.executions] == ["filled", "filled"]
 

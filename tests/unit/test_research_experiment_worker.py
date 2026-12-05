@@ -1,9 +1,9 @@
 """The research experiment end to end through the real worker and the real PIT replay.
 
-Only the snapshot provider is synthetic (``tests/unit/support/synthetic_experiment.py``): the
-params loader, the interactive runner, the pipeline, the deterministic
-developer, the span replay, the Broker, the readout and the terminal status
-are the production code.
+Only the snapshot provider and the model are synthetic
+(``tests/unit/support/synthetic_experiment.py``): the params loader, the
+interactive runner, the pipeline, the Agent session, the span replay, the
+Broker, the readout and the terminal status are the production code.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ from tests.unit.support.synthetic_experiment import (
     decision_anchor,
     few_baseline_draws,
     make_experiment,
+    one_validation_llm,
 )
 
 # Each test runs the real worker over the synthetic PIT release.
@@ -61,7 +62,19 @@ def synthetic_provider(monkeypatch: pytest.MonkeyPatch):
     SyntheticPITProvider.requests = []
     monkeypatch.setattr(worker, "ResearchPITSnapshotProvider", SyntheticPITProvider)
     monkeypatch.setattr(pit_backend, "run_null_control", few_baseline_draws)
+    # The credential of the local model every experiment here names.
+    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     yield SyntheticPITProvider
+
+
+def _run_one_validation(options) -> dict[str, object]:
+    """One worker start of an experiment whose whole call budget is one call
+    (``max_llm_calls=1``): the session validates the working copy, the budget
+    ends it, and the host registers that Validation and completes the record."""
+
+    return run_local_interactive_worker(
+        options, llm=one_validation_llm(), command_runner_factory=lambda _workspace: NoShellRunner()
+    )
 
 
 def _rss_mib() -> float:
@@ -100,7 +113,7 @@ class _PeakRss:
 def test_an_experiment_runs_research_completes_the_record_and_replays_forward_and_heldout_in_one_span(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, synthetic_provider
 ):
-    repo, experiment = make_experiment(tmp_path)
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=1)
     options = load_worker_options(experiment, repo_root=repo)
     measured: dict[str, float] = {}
     real_research, real_forward = (
@@ -123,19 +136,24 @@ def test_an_experiment_runs_research_completes_the_record_and_replays_forward_an
     monkeypatch.setattr(experiment_module.ExperimentPipeline, "run_research_session", research)
     monkeypatch.setattr(experiment_module.ExperimentPipeline, "run_forward", forward)
 
-    result = run_local_interactive_worker(options)
+    result = _run_one_validation(options)
 
     records = ExperimentLedger(options.experiment.ledger_path).read()
     assert [row["record_type"] for row in records] == [*(["test_step"] * 4), "research_session", "forward"]
     *tests, research_row, replay = records
-    # The baseline tests nothing: its budget ends and the host registers its
+    # The session tests nothing: its budget ends and the host registers its
     # last Validation and fills the whole record from one replay of it.
     assert (research_row["outcome"], research_row["finish_reason"]) == (
-        "deadline", "deterministic_baseline_replay_no_agent_improvement"
+        "deadline", "llm_call_budget_exhausted"
     )
     assert research_row["registration"]["passed"] is True
     [step] = research_row["steps"]
     assert step["span"] == "full" and research_row["nominated_step_id"] == step["step_id"]
+    # A completed Validation prices its cost block: the stressed gate fails
+    # closed without it.
+    cost = step["summary"]["cost_sensitivity"]
+    assert cost["slippage_bps"] == options.experiment.broker_profile.slippage_bps
+    assert cost["cost_per_bp_per_side"] == pytest.approx(step["summary"]["turnover"] * 1e-4)
     assert step["fingerprint"] == json.loads(
         (experiment / "artifacts/strategy/revisions" / step["revision_id"] / "manifest.json").read_text(encoding="utf-8")
     )["fingerprint"]
@@ -212,7 +230,7 @@ def test_an_experiment_runs_research_completes_the_record_and_replays_forward_an
     # A resume after the readout republishes the terminal status and runs nothing.
     before = ExperimentLedger(options.experiment.ledger_path).read()
     synthetic_provider.requests.clear()
-    again = run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+    again = _run_one_validation(load_worker_options(experiment, repo_root=repo))
     assert again["verdict"] == verdict
     assert ExperimentLedger(options.experiment.ledger_path).read() == before
     assert synthetic_provider.requests == []
@@ -221,7 +239,7 @@ def test_an_experiment_runs_research_completes_the_record_and_replays_forward_an
 def test_a_crashed_research_attempt_is_run_again_by_the_next_worker_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    repo, experiment = make_experiment(tmp_path, session_max_attempts=1)
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=1, session_max_attempts=1)
     real = experiment_module.ExperimentPipeline.run_research_session
     calls: list[int] = []
 
@@ -233,11 +251,11 @@ def test_a_crashed_research_attempt_is_run_again_by_the_next_worker_start(
 
     monkeypatch.setattr(experiment_module.ExperimentPipeline, "run_research_session", crash_once)
     with pytest.raises(RuntimeError, match="session container died"):
-        run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+        _run_one_validation(load_worker_options(experiment, repo_root=repo))
     ledger = ExperimentLedger(experiment / "ledgers" / "experiment_ledger.jsonl")
     assert research_records(ledger.read()) == []
 
-    result = run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+    result = _run_one_validation(load_worker_options(experiment, repo_root=repo))
     assert calls == [1, 2]
     assert [row["session_key"] for row in research_records(ledger.read())] == ["research"]
     assert result["verdict"]["status"] == "registered_with_record"
@@ -246,7 +264,7 @@ def test_a_crashed_research_attempt_is_run_again_by_the_next_worker_start(
 def test_a_worker_stopped_after_the_registration_resumes_with_the_forward_replay_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    repo, experiment = make_experiment(tmp_path, session_max_attempts=1)
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=1, session_max_attempts=1)
     real_forward = experiment_module.ExperimentPipeline.run_forward
     state = {"forward_calls": 0}
 
@@ -258,7 +276,7 @@ def test_a_worker_stopped_after_the_registration_resumes_with_the_forward_replay
 
     monkeypatch.setattr(experiment_module.ExperimentPipeline, "run_forward", forward_fails_once)
     with pytest.raises(OSError):
-        run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+        _run_one_validation(load_worker_options(experiment, repo_root=repo))
     ledger = ExperimentLedger(experiment / "ledgers" / "experiment_ledger.jsonl")
     assert registered_record(ledger.read()) is not None
     assert forward_record(ledger.read()) is None
@@ -271,7 +289,7 @@ def test_a_worker_stopped_after_the_registration_resumes_with_the_forward_replay
         raise AssertionError("the research session re-ran after the registration")
 
     monkeypatch.setattr(experiment_module.ExperimentPipeline, "run_research_session", no_more_research)
-    result = run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+    result = _run_one_validation(load_worker_options(experiment, repo_root=repo))
     assert state["forward_calls"] == 2
     assert result["verdict"]["status"] == "registered_with_record"
     assert research is not no_more_research
@@ -283,7 +301,7 @@ def test_an_experiment_stopped_before_its_verdict_keeps_its_pit_views(
 ):
     from autotrade.pipelines.hitl_state import read_control, write_control
 
-    repo, experiment = make_experiment(tmp_path)
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=1)
     control_path = experiment / "hitl" / "control.json"
     real = experiment_module.ExperimentPipeline.run_research_session
 
@@ -295,7 +313,7 @@ def test_an_experiment_stopped_before_its_verdict_keeps_its_pit_views(
         return record
 
     monkeypatch.setattr(experiment_module.ExperimentPipeline, "run_research_session", stop_after_research)
-    result = run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+    result = _run_one_validation(load_worker_options(experiment, repo_root=repo))
     assert result["status"] == "stop"
     rows = ExperimentLedger(experiment / "ledgers" / "experiment_ledger.jsonl").read()
     assert registered_record(rows) is not None and experiment_verdict(rows) is None
@@ -305,13 +323,13 @@ def test_an_experiment_stopped_before_its_verdict_keeps_its_pit_views(
 def test_a_cache_that_cannot_be_released_is_recorded_and_the_verdict_stands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    repo, experiment = make_experiment(tmp_path)
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=1)
 
     def stuck(_experiment_dir: Path) -> None:
         raise OSError("pit_views still exists after removal")
 
     monkeypatch.setattr(worker, "release_pit_views", stuck)
-    result = run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+    result = _run_one_validation(load_worker_options(experiment, repo_root=repo))
     assert result["state"] == "completed"
     assert result["verdict"]["status"] == "registered_with_record"
     assert result["pit_views_release_error"] == "OSError: pit_views still exists after removal"
@@ -322,7 +340,7 @@ def test_a_cache_that_cannot_be_released_is_recorded_and_the_verdict_stands(
 def test_a_failed_replay_attempt_is_recorded_and_retried_from_forward_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    repo, experiment = make_experiment(tmp_path, session_max_attempts=3)
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=1, session_max_attempts=3)
     options = load_worker_options(experiment, repo_root=repo)
     from autotrade.pipelines.pit_backend import PITDailyEvaluationBackend
 
@@ -337,7 +355,7 @@ def test_a_failed_replay_attempt_is_recorded_and_retried_from_forward_start(
         return real_evaluate(self, request, **kwargs)
 
     monkeypatch.setattr(PITDailyEvaluationBackend, "evaluate", flaky_forward)
-    result = run_local_interactive_worker(options)
+    result = _run_one_validation(options)
 
     assert spans == [("20240701", RELEASE_END)] * 2
     rows = ExperimentLedger(options.experiment.ledger_path).read()
@@ -352,7 +370,7 @@ def test_a_failed_replay_attempt_is_recorded_and_retried_from_forward_start(
 def test_a_forward_replay_that_keeps_failing_fails_the_experiment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    repo, experiment = make_experiment(tmp_path, session_max_attempts=2)
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=1, session_max_attempts=2)
     from autotrade.pipelines.pit_backend import PITDailyEvaluationBackend
 
     real_evaluate = PITDailyEvaluationBackend.evaluate
@@ -364,7 +382,7 @@ def test_a_forward_replay_that_keeps_failing_fails_the_experiment(
 
     monkeypatch.setattr(PITDailyEvaluationBackend, "evaluate", broken_forward)
     with pytest.raises(TimeoutError):
-        run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+        _run_one_validation(load_worker_options(experiment, repo_root=repo))
     rows = ExperimentLedger(experiment / "ledgers" / "experiment_ledger.jsonl").read()
     assert [row["phase"] for row in rows if row["record_type"] == "attempt_failed"] == [
         "forward",
@@ -375,21 +393,17 @@ def test_a_forward_replay_that_keeps_failing_fails_the_experiment(
 
 
 def test_an_experiment_whose_budget_ends_without_a_registrable_candidate_runs_no_replay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, synthetic_provider
+    tmp_path: Path, synthetic_provider
 ):
-    repo, experiment = make_experiment(tmp_path)
-    from autotrade.pipelines import local_backend
+    from autotrade.environment.llm import ProviderResponse
 
-    real_call = local_backend.DeterministicBaselineDeveloper.__call__
-
-    def ends_without_a_candidate(self, request):
-        result = real_call(self, request)
-        return type(result)(
-            result.conversation_id, (), "deadline", finish_reason="llm_call_budget_exhausted"
-        )
-
-    monkeypatch.setattr(local_backend.DeterministicBaselineDeveloper, "__call__", ends_without_a_candidate)
-    result = run_local_interactive_worker(load_worker_options(experiment, repo_root=repo))
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=1)
+    # The session's one call validates nothing.
+    result = run_local_interactive_worker(
+        load_worker_options(experiment, repo_root=repo),
+        llm=NominatingLLM([ProviderResponse(content="还没有可验证的策略。")]),
+        command_runner_factory=lambda _workspace: NoShellRunner(),
+    )
     assert result["verdict"] == {
         "status": "no_deliverable",
         "reasons": [
@@ -444,10 +458,9 @@ def test_the_llm_research_session_tests_through_the_validation_year_step_by_step
     )
     from autotrade.webui.prompt_preview import RUNTIME_PLACEHOLDER, build_prompt_preview
 
-    repo, experiment = make_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     # The assertions below read the session tree. A finished experiment otherwise deletes it.
     monkeypatch.setattr(worker, "release_finished_sandbox", lambda _options: None)
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     # The console's GPU allocation for the research session, one-shot.
     write_control(experiment / "hitl" / "control.json", ControlState(gpu_counts={"research": 3}))
     options = load_worker_options(experiment, repo_root=repo)
@@ -674,9 +687,8 @@ def test_an_interrupted_llm_session_resumes_with_its_summary_budget_and_nodes(
     from autotrade.environment.llm import ProviderResponse, ToolCall
 
     repo, experiment = make_experiment(
-        tmp_path, developer_mode="llm", session_max_attempts=1, max_llm_calls=40
+        tmp_path, session_max_attempts=1, max_llm_calls=40
     )
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     options = load_worker_options(experiment, repo_root=repo)
     summary = _resume_script_summary()
     first_llm = NominatingLLM(
@@ -785,9 +797,8 @@ def test_an_interrupted_session_resumes_from_its_test_horizon_and_record(
     from autotrade.environment.llm import ProviderResponse, ToolCall
 
     repo, experiment = make_experiment(
-        tmp_path, developer_mode="llm", session_max_attempts=1, max_llm_calls=7
+        tmp_path, session_max_attempts=1, max_llm_calls=7
     )
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     options = load_worker_options(experiment, repo_root=repo)
     first_llm = NominatingLLM(
         [
@@ -902,9 +913,8 @@ def test_an_interrupted_session_without_a_checkpoint_resumes_from_the_note_alone
     from autotrade.environment.llm import ProviderResponse
 
     repo, experiment = make_experiment(
-        tmp_path, developer_mode="llm", session_max_attempts=1, max_llm_calls=4
+        tmp_path, session_max_attempts=1, max_llm_calls=4
     )
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     options = load_worker_options(experiment, repo_root=repo)
     with pytest.raises(RuntimeError, match="language model unavailable"):
         run_local_interactive_worker(
@@ -980,12 +990,10 @@ def test_a_hosted_session_that_reaches_its_api_spend_cap_is_completed_by_the_hos
     }
     repo, experiment = make_experiment(
         tmp_path,
-        developer_mode="llm",
         session_max_attempts=1,
         max_llm_calls=40,
         max_api_spend_usd=0.08,
     )
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     options = load_worker_options(experiment, repo_root=repo)
     with pytest.raises(RuntimeError, match="language model unavailable"):
         run_local_interactive_worker(
@@ -1076,8 +1084,7 @@ def test_a_resume_without_the_interrupted_workspace_fails_the_attempt(
     from autotrade.environment.llm import ProviderResponse, ToolCall
     from autotrade.environment.runtime import rmtree_keeping_file_modes
 
-    repo, experiment = make_experiment(tmp_path, developer_mode="llm", session_max_attempts=1)
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+    repo, experiment = make_experiment(tmp_path, session_max_attempts=1)
     options = load_worker_options(experiment, repo_root=repo)
     with pytest.raises(RuntimeError, match="language model unavailable"):
         run_local_interactive_worker(
@@ -1115,10 +1122,9 @@ def test_a_session_resumes_after_its_agent_deleted_the_working_copy(
     from autotrade.environment.runtime import rmtree_keeping_file_modes
 
     repo, experiment = make_experiment(
-        tmp_path, developer_mode="llm", session_max_attempts=1, max_llm_calls=6
+        tmp_path, session_max_attempts=1, max_llm_calls=6
     )
     (repo / "strategies" / "README.md").write_text("# Output contract\n", encoding="utf-8")
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     options = load_worker_options(experiment, repo_root=repo)
     with pytest.raises(RuntimeError, match="language model unavailable"):
         run_local_interactive_worker(
@@ -1168,8 +1174,7 @@ def test_a_session_without_its_data_summary_fails_the_attempt(
 
     from autotrade.pipelines import research_session
 
-    repo, experiment = make_experiment(tmp_path, developer_mode="llm", session_max_attempts=1)
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+    repo, experiment = make_experiment(tmp_path, session_max_attempts=1)
     monkeypatch.setattr(research_session, "install_agent_data_contract", lambda *_args, **_kwargs: None)
     options = load_worker_options(experiment, repo_root=repo)
     with pytest.raises(FileNotFoundError, match=r"data_summary\.json"):
@@ -1194,8 +1199,7 @@ def test_attempts_that_fail_before_the_workspace_is_seeded_leave_a_fresh_start(
     from autotrade.environment.llm import ProviderResponse
     from autotrade.pipelines import research_session
 
-    repo, experiment = make_experiment(tmp_path, developer_mode="llm", session_max_attempts=1, max_llm_calls=1)
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+    repo, experiment = make_experiment(tmp_path, session_max_attempts=1, max_llm_calls=1)
     session_root = tmp_path / "unused"
 
     def run(llm):
@@ -1295,8 +1299,7 @@ def test_a_control_is_refused_at_test_and_a_tested_step_is_completed_by_the_host
             },
         )
 
-    repo, experiment = make_experiment(tmp_path, developer_mode="llm", max_llm_calls=5)
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=5)
     options = load_worker_options(experiment, repo_root=repo)
     llm = NominatingLLM(
         [
@@ -1442,8 +1445,7 @@ def test_a_span_the_host_cannot_replay_ends_the_experiment_environment_blocked(
 
     # Six validates over three attempts, all before a first test, under an
     # allowance of two: a batch that measured nothing is not counted.
-    repo, experiment = make_experiment(tmp_path, developer_mode="llm", validates_per_step=2)
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+    repo, experiment = make_experiment(tmp_path, validates_per_step=2)
     options = load_worker_options(experiment, repo_root=repo)
     never = ProviderResponse(tool_calls=(ToolCall("test", "test", {"candidate": "working_copy"}),))
     attempts = options.experiment.session_max_attempts
@@ -1500,7 +1502,6 @@ def test_a_readme_edit_stops_a_new_session_and_not_one_already_seeded(
         host_contract_fingerprint,
     )
     from autotrade.environment.executor import IMPORTED_RUNTIME_FINGERPRINT
-    from autotrade.environment.identity import AgentRefStore
     from autotrade.pipelines import research_session
 
     class SandboxStarting(Exception):
@@ -1520,12 +1521,11 @@ def test_a_readme_edit_stops_a_new_session_and_not_one_already_seeded(
     # The pinned image, built from this checkout's template before the edit.
     built = ImageContract(IMPORTED_RUNTIME_FINGERPRINT, host_contract_fingerprint())
     monkeypatch.setattr(contract_fingerprint, "read_image_contract", lambda image, **_kwargs: built)
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     template = Path(contract_fingerprint.__file__).resolve().parents[3] / "configs" / "agent_output_template"
 
     def experiment(root: Path):
         repo, experiment = make_experiment(
-            root, developer_mode="llm", strategy_path="configs/agent_output_template/main.py"
+            root, strategy_path="configs/agent_output_template/main.py"
         )
         shutil.copytree(template, repo / "configs" / "agent_output_template")
         options = load_worker_options(experiment, repo_root=repo)
@@ -1533,7 +1533,6 @@ def test_a_readme_edit_stops_a_new_session_and_not_one_already_seeded(
             options,
             ledger=ExperimentLedger(options.experiment.ledger_path),
             store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
-            ref_store=AgentRefStore(options.experiment_dir),
             llm=ScriptedLLM([]),
         )
         return repo, build.pipeline

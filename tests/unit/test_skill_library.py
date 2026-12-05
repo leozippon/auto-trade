@@ -36,7 +36,7 @@ from autotrade.pipelines.skills import (
     validate_skills_tree,
 )
 from autotrade.pipelines.worker import load_worker_options
-from tests.unit.support.synthetic_experiment import daily_experiment
+from tests.unit.support.synthetic_experiment import make_experiment
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = REPO_ROOT / SKILL_LIBRARY_PATH
@@ -249,8 +249,9 @@ def test_a_session_can_neither_rewrite_nor_delete_mounted_memory(
     ).ok
 
 
-def test_the_run_config_carries_the_mode(tmp_path: Path) -> None:
-    repo, experiment = daily_experiment(tmp_path)
+def test_the_run_config_carries_the_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+    repo, experiment = make_experiment(tmp_path)
     params_path = experiment / "hitl" / "params.json"
     params = json.loads(params_path.read_text(encoding="utf-8"))
 

@@ -71,9 +71,7 @@ GEOMETRY = TEST_GEOMETRY
 PARAMS: dict[str, object] = {
     **GEOMETRY.to_record(),
     "strategy_path": "configs/agent_output_template/main.py",
-    "data_backend": "pit",
     "execution_mode": "sandbox",
-    "developer_mode": "llm",
     "strategy_period": "day",
     "inference_time": "08:30",
     # No fundamentals: opening the Paper account of an experiment that reads them asks

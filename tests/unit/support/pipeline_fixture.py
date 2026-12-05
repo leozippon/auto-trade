@@ -1,5 +1,6 @@
 """Canned snapshots and evaluation results that stand in for the PIT backend
-in the experiment pipeline tests."""
+in the experiment pipeline tests, behind the interface the pipeline declares
+(``config.SnapshotProvider``, ``config.EvaluationBackend``)."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.replay.null_control import BASELINE_DRAWS
 from autotrade.pipelines.calendar import ResearchGeometry
 from autotrade.pipelines.config import (
@@ -43,6 +45,7 @@ class Snapshots:
     """Bundles named after what was asked for, with every request logged."""
 
     def __init__(self) -> None:
+        self.config = SnapshotConfig()
         self.prepared: list[tuple[str, str, str, datetime]] = []
         self.decisions: list[datetime] = []
 
@@ -61,6 +64,25 @@ class Snapshots:
             decision_ref=f"decision/{decision_time:%Y%m%d}",
             replay_ref="",
         )
+
+
+class CannedBackend:
+    """The rest of ``config.EvaluationBackend`` for an evaluator whose replays
+    are canned: its results are read from no release, so no as-of state is
+    prebuilt for them, and its null control is one fixed block."""
+
+    def require_prebuilt_asof_state(self, request) -> None:
+        return None
+
+    def null_control(self, result_ref, *, start, end, profile, schedule, seed, step=None):
+        return {
+            "k": 500,
+            "seed": seed,
+            "matched": "circ_mv_decile",
+            "observed_excess": 0.01,
+            "excess_percentile": 0.62,
+            "rejects_mean": 1.0,
+        }
 
 
 def _write_result(directory: Path, days: list[str], *, alpha: float, seed: int) -> EvaluationResult:

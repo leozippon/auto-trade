@@ -45,6 +45,7 @@ from tests.unit.support.pipeline_fixture import (
     DAYS,
     GEOMETRY,
     RELEASE_END,
+    CannedBackend,
     Snapshots,
     _write_result,
 )
@@ -92,7 +93,7 @@ def _source(seed: int, *, swaps: int = 4, heads: int = 2, fit: bool = True) -> s
     return (FIT if fit else NO_FIT).format(seed=seed, swaps=swaps, heads=heads)
 
 
-class SeedEvaluator:
+class SeedEvaluator(CannedBackend):
     """A result whose random baseline is the replay's market and size
     exposure, so the active series is the seed's daily ``alpha`` plus noise."""
 

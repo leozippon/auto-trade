@@ -133,7 +133,6 @@ _PRIVATE_PARAMS = {
     "fundamental_events_status",
     "experiments_root",
     "work_root",
-    "llm_env_file",
 }
 # Replay result modes a style sidecar may carry: research and forward replays.
 _RESULT_MODES = frozenset({RESEARCH_PHASE, FORWARD_PHASE})

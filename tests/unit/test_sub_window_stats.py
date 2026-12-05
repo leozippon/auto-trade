@@ -13,17 +13,17 @@ and an absent benchmark stays absent instead of becoming zero.
 from __future__ import annotations
 
 import json
-import shutil
-import tempfile
 import unittest
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from autotrade.environment.artifacts import ArtifactRevision
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.broker_core import BOARDS
 from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
+from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.replay.stats import (
     ReplayResult,
     attach_sub_window_benchmark,
@@ -34,8 +34,13 @@ from autotrade.environment.replay.stats import (
 )
 from autotrade.environment.strategy import StrategySchedule
 from autotrade.pipelines.calendar import ResearchGeometry
-from autotrade.pipelines.config import ReplaySpan, SnapshotBundle, research_span
-from autotrade.pipelines.local_backend import LocalDailyEvaluationBackend
+from autotrade.pipelines.config import research_span
+from autotrade.pipelines.pit_backend import PITDailyEvaluationBackend
+from tests.unit.support import synthetic_experiment
+from tests.unit.support.synthetic_experiment import (
+    SyntheticPITProvider,
+    research_year_spans,
+)
 
 # Two research years laid out from July, opened at 1000 and closed at 900. The
 # first round-trips to its opening equity (up 10%, back down); the second spikes
@@ -515,83 +520,58 @@ IDLE_STRATEGY = """def generate_orders(context):
 """
 
 
-class SubWindowRequestTest(unittest.TestCase):
-    """The years travel from the span request through the backend into stats.
+@pytest.fixture(scope="module")
+def sub_windows(tmp_path_factory: pytest.TempPathFactory):
+    """The sub-window rows of one replay of an idle strategy over the synthetic
+    release's two research years, through the PIT backend; ``**window``
+    truncates the replay."""
 
-    The statistics cannot see the geometry; the only thing that can tell them
-    what years to divide a replay by is the request the backend is handed.
-    """
-
-    GEOMETRY = ResearchGeometry(
-        research_start="20150801",
-        research_end="20170731",
-        forward_end="20180731",
-        heldout_end="20181031",
+    root = tmp_path_factory.mktemp("sub_window_stats")
+    years = research_year_spans(SyntheticPITProvider(experiment_dir=root, config=SnapshotConfig()))
+    strategy = root / "strategy"
+    strategy.mkdir()
+    (strategy / "main.py").write_text(IDLE_STRATEGY, encoding="utf-8")
+    backend = PITDailyEvaluationBackend(
+        root / "results", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX
     )
 
-    def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="sub_window_stats_"))
-        self.addCleanup(shutil.rmtree, self.root, True)
-        days = _trading_days(self.GEOMETRY.research_start, self.GEOMETRY.research_end)
-        daily = self.root / "daily.parquet"
-        pd.DataFrame(
-            {
-                "trade_date": days,
-                "symbol": ["000001.SZ"] * len(days),
-                "open": [10.0] * len(days),
-                "close": [10.5] * len(days),
-                "pre_close": [10.5] * len(days),
-            }
-        ).to_parquet(daily, index=False)
-        strategy = self.root / "strategy"
-        strategy.mkdir()
-        (strategy / "main.py").write_text(IDLE_STRATEGY, encoding="utf-8")
-        self.revision = ArtifactRevision("r1", strategy, None)
-        snapshot = SnapshotBundle("snap", str(daily), str(daily))
-        self.years = tuple(
-            ReplaySpan(slot.label, "valid", slot.start, slot.end, snapshot)
-            for slot in self.GEOMETRY.research_years
-        )
-        self.backend = LocalDailyEvaluationBackend(
-            daily,
-            self.root / "results",
-            execution_mode="trusted",
-            benchmark_index=DEFAULT_BENCHMARK_INDEX,
-        )
-
-    def evaluate(self, **kwargs: object) -> list[dict[str, object]]:
-        span = research_span(self.years, "full")
-        result = self.backend.evaluate(
-            span.request(
-                self.revision,
-                schedule=StrategySchedule("day", "09:00"),
+    def evaluate(**window: object) -> list[dict[str, object]]:
+        result = backend.evaluate(
+            research_span(years, "full").request(
+                ArtifactRevision("r1", strategy, None),
+                schedule=StrategySchedule(),
                 broker_profile=BrokerProfile(initial_cash=100_000, permitted_boards=BOARDS),
             ),
-            **kwargs,  # type: ignore[arg-type]
+            **window,  # type: ignore[arg-type]
         )
         record = json.loads(Path(result.result_ref).read_text(encoding="utf-8"))
         return record["stats"]["sub_windows"]
 
-    def test_the_research_years_reach_the_stats_through_the_request(self) -> None:
-        rows = self.evaluate()
-        self.assertEqual(
-            [row["label"] for row in rows],
-            [
-                f"{slot.start[:6]}-{slot.end[:6]}"
-                for slot in self.GEOMETRY.research_years
-            ],
-        )
-        self.assertEqual([row["kind"] for row in rows], ["research_year"] * 2)
-        self.assertEqual([row["partial"] for row in rows], [False, False])
+    return evaluate
 
-    def test_a_truncated_probe_keeps_the_year_it_was_cut_from(self) -> None:
-        second = self.GEOMETRY.research_years[1]
-        rows = self.evaluate(max_days=5, start_day="20160901")
-        [row] = rows
-        self.assertEqual(row["label"], f"{second.start[:6]}-{second.end[:6]}")
-        self.assertTrue(row["partial"])
-        self.assertEqual(row["start"], "20160901")
-        self.assertLessEqual(row["end"], second.end)
+
+# The years travel from the span request through the backend into stats: the
+# statistics cannot see the geometry, so the only thing that can tell them what
+# years to divide a replay by is the request the backend is handed.
+SYNTHETIC_YEARS = ResearchGeometry(**synthetic_experiment.GEOMETRY).research_years
+
+
+def test_the_research_years_reach_the_stats_through_the_request(sub_windows) -> None:
+    rows = sub_windows()
+    assert [row["label"] for row in rows] == [
+        f"{slot.start[:6]}-{slot.end[:6]}" for slot in SYNTHETIC_YEARS
+    ]
+    assert [row["kind"] for row in rows] == ["research_year"] * 2
+    assert [row["partial"] for row in rows] == [False, False]
+
+
+def test_a_truncated_probe_keeps_the_year_it_was_cut_from(sub_windows) -> None:
+    second = SYNTHETIC_YEARS[1]
+    [row] = sub_windows(max_days=5, start_day="20230901")
+    assert row["label"] == f"{second.start[:6]}-{second.end[:6]}"
+    assert row["partial"] is True
+    assert row["start"] == "20230901"
+    assert row["end"] <= second.end
 
 
 class WindowActivityTest(unittest.TestCase):
