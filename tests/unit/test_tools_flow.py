@@ -635,6 +635,19 @@ class StructuredSearchToolTest(unittest.TestCase):
                 for retired in ("head_limit", "total_lower_bound", "total_known", "num_files"):
                     self.assertNotIn(retired, record)
 
+    def test_a_grep_glob_does_not_surface_hidden_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths, _roots, registry = self._tools(Path(tmp))
+            (paths.workspace / "alpha.txt").write_text("alpha\n", encoding="utf-8")
+            (paths.workspace / ".hidden.txt").write_text("alpha\n", encoding="utf-8")
+            (paths.workspace / ".cache").mkdir()
+            (paths.workspace / ".cache" / "notes.txt").write_text("alpha\n", encoding="utf-8")
+            for glob in ("*", "*.txt", "**/*"):
+                found = registry.invoke(
+                    "grep", {"pattern": "alpha", "root": "workspace", "glob": glob}
+                ).value
+                self.assertEqual(found["filenames"], ["workspace/alpha.txt"], glob)
+
     def test_search_roots_are_an_enum_and_traversal_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths, roots, registry = self._tools(Path(tmp))
