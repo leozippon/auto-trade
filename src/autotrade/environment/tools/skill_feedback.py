@@ -3,11 +3,9 @@
 Mounted skills are read-only advice carried in from the curated library. A
 session that measures something the entry denies has no way to say so: it
 cannot edit the mount, and the finding dies in the trace.
-``skill_feedback`` is that return path, and it is deliberately negative only —
-the channel it replaces also let a session endorse an entry, and of its 651
-calls 522 endorsed one, 3 said "outdated" and 0 said "wrong", which is not a
-signal. Silence means the entry was used without contradiction; there is no
-verdict to file for that.
+``skill_feedback`` is that return path, and it is deliberately negative only:
+an endorsement is not a signal. Silence means the entry was used without
+contradiction; there is no verdict to file for that.
 
 So a call has to cost something: it names one mounted entry, claims it is
 ``outdated`` or ``wrong``, and carries evidence long enough to say what was

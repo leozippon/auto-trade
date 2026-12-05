@@ -292,12 +292,11 @@ def estimate_chat_request_tokens(
     """Estimate an OpenAI-compatible chat prompt with bounded safety guards.
 
     The host environment deliberately has no model-tokenizer dependency.  The
-    estimate includes tool schemas (unlike the older history-only heuristic),
-    counts each non-ASCII code point as at least one token, and uses three ASCII
-    characters per token for ordinary prose/code. Long contiguous or
-    whitespace-wrapped alphanumeric/base-encoding-like regions are opaque to
-    that heuristic and are therefore charged near worst case at one character
-    per token. Provider-side tokenization remains authoritative.
+    estimate includes tool schemas, counts each non-ASCII code point as at least
+    one token, and uses three ASCII characters per token for ordinary
+    prose/code. Long contiguous or whitespace-wrapped
+    alphanumeric/base-encoding-like regions are opaque to that heuristic and
+    are therefore charged near worst case at one character per token. Provider-side tokenization remains authoritative.
     """
 
     message_records = [message.to_record() for message in messages]

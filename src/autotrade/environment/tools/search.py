@@ -4,14 +4,10 @@ These tools borrow the useful parts of Claude Code's Grep/Glob design without
 opening a general host filesystem search surface. They only read allowlisted
 sandbox roots and return paginated, budgeted observations.
 
-Deliberately retained although upstream agent CLIs moved to shell-only search
-(Codex never shipped model-facing file-search tools; Claude Code has since
-deprecated its Glob/Grep tools while keeping Read): under this framework's
-bounded main-conversation context they are load-bearing — bounded paginated
-observations, locator summaries that survive tool-result clearing, and the only
-concurrency-safe calls the runner may parallelize within a turn (shell is
-serialized by design). Shell `rg` stays available for pipelines; the overlap
-is a budget/parallelism boundary, not redundancy.
+Shell ``rg`` stays available for pipelines; these tools add what the bounded
+conversation needs: paginated observations, locator summaries that survive
+tool-result clearing, and calls the runner may run in parallel within a turn
+(shell is serialized).
 
 The read-only roots reach beyond the writable workspace on purpose: the Agent
 authors against PIT decision inputs and inherited artifacts, so it must be
