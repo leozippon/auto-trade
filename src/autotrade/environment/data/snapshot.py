@@ -2173,10 +2173,10 @@ class SnapshotBuilder:
 
         Building from the current L partition alone would drop names delisted
         later than the decision day and inject survivorship bias. Point-in-time
-        columns: ``name`` is the name in force at the decision day (from
-        namechange — the current stock_basic name may be a future rename), and
-        ``delist_date`` is dropped after filtering — every survivor's delisting
-        is after the decision day, i.e. future information.
+        columns: ``name`` is the name in force at the decision day
+        (``names_as_of``), and ``delist_date`` is dropped after filtering --
+        every survivor's delisting is after the decision day, i.e. future
+        information.
         """
         day = decision_time.strftime("%Y%m%d")
         frames = []
@@ -2197,29 +2197,12 @@ class SnapshotBuilder:
             delist = universe["delist_date"].fillna("").astype(str)
             universe = universe[(delist == "") | (delist == "None") | (delist > day)]
             universe = universe.drop(columns=["delist_date"])
-        universe = universe.merge(self._names_as_of(decision_time), on="ts_code", how="left")
+        names = names_as_of(pd.read_parquet(self.raw_dir / "namechange" / "namechange.parquet"), day)
+        universe = universe.merge(names[["ts_code", "name"]], on="ts_code", how="left")
         if config.include_industry:
             industry = self._industry_membership(decision_time.strftime("%Y%m%d"))
             universe = universe.merge(industry, on="ts_code", how="left")
         return universe.reset_index(drop=True)
-
-    def _names_as_of(self, decision_time: datetime) -> pd.DataFrame:
-        """``ts_code -> name`` in force at the decision day (announced by then).
-
-        The namechange dataset carries every code's listing name, so a null
-        merge result is a genuine data gap, not a normal case; the current
-        stock_basic name is never used as a fallback — it may be a rename the
-        market had not seen at the decision day."""
-        path = self.raw_dir / "namechange" / "namechange.parquet"
-        if not path.exists():
-            raise FileNotFoundError(f"namechange dataset required for as-of universe names: {path}")
-        names = pd.read_parquet(path)
-        day = decision_time.strftime("%Y%m%d")
-        if "ann_date" in names.columns:
-            names = names[names["ann_date"].astype(str).str.strip().le(day) | names["ann_date"].isna()]
-        names = names[names["start_date"].astype(str) <= day]
-        names = names.sort_values("start_date").drop_duplicates("ts_code", keep="last")
-        return names[["ts_code", "name"]]
 
     def _industry_membership(self, decision_day: str) -> pd.DataFrame:
         """As-of SW level-1 membership: in_date <= decision day < out_date.
@@ -2389,6 +2372,20 @@ def _require_event_months(
             "today; a month before that start_date needs the job's start_date moved "
             "to it first."
         )
+
+
+def names_as_of(namechange: pd.DataFrame, day: str | pd.Series) -> pd.DataFrame:
+    """The ``namechange`` row of each code in force on ``day`` (``YYYYMMDD``,
+    or a Series giving each row its own day): of its rows announced and
+    started by that day, the one that started last. A row without an
+    announcement date counts from its start.
+
+    namechange carries every code's listing name, so a code without a row is
+    a data gap; the current stock_basic name is never a fallback, as it may be
+    a rename the market had not seen on the day."""
+    announced = namechange["ann_date"].isna() | namechange["ann_date"].astype(str).str.strip().le(day)
+    rows = namechange[announced & namechange["start_date"].astype(str).le(day)]
+    return rows.sort_values("start_date", kind="stable").drop_duplicates("ts_code", keep="last")
 
 
 def _membership_as_of(merged: pd.DataFrame, decision_day: str) -> pd.DataFrame:

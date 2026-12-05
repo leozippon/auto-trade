@@ -5,8 +5,8 @@ Read host-side from the raw lake and never shown to a strategy:
 
 - ``stock_basic`` (``list_status=D``) dates each delisted code's delisting;
 - ``namechange`` gives the name in force on a day, read as a decision view
-  reads it (``snapshot.SnapshotBuilder._names_as_of``): of the rows started and
-  announced by that day, the one that started last.
+  reads it (``snapshot.names_as_of``): of the rows started and announced by
+  that day, the one that started last.
 
 A position still held on its delisting date is settled at that session's open:
 at zero for a forced delisting, at its last close for any other (a merger,
@@ -29,12 +29,13 @@ period from the later of its start and its announcement.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
 
 import pandas as pd
+
+from autotrade.environment.data.snapshot import names_as_of
 
 # ``namechange.change_reason`` of a delisting consolidation period's name.
 CONSOLIDATION_REASON = "退市整理期"
@@ -59,8 +60,6 @@ ANNOUNCED: Mapping[str, bool] = {
     "600680.SH": False,  # *ST上普, 2019-05-23: voluntary delisting by shareholder resolution, cash option
     "603963.SH": True,  # *ST大药, 2025-03-21: forced, market value below 500 million CNY for 20 days
 }
-
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -90,17 +89,12 @@ class Delisting:
 class DelistingTable:
     """Every delisting of the lake, and the names that tell a consolidation period."""
 
-    def __init__(
-        self,
-        delistings: Mapping[str, Delisting],
-        names: Mapping[str, Sequence[tuple[str, bool]]],
-    ) -> None:
-        """``names`` maps each code that ever had a consolidation-period name
-        to its names in start order, each as (the day it is public from,
-        whether it is the consolidation period's name)."""
+    def __init__(self, delistings: Mapping[str, Delisting], names: pd.DataFrame) -> None:
+        """``names`` is the ``namechange`` history of every code that ever
+        had a consolidation-period name."""
 
         self._delistings = dict(delistings)
-        self._names = {symbol: tuple(rows) for symbol, rows in names.items()}
+        self._names = names
         self._consolidating: dict[str, frozenset[str]] = {}
 
     @classmethod
@@ -126,45 +120,34 @@ class DelistingTable:
                 raise ValueError(f"stock_basic lists {symbol} as delisted without a valid delist_date: {value!r}")
             if dates.setdefault(symbol, day) != day:
                 raise ValueError(f"stock_basic lists {symbol} as delisted on {dates[symbol]} and on {day}")
-        consolidation = set(namechange.loc[namechange["change_reason"] == CONSOLIDATION_REASON, "ts_code"].astype(str))
-        rows = namechange[namechange["ts_code"].astype(str).isin(set(dates) | consolidation)]
-        # Each code's names in start order (ties in file order), each as the
-        # day it is public from, the name, and whether it is a consolidation
-        # period's name.
-        history: dict[str, list[tuple[str, str, str, bool]]] = {}
-        for symbol, name, start, announced, reason in zip(
-            rows["ts_code"].astype(str),
-            rows["name"],
-            rows["start_date"],
-            rows["ann_date"],
-            rows["change_reason"],
-            strict=True,
-        ):
-            first = _day(start)
-            if first is None:
-                raise ValueError(f"namechange has a name of {symbol} without a valid start_date: {start!r}")
-            history.setdefault(symbol, []).append(
-                (first, max(first, _day(announced) or first), str(name), reason == CONSOLIDATION_REASON)
-            )
-        names: dict[str, tuple[tuple[str, tuple[str, bool]], ...]] = {}
-        for symbol, entries in history.items():
-            entries.sort(key=lambda entry: entry[0])
-            names[symbol] = tuple((public, (name, flag)) for _start, public, name, flag in entries)
+        codes = namechange["ts_code"].astype(str)
+        wound_up_codes = set(codes[namechange["change_reason"] == CONSOLIDATION_REASON])
+        relevant = codes.isin(dates.keys() | wound_up_codes)
+        undated = relevant & ~namechange["start_date"].astype(str).str.fullmatch(r"\d{8}")
+        if undated.any():
+            raise ValueError(f"namechange has names without a valid start_date: {sorted(set(codes[undated]))}")
+
+        def on_delisting(rows: pd.DataFrame) -> dict[str, str]:
+            """The name of each code of ``rows`` in force on its delisting date."""
+            current = names_as_of(rows, rows["ts_code"].astype(str).map(dates))
+            return dict(zip(current["ts_code"].astype(str), current["name"].astype(str), strict=True))
+
+        delisted_rows = namechange[codes.isin(dates.keys())]
+        named = on_delisting(delisted_rows)
+        # A consolidation-period name public by the delisting date is the one
+        # in force then among the code's consolidation names alone.
+        wound_up = on_delisting(delisted_rows[delisted_rows["change_reason"] == CONSOLIDATION_REASON])
         delistings = {}
         for symbol, day in dates.items():
-            entries = names.get(symbol, ())
-            name = _in_force(entries, day)
-            if any(flag and public <= day for public, (_name, flag) in entries):
+            name = named.get(symbol)
+            if symbol in wound_up:
                 forced: bool | None = True
-            elif name is not None and not any(mark in name[0] for mark in DISTRESS_MARKS):
+            elif name is not None and not any(mark in name for mark in DISTRESS_MARKS):
                 forced = False
             else:
                 forced = ANNOUNCED.get(symbol)
             delistings[symbol] = Delisting(symbol, day, forced)
-        return cls(
-            delistings,
-            {symbol: tuple((public, flag) for public, (_name, flag) in names[symbol]) for symbol in consolidation},
-        )
+        return cls(delistings, namechange[codes.isin(wound_up_codes)])
 
     def delisting(self, symbol: str, day: str) -> Delisting | None:
         """``symbol``'s delisting when it is dated on or before ``day``."""
@@ -177,25 +160,14 @@ class DelistingTable:
 
         codes = self._consolidating.get(day)
         if codes is None:
+            current = names_as_of(self._names, day)
             codes = frozenset(
                 symbol
-                for symbol, names in self._names.items()
-                if _in_force(names, day) and self.delisting(symbol, day) is None
+                for symbol in current.loc[current["change_reason"] == CONSOLIDATION_REASON, "ts_code"].astype(str)
+                if self.delisting(symbol, day) is None
             )
             self._consolidating[day] = codes
         return codes
-
-
-def _in_force(names: Sequence[tuple[str, T]], day: str) -> T | None:
-    """Of ``names`` (in start order, each with the day it is public from),
-    the last one public by ``day``: the name in force, as a decision view
-    reads it. None before the first."""
-
-    current = None
-    for public, name in names:
-        if public <= day:
-            current = name
-    return current
 
 
 def _day(value: object) -> str | None:
