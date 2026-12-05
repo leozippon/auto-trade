@@ -51,6 +51,7 @@ from autotrade.pipelines.worker import (
     resolve_worker_options,
     strategy_sandbox_from_spec,
 )
+from autotrade.webui.manager import ExperimentManager
 from autotrade.webui.server import create_app
 from tests.unit.support.acceptance_fixture import CREATE_RULES, NO_SEED
 from tests.unit.support.fixtures_sandbox import real_docker
@@ -423,7 +424,7 @@ def test_a_pinned_session_mounts_only_its_generation_and_refuses_one_the_store_l
 
 
 def _create(client: TestClient, experiment_id: str, **params: object):
-    with stubbed_gpu_probe():
+    with stubbed_gpu_probe(), patch.object(ExperimentManager, "start_worker", return_value={}):
         return client.post(
             "/api/experiments",
             json={"params": {"experiment_id": experiment_id, **DEFAULT_RESEARCH_GEOMETRY.to_record(), **CREATE_RULES, **NO_SEED, **params}},
