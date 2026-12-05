@@ -1734,9 +1734,6 @@ const node = (tag) => ({
   addEventListener() {}, setAttribute(key, value) { this.attrs[key] = value; },
 });
 const document = { createElement: node, createTextNode: (text) => ({ nodeType: 3, text }) };
-// The router's listeners sit between dataTable and the next function.
-const window = { addEventListener() {} };
-const route = null;
 const equityChart = () => null;
 const fmtAmount = String;
 """,

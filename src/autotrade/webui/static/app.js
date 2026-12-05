@@ -309,6 +309,8 @@ function refreshCharts() {
   new ResizeObserver(sync).observe(bar);
 })();
 
+/* ---------------- utilities ---------------- */
+
 /* Pipeline step keys (research, registered, forward, heldout, readout) travel in
    the hash as they are. */
 function stepKeyToUrl(key) {
@@ -400,23 +402,6 @@ function fmtAge(totalSeconds) {
   if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
   return `${Math.floor(seconds / 86400)} 天`;
 }
-
-/* A session's status word and its run time: the recorded wall time once it
-   has one, a clock from its start while it is the current injectable session
-   (ticked with the experiment page's other clocks, armDetailClocks). */
-function sessionDurationNode(detail, session, prefix = "", className = "") {
-  const fixed = (session.record || {}).run_wall_seconds;
-  const status = detail.status || {};
-  const time =
-    Number.isFinite(fixed) && fixed >= 0
-      ? fmtDuration(fixed)
-      : detail.injectable && status.session_key === session.key
-        ? elapsedClockNode(status.session_started_at, "", "")
-        : null;
-  return el("span", { class: className }, prefix, prefix && time ? " · " : null, time);
-}
-
-/* ---------------- utilities ---------------- */
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -639,6 +624,172 @@ function escapeHtml(text) {
         ch
       ],
   );
+}
+
+/* Two decimals with thousands separators: the cent resolution the Paper orders
+   sheet prints (paper/orders.py `_money`, `_price`). */
+const CENTS_FMT = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/* A money amount: 万 and 亿 abbreviate the large ones, anything below ¥10,000
+   keeps its cents, and a missing one is "—", never ¥0.00. Never used for a
+   per-share price, which is fmtPrice. */
+function fmtAmount(value) {
+  const n = Number(value);
+  if (value === null || value === undefined || !Number.isFinite(n)) return "—";
+  if (Math.abs(n) >= 1e8) return `¥${(n / 1e8).toFixed(2)}亿`;
+  if (Math.abs(n) >= 1e4) return `¥${(n / 1e4).toFixed(1)}万`;
+  return `¥${CENTS_FMT.format(n)}`;
+}
+
+/* A per-share price, whatever its size; "—" when the value is missing. */
+function fmtPrice(value) {
+  const number = Number(value);
+  return value === null || value === undefined || !Number.isFinite(number)
+    ? "—"
+    : CENTS_FMT.format(number);
+}
+
+function fmtPValue(value) {
+  return Number.isFinite(value) ? value.toFixed(3) : "—";
+}
+
+function fmtSignificant(value) {
+  return value === true ? "是" : value === false ? "否" : "—";
+}
+
+/* An annualised share with its unit; a dash alone where the record states none. */
+function fmtPctPerYear(value) {
+  const text = fmtPct(value);
+  return text === "—" ? text : `${text}/年`;
+}
+
+/* How far the experiment has walked through its validation period: the steps
+   its validation record holds (none before the first test) out of the steps
+   the period tiles into (`validation_steps`). The one figure the card shows as
+   done over total, because the progress is the figure. */
+function fmtSteps(steps, total) {
+  return `${steps ?? 0} / ${total}`;
+}
+
+function fmtBytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes)) return "—";
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+/* Tiles for the figures that exist. A figure the ledger does not carry has no
+   tile at all, so a card never draws a dash where no measurement was made. */
+function presentTiles(specs) {
+  return specs
+    .filter((spec) => spec.value !== null && spec.value !== undefined)
+    .map((spec) => ({
+      label: spec.label,
+      value: spec.fmt(spec.value),
+      cls: spec.signed ? signCls(spec.value) : "",
+      title: spec.title || null,
+    }));
+}
+
+/* Stat tiles: label + semibold value (proportional figures). */
+function statTilesRow(tiles) {
+  return el(
+    "div",
+    { class: "tiles" },
+    ...tiles.map((tile) =>
+      el(
+        "div",
+        { class: "tile", title: tile.title || null },
+        el("div", { class: "tile-label" }, tile.label),
+        el("div", { class: `tile-value ${tile.cls || ""}` }, tile.value),
+      ),
+    ),
+  );
+}
+
+/* A panel's title row: the title, then its badges, notes and actions. */
+function panelHead(title, ...extras) {
+  return el("div", { class: "panel-head" }, el("h4", {}, title), ...extras);
+}
+
+/* A labelled fact as a chip, and a row of the chips that exist: a figure the
+   record does not carry is not a chip at all. */
+function chip(text, title) {
+  return el("span", { class: "stat-chip", title: title || null }, text);
+}
+
+function chipsRow(chips) {
+  const present = chips.filter(Boolean);
+  return present.length ? el("div", { class: "stats-chips section-gap" }, ...present) : null;
+}
+
+/* Every data table. A column marked `num` aligns its header and cells right in
+   tabular digits and every other column reads left, so alignment is decided
+   once per column. The box scrolls sideways instead of the page; `box` adds
+   classes to it ("limit" caps a long list's height). A cell is a value, a node
+   or an array of them, or {value, cls, title} to add a class or a tooltip. */
+function dataTable(columns, rows, { fit = false, box = "" } = {}) {
+  const align = (column) => (column.num ? "num" : "");
+  return el(
+    "div",
+    { class: `table-box ${box}`.trim() },
+    el(
+      "table",
+      { class: fit ? "data fit" : "data" },
+      el(
+        "tr",
+        {},
+        ...columns.map((column) =>
+          el(
+            "th",
+            { class: align(column), title: column.title || null },
+            column.label,
+          ),
+        ),
+      ),
+      ...rows.map((cells) =>
+        el(
+          "tr",
+          {},
+          ...cells.map((cell, index) => {
+            const spec =
+              cell !== null &&
+              typeof cell === "object" &&
+              !cell.nodeType &&
+              !Array.isArray(cell)
+                ? cell
+                : { value: cell };
+            return el(
+              "td",
+              {
+                class: `${align(columns[index])} ${spec.cls || ""}`.trim(),
+                title: spec.title || null,
+              },
+              spec.value ?? "—",
+            );
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+function kvRow(key, value) {
+  return el("tr", {}, el("td", {}, key), el("td", {}, value));
+}
+
+function lazyDetails(summaryText, build, key) {
+  const details = el("details", {}, el("summary", {}, summaryText));
+  if (key) details.dataset.key = key;
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.__filled) {
+      details.__filled = true;
+      details.append(build());
+    }
+  });
+  return details;
 }
 
 /* ---------------- charts ----------------
@@ -1238,32 +1389,6 @@ function barPath(x, zeroY, valueY, w) {
   return `M${x},${zeroY} L${x + w},${zeroY} L${x + w},${y - r} Q${x + w},${y} ${x + w - r},${y} L${x + r},${y} Q${x},${y} ${x},${y - r} Z`;
 }
 
-/* Two decimals with thousands separators: the cent resolution the Paper orders
-   sheet prints (paper/orders.py `_money`, `_price`). */
-const CENTS_FMT = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-/* A money amount: 万 and 亿 abbreviate the large ones, anything below ¥10,000
-   keeps its cents, and a missing one is "—", never ¥0.00. Never used for a
-   per-share price, which is fmtPrice. */
-function fmtAmount(value) {
-  const n = Number(value);
-  if (value === null || value === undefined || !Number.isFinite(n)) return "—";
-  if (Math.abs(n) >= 1e8) return `¥${(n / 1e8).toFixed(2)}亿`;
-  if (Math.abs(n) >= 1e4) return `¥${(n / 1e4).toFixed(1)}万`;
-  return `¥${CENTS_FMT.format(n)}`;
-}
-
-/* A per-share price, whatever its size; "—" when the value is missing. */
-function fmtPrice(value) {
-  const number = Number(value);
-  return value === null || value === undefined || !Number.isFinite(number)
-    ? "—"
-    : CENTS_FMT.format(number);
-}
-
 /* Single-series bar chart (no legend needed for one series); direct value
    labels when the set is small, tooltips always. */
 function singleSeriesBarChart(
@@ -1344,40 +1469,6 @@ function singleSeriesBarChart(
   wrap.__rerender = () =>
     singleSeriesBarChart(rows, { width: requestedWidth, height, fmt });
   return bindChartTips(wrap);
-}
-
-/* Tiles for the figures that exist. A figure the ledger does not carry has no
-   tile at all, so a card never draws a dash where no measurement was made. */
-function presentTiles(specs) {
-  return specs
-    .filter((spec) => spec.value !== null && spec.value !== undefined)
-    .map((spec) => ({
-      label: spec.label,
-      value: spec.fmt(spec.value),
-      cls: spec.signed ? signCls(spec.value) : "",
-      title: spec.title || null,
-    }));
-}
-
-/* Stat tiles: label + semibold value (proportional figures). */
-function statTilesRow(tiles) {
-  return el(
-    "div",
-    { class: "tiles" },
-    ...tiles.map((tile) =>
-      el(
-        "div",
-        { class: "tile", title: tile.title || null },
-        el("div", { class: "tile-label" }, tile.label),
-        el("div", { class: `tile-value ${tile.cls || ""}` }, tile.value),
-      ),
-    ),
-  );
-}
-
-/* A panel's title row: the title, then its badges, notes and actions. */
-function panelHead(title, ...extras) {
-  return el("div", { class: "panel-head" }, el("h4", {}, title), ...extras);
 }
 
 /* ---------------- graphical primitives ----------------
@@ -1541,17 +1632,6 @@ function replaySpanBar(replay, focus, opts) {
   return spanBar(replay.start, replay.replay_end, segments, ticks, opts);
 }
 
-/* A labelled fact as a chip, and a row of the chips that exist: a figure the
-   record does not carry is not a chip at all. */
-function chip(text, title) {
-  return el("span", { class: "stat-chip", title: title || null }, text);
-}
-
-function chipsRow(chips) {
-  const present = chips.filter(Boolean);
-  return present.length ? el("div", { class: "stats-chips section-gap" }, ...present) : null;
-}
-
 /* Criteria as one line each: a pass or fail mark, the criterion, the measured
    value and the threshold it is held to. `ok: null` is an unmeasured one. A
    row whose rule is not readable from its own three cells carries it in
@@ -1590,57 +1670,6 @@ function weightCell(weight, largest) {
       fmtPct(weight, 1),
     ),
   };
-}
-
-/* Every data table. A column marked `num` aligns its header and cells right in
-   tabular digits and every other column reads left, so alignment is decided
-   once per column. The box scrolls sideways instead of the page; `box` adds
-   classes to it ("limit" caps a long list's height). A cell is a value, a node
-   or an array of them, or {value, cls, title} to add a class or a tooltip. */
-function dataTable(columns, rows, { fit = false, box = "" } = {}) {
-  const align = (column) => (column.num ? "num" : "");
-  return el(
-    "div",
-    { class: `table-box ${box}`.trim() },
-    el(
-      "table",
-      { class: fit ? "data fit" : "data" },
-      el(
-        "tr",
-        {},
-        ...columns.map((column) =>
-          el(
-            "th",
-            { class: align(column), title: column.title || null },
-            column.label,
-          ),
-        ),
-      ),
-      ...rows.map((cells) =>
-        el(
-          "tr",
-          {},
-          ...cells.map((cell, index) => {
-            const spec =
-              cell !== null &&
-              typeof cell === "object" &&
-              !cell.nodeType &&
-              !Array.isArray(cell)
-                ? cell
-                : { value: cell };
-            return el(
-              "td",
-              {
-                class: `${align(columns[index])} ${spec.cls || ""}`.trim(),
-                title: spec.title || null,
-              },
-              spec.value ?? "—",
-            );
-          }),
-        ),
-      ),
-    ),
-  );
 }
 
 /* ---------------- router ---------------- */
@@ -2241,28 +2270,6 @@ function accountTiles(name, slice, cash) {
   return tiles.length
     ? [...tiles, { label: `${name}平均现金占比`, value: fmtCashShare(cash), cls: "", title: CASH_SHARE_TITLE }]
     : tiles;
-}
-
-function fmtPValue(value) {
-  return Number.isFinite(value) ? value.toFixed(3) : "—";
-}
-
-function fmtSignificant(value) {
-  return value === true ? "是" : value === false ? "否" : "—";
-}
-
-/* An annualised share with its unit; a dash alone where the record states none. */
-function fmtPctPerYear(value) {
-  const text = fmtPct(value);
-  return text === "—" ? text : `${text}/年`;
-}
-
-/* How far the experiment has walked through its validation period: the steps
-   its validation record holds (none before the first test) out of the steps
-   the period tiles into (`validation_steps`). The one figure the card shows as
-   done over total, because the progress is the figure. */
-function fmtSteps(steps, total) {
-  return `${steps ?? 0} / ${total}`;
 }
 
 /* The experiment's progress and whatever evidence it already has, six figures
@@ -3066,6 +3073,21 @@ function defaultStepKey(detail, rows) {
   }
   const filled = rows.filter((row) => row.filled);
   return (filled[filled.length - 1] || rows[0] || {}).key;
+}
+
+/* A session's status word and its run time: the recorded wall time once it
+   has one, a clock from its start while it is the current injectable session
+   (ticked with the experiment page's other clocks, armDetailClocks). */
+function sessionDurationNode(detail, session, prefix = "", className = "") {
+  const fixed = (session.record || {}).run_wall_seconds;
+  const status = detail.status || {};
+  const time =
+    Number.isFinite(fixed) && fixed >= 0
+      ? fmtDuration(fixed)
+      : detail.injectable && status.session_key === session.key
+        ? elapsedClockNode(status.session_started_at, "", "")
+        : null;
+  return el("span", { class: className }, prefix, prefix && time ? " · " : null, time);
 }
 
 /* The stepper at full size: one row per step on a vertical rail, the state
@@ -5113,18 +5135,6 @@ function traceReplayNode(experimentId, runId, detail) {
   return wrap;
 }
 
-function lazyDetails(summaryText, build, key) {
-  const details = el("details", {}, el("summary", {}, summaryText));
-  if (key) details.dataset.key = key;
-  details.addEventListener("toggle", () => {
-    if (details.open && !details.__filled) {
-      details.__filled = true;
-      details.append(build());
-    }
-  });
-  return details;
-}
-
 const SUBAGENT_STATUS_LABELS = new Map([
   ["started", "已启动"],
   ["running", "进行中"],
@@ -6068,10 +6078,6 @@ function openStepNodeModal(detail, payload, node) {
   showModal("Step 节点详情", body, buttons);
 }
 
-function kvRow(key, value) {
-  return el("tr", {}, el("td", {}, key), el("td", {}, value));
-}
-
 /* Per-year breakdown of one replay (stats.sub_windows): the same
    figures as the whole window, one row per year. "部分" marks a year the
    window does not span end to end; 超额 is against the experiment's benchmark. */
@@ -6369,12 +6375,6 @@ function ordersNode(experimentId, result) {
    its sessions mount, not what the library holds now. */
 
 let memoryView = null;
-
-function fmtBytes(value) {
-  const bytes = Number(value);
-  if (!Number.isFinite(bytes)) return "—";
-  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
-}
 
 function memoryLibraryPath() {
   const curated = (memoryView && memoryView.payload.curated) || {};
