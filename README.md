@@ -65,11 +65,10 @@ Experiments that belong together are created from a checked-in round file, which
 python scripts/experiments/create_round_<round id>.py 38888 --dry-run
 ```
 
-The same worker can be launched by hand for a headless run, and two smaller entry points exist for narrower work — replaying a single strategy against a daily parquet, and running exactly one research session in isolation to inspect its prompts, traces and artifacts:
+The same worker can be launched by hand for a headless run, and a smaller entry point runs exactly one research session in isolation to inspect its prompts, traces and artifacts:
 
 ```bash
 python scripts/experiments/run_interactive_experiment.py --help
-python scripts/experiments/run_experiment.py --help
 python scripts/experiments/run_audit_session.py --help
 ```
 
