@@ -7694,12 +7694,24 @@ function paperHead(status, payload) {
   );
 }
 
+/* A Paper panel with nothing to draw: its head over the read's error when the
+   book's file is unreadable, else over the empty line. */
+function panelState(head, payload, emptyText = "暂无") {
+  return el(
+    "div",
+    { class: "panel section-gap" },
+    head,
+    payload.state === "unreadable"
+      ? el("div", { class: "hint warn" }, payload.error)
+      : el("div", { class: "empty" }, emptyText),
+  );
+}
+
 /* The Paper verdict the morning run stored (paper/verdict.py), read as
    written: where the book stands, and the reading of its active return. */
 function paperVerdictPanel(payload) {
   const title = "模拟验证";
-  if (payload.state === "unreadable")
-    return el("div", { class: "panel section-gap" }, panelHead(title), el("div", { class: "hint warn" }, payload.error));
+  if (payload.state === "unreadable") return panelState(panelHead(title), payload);
   const verdict = payload.verdict;
   if (!verdict) return null;
   const [badgeState, statusLabel] = VERDICT_STATUS[verdict.status] || ["unknown", verdict.status];
@@ -8063,15 +8075,7 @@ function copyOrdersButton(sheet) {
    order sheet — the same calculation the printed 订单单 reads. */
 function paperSignalPanel(payload, identity) {
   const signal = payload.signal;
-  if (!signal)
-    return el(
-      "div",
-      { class: "panel section-gap" },
-      panelHead("今日信号"),
-      payload.state === "unreadable"
-        ? el("div", { class: "hint warn" }, payload.error)
-        : el("div", { class: "empty" }, "暂无决策"),
-    );
+  if (!signal) return panelState(panelHead("今日信号"), payload, "暂无决策");
   const lastFit = identity.last_fit_date;
   return el(
     "div",
@@ -8397,8 +8401,7 @@ function fillSessionLabel(session) {
 function paperFillsPanel(payload, book) {
   if (!payload) return null;
   const title = "成交记录";
-  if (payload.state === "unreadable")
-    return el("div", { class: "panel section-gap" }, panelHead(title), el("div", { class: "hint warn" }, payload.error));
+  if (payload.state === "unreadable") return panelState(panelHead(title), payload);
   if (payload.mode === "off")
     return el(
       "div",
@@ -8639,22 +8642,9 @@ function paperHistoryDay(day) {
    that morning and what filled. A poll keeps the days the reader opened. */
 function paperHistoryPanel(payload) {
   const days = payload.days || [];
-  const panel = el(
-    "div",
-    { class: "panel section-gap" },
-    panelHead(
-      "历史信号",
-      days.length ? el("span", { class: "mode-note" }, `${days.length} 日`) : null,
-    ),
-  );
-  if (payload.state === "unreadable") {
-    panel.append(el("div", { class: "hint warn" }, payload.error));
-    return panel;
-  }
-  if (!days.length) {
-    panel.append(el("div", { class: "empty" }, "暂无"));
-    return panel;
-  }
+  const head = panelHead("历史信号", days.length ? el("span", { class: "mode-note" }, `${days.length} 日`) : null);
+  if (payload.state === "unreadable" || !days.length) return panelState(head, payload);
+  const panel = el("div", { class: "panel section-gap" }, head);
   const list = el("div", { class: "history-list" });
   for (const day of days) {
     const filled = day.fills.filter((row) => row.status === "filled").length;
@@ -8746,15 +8736,7 @@ function paperEquityPanel(payload, pnl) {
     "收益曲线",
     stats ? el("span", { class: "mode-note" }, `模拟账户 ${stats.days} 个交易日`) : null,
   );
-  if (payload.state !== "ok")
-    return el(
-      "div",
-      { class: "panel section-gap" },
-      head,
-      payload.state === "unreadable"
-        ? el("div", { class: "hint warn" }, payload.error)
-        : el("div", { class: "empty" }, "暂无"),
-    );
+  if (payload.state !== "ok") return panelState(head, payload);
   if (stats.days < payload.min_days)
     head.querySelector(".mode-note").title =
       `年化、Sharpe 与最大回撤自第 ${payload.min_days} 个交易日起给出`;
@@ -8892,15 +8874,8 @@ function paperPnlPanel(payload) {
       ? el("span", { class: "mode-note" }, `按 ${fmtDate(payload.mark_date)} 收盘价`)
       : null,
   );
+  if (payload.state !== "ok") return panelState(head, payload);
   const panel = el("div", { class: "panel section-gap" }, head);
-  if (payload.state !== "ok") {
-    panel.append(
-      payload.state === "unreadable"
-        ? el("div", { class: "hint warn" }, payload.error)
-        : el("div", { class: "empty" }, "暂无"),
-    );
-    return panel;
-  }
   const signed = (value) => ({ value: fmtAmountOpt(value), cls: value ? signCls(value) : "" });
   panel.append(
     el(
