@@ -490,9 +490,8 @@ def _responses_tool(tool: Mapping[str, object]) -> dict[str, object]:
     The endpoint runs a function tool in strict mode unless told otherwise and
     then requires every property, so a model can no longer omit an optional
     parameter: each one is sent nullable, and the tool registry reads null as
-    absent. Before this, a parameter with no neutral value got a placeholder
-    -- ``resume="unused"`` or ``"/"`` on all 469 sub-agent launches of round
-    20261014b's two gpt-6.1-sol experiments, each refused as an unknown task_id.
+    absent; otherwise a parameter with no neutral value gets a placeholder
+    (``resume="unused"``) that the tool refuses as an unknown task_id.
     """
 
     function = tool.get("function")

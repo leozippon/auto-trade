@@ -14,7 +14,7 @@ from .openai_compatible import (
     OpenAICompatibleProxy,
 )
 from .pricing import FREE, TokenPrices
-from .proxy import LLMProxy, ScriptedLLM
+from .proxy import LLMProxy
 
 LOCAL_QWEN_MODEL = "qwen-3.8-27b-fp8"
 # The one model DeepSeek serves under its own name (DeepSeek-V4.1-Flash). The
@@ -198,16 +198,14 @@ def model_profile(model: str) -> ModelProfile:
     )
 
 
-def token_prices(provider: str, model: str) -> TokenPrices:
+def token_prices(model: str) -> TokenPrices:
     """The list prices one role gateway's calls are charged at.
 
     Keyed on the gateway's configured catalog model, never on the model id a
-    response reports. The injected test double is free; a gateway outside
-    the catalog has no price and is refused, so no model call runs unmetered.
+    response reports. A gateway outside the catalog has no price and is
+    refused, so no model call runs unmetered.
     """
 
-    if provider == ScriptedLLM.provider:
-        return FREE
     return model_profile(model).prices
 
 

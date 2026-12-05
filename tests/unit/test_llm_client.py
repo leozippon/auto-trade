@@ -1325,7 +1325,7 @@ def test_json_tool_call_cut_at_max_tokens_is_rejected_without_retry():
     }
     transport = FakeTransport([payload])
     proxy = OpenAICompatibleProxy(
-        make_config(stream_tool_calls=False),
+        make_config(),
         transport=transport,
         sleep=lambda _seconds: None,
     )
@@ -1798,7 +1798,9 @@ def test_model_factory_reads_local_endpoint_and_key_from_export_env(tmp_path: Pa
         "export VLLM_BASE_URL='http://127.0.0.1:8011/v1'\n",
         encoding="utf-8",
     )
-    proxy = build_model_gateway(LOCAL_QWEN_MODEL, env_file=path, max_tokens=8_000)
+    proxy = build_model_gateway(
+        LOCAL_QWEN_MODEL, env_file=path, max_tokens=8_000, conversation_log_dir=tmp_path
+    )
     assert isinstance(proxy, OpenAICompatibleProxy)
     assert proxy.provider == "vllm"
     assert proxy.model == LOCAL_QWEN_MODEL

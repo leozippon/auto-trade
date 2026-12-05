@@ -435,16 +435,10 @@ def _runtime_tool_facts(
     *,
     manifest: Mapping[str, object],
 ) -> dict[str, object]:
-    tools = _as_mapping(runtime_env.get("tools"))
-    available = sorted(name for name, record in tools.items() if _as_mapping(record).get("available") is True)
-    missing = sorted(name for name, record in tools.items() if _as_mapping(record).get("available") is False)
     sandbox_spec = _as_mapping(runtime_env.get("sandbox_spec")) or _as_mapping(manifest.get("sandbox_spec"))
     network = runtime_env.get("network") or sandbox_spec.get("network")
     return compact_mapping(
         {
-            "python": runtime_env.get("python"),
-            "cli_tools_available": available,
-            "cli_tools_missing": missing,
             "network_mode": network,
             "sandbox_gpus": _sandbox_gpus(sandbox_spec),
             "network_install_policy": {

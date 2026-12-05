@@ -501,7 +501,7 @@ def _agent_visible_manifest(
         # The host records link on the raw session id; the Agent reads its ref.
         public["session_ref"] = ref_store.get_or_create("session", str(record["fold_id"]))
     if isinstance(record.get("snapshots"), dict):
-        public["snapshots"] = _agent_visible_snapshots(record["snapshots"])
+        public["snapshots"] = {"decision_input": record["snapshots"]["decision_input"]}
     if isinstance(record.get("backtest_summaries"), list):
         public["backtest_summaries"] = [
             _agent_visible_backtest_summary(item)
@@ -509,14 +509,6 @@ def _agent_visible_manifest(
             if isinstance(item, dict) and item.get("mode") == "valid"
         ]
     return public
-
-
-def _agent_visible_snapshots(record: dict[str, object]) -> dict[str, object]:
-    return {
-        key: value
-        for key, value in record.items()
-        if not str(key).startswith(("test_", "heldout_"))
-    }
 
 
 def _agent_visible_backtest_summary(record: dict[str, object]) -> dict[str, object]:

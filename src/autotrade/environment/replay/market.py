@@ -50,8 +50,8 @@ class DailyMarketData:
         day's ``pre_close``. The table's ``bonus_per_share`` (送股, apart from
         转增) is read only for the dividend tax; a table built before that
         column existed leaves it unknown. A formal replay slot always passes the
-        table; None is only for synthetic frames in unit tests and the
-        single-file ``daily`` Paper backend, which have no dividends at all.
+        table; None is only for the local ``daily`` development backend and
+        synthetic frames in unit tests, which replay without dividends.
 
         ``delistings`` is the release's delisting table, which the Broker reads
         under a profile with the delisting rules (``broker.BrokerProfile``);

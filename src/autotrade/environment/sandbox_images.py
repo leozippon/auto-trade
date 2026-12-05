@@ -43,7 +43,7 @@ def _image_state_lock(experiment_dir: Path) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _load_image_state(path: Path, *, experiment_id: str) -> dict[str, object]:
+def _load_image_state(path: Path, *, experiment_id: str) -> tuple[str, str]:
     try:
         payload = read_json_object(path)
     except (OSError, ValueError) as exc:
@@ -62,39 +62,16 @@ def _load_image_state(path: Path, *, experiment_id: str) -> dict[str, object]:
         raise RuntimeError("persisted sandbox build generation is not a UUID") from exc
     if generation.version != 4 or str(generation) != generation_id:
         raise RuntimeError("persisted sandbox build generation is not canonical UUID4")
-    # SandboxSpec validates the explicit local-tag syntax. Unknown legacy
-    # fields are deliberately ignored and never participate in resume.
+    # SandboxSpec validates the explicit local-tag syntax.
     SandboxSpec(image=image_ref, build_generation_id=generation_id)
-    owned_value = payload.get("owned_image_refs")
-    if (
-        not isinstance(owned_value, list)
-        or not owned_value
-        or not all(isinstance(item, str) and item for item in owned_value)
-    ):
-        raise RuntimeError("persisted sandbox image ownership list is invalid")
-    owned_image_refs = list(dict.fromkeys(owned_value))
-    for owned_ref in owned_image_refs:
-        SandboxSpec(image=owned_ref)
-    if image_ref not in owned_image_refs:
-        raise RuntimeError("active sandbox image is absent from its ownership list")
-    return {
-        "image_ref": image_ref,
-        "build_generation_id": generation_id,
-        "owned_image_refs": owned_image_refs,
-    }
+    return generation_id, image_ref
 
 
-def _new_image_ref(
-    experiment_id: str,
-    *,
-    purpose: str,
-    docker_executable: str,
-) -> tuple[str, str]:
+def _new_image_ref(experiment_id: str, *, docker_executable: str) -> tuple[str, str]:
     for _ in range(8):
         generation_id = str(uuid.uuid4())
         image_ref = (
-            f"autotrade-sandbox:{_docker_tag_component(experiment_id)}-"
-            f"{_docker_tag_component(purpose)}-{generation_id}"
+            f"autotrade-sandbox:{_docker_tag_component(experiment_id)}-base-{generation_id}"
         )
         existing = subprocess.run(
             [
@@ -123,9 +100,7 @@ def _write_image_state(
     image_ref: str,
     build_generation_id: str,
     base_image_ref: str,
-    kind: str,
     runtime: dict[str, object],
-    owned_image_refs: list[str],
 ) -> None:
     write_json_atomic(
         path,
@@ -135,9 +110,8 @@ def _write_image_state(
             "image_ref": image_ref,
             "build_generation_id": build_generation_id,
             "base_image_ref": base_image_ref,
-            "kind": kind,
+            "kind": "base_clone",
             "runtime": dict(runtime),
-            "owned_image_refs": list(dict.fromkeys(owned_image_refs)),
             "created_at": utc_now("auto"),
         },
     )
@@ -157,7 +131,7 @@ def _remove_image_ref(image_ref: str, *, docker_executable: str) -> None:
 def reclaim_experiment_sandbox_images(
     experiment_dir: Path, *, docker_executable: str = "docker"
 ) -> list[str]:
-    """Remove the image tags the experiment owns, as its state file lists them.
+    """Remove the image tag the experiment owns, as its state file names it.
 
     Called when the experiment is deleted. A missing or unreadable state file
     owns nothing; a tag already gone is not an error (``docker image rm`` of
@@ -168,11 +142,11 @@ def reclaim_experiment_sandbox_images(
         payload = read_json_object(_image_state_path(experiment_dir))
     except (OSError, ValueError):
         return []
-    owned = payload.get("owned_image_refs") if isinstance(payload, dict) else None
-    refs = [ref for ref in (owned or []) if isinstance(ref, str) and ref.strip()]
-    for ref in refs:
-        _remove_image_ref(ref, docker_executable=docker_executable)
-    return refs
+    image_ref = payload.get("image_ref")
+    if not isinstance(image_ref, str) or not image_ref.strip():
+        return []
+    _remove_image_ref(image_ref, docker_executable=docker_executable)
+    return [image_ref]
 
 
 def prepare_experiment_sandbox_image(
@@ -184,8 +158,8 @@ def prepare_experiment_sandbox_image(
     """Persist one immutable UUID4-tagged base image for an experiment.
 
     The first preparation clones the configured local tag and smoke-tests it
-    offline. Resumes read only the persisted unique tag; legacy identity fields
-    are ignored and Docker image IDs or registry digests are never consulted.
+    offline. Resumes read only the persisted unique tag and its generation;
+    Docker image IDs or registry digests are never consulted.
     A host administrator deleting or retargeting that tag is an explicit
     controlled-host limitation; the application adds no content check.
     """
@@ -193,16 +167,12 @@ def prepare_experiment_sandbox_image(
     state_path = _image_state_path(experiment_dir)
     with _image_state_lock(experiment_dir):
         if state_path.exists():
-            state = _load_image_state(state_path, experiment_id=experiment_id)
-            return replace(
-                base_spec,
-                image=str(state["image_ref"]),
-                build_generation_id=str(state["build_generation_id"]),
+            generation_id, image_ref = _load_image_state(
+                state_path, experiment_id=experiment_id
             )
+            return replace(base_spec, image=image_ref, build_generation_id=generation_id)
         generation_id, image_ref = _new_image_ref(
-            experiment_id,
-            purpose="base",
-            docker_executable=base_spec.docker_executable,
+            experiment_id, docker_executable=base_spec.docker_executable
         )
         tagged = subprocess.run(
             [base_spec.docker_executable, "tag", base_spec.image, image_ref],
@@ -229,9 +199,7 @@ def prepare_experiment_sandbox_image(
             image_ref=image_ref,
             build_generation_id=generation_id,
             base_image_ref=base_spec.image,
-            kind="base_clone",
             runtime=runtime,
-            owned_image_refs=[image_ref],
         )
         return replace(
             base_spec,

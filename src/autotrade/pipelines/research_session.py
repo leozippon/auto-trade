@@ -288,7 +288,7 @@ class SessionBudgetLLM(SessionTimeBudgetAware):
         self.model = str(delegate.model)
         # Resolved once from the configured model: a gateway outside the
         # catalog has no price and fails here, before the session's first call.
-        self.prices = token_prices(self.provider, self.model)
+        self.prices = token_prices(self.model)
         window = getattr(delegate, "context_window_tokens", None)
         self.context_window_tokens = (
             window if isinstance(window, int) and not isinstance(window, bool) else None

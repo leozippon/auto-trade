@@ -120,7 +120,7 @@ def _replay_failure(
 ) -> BacktestError:
     """What the replay engine hands back: its own error over the executor's.
 
-    ``raised_by_strategy`` reads the chain, so a test failure has to carry one
+    ``executor.caused_by`` reads the chain, so a test failure has to carry one
     to be classified the way a real one is, and so does the container telemetry
     the pipeline attaches on the way out.
     """

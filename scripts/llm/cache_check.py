@@ -83,7 +83,7 @@ def main() -> int:
     gateway = build_model_gateway(
         args.model, env_file=REPO_ROOT / ".env", max_tokens=200, conversation_log_dir=None
     )
-    prices = token_prices(gateway.provider, args.model)
+    prices = token_prices(args.model)
     messages = request(uuid.uuid4().hex[:12])
     seen = False
     for call in range(1, args.calls + 1):

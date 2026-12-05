@@ -623,8 +623,8 @@ class _DomainView(_SegmentedView):
         A non-empty frozen file is hardlinked unchanged and its columns become the
         canonical schema. A zero-row file is also hardlinked when its footer already
         owns a concrete, non-null Arrow schema (for example canonical empty auction).
-        Legacy zero-column/null-typed files write no part because they cannot unify
-        safely with typed replay parts appended later.
+        Zero-column or null-typed files (a seed's empty minute domain) write no
+        part because they cannot unify safely with typed replay parts appended later.
 
         Emptiness and schema come from the parquet FOOTER (num_rows + arrow
         schema): the frozen daily/minute domains run to gigabytes and reading

@@ -4,14 +4,10 @@ These tools borrow the useful parts of Claude Code's Grep/Glob design without
 opening a general host filesystem search surface. They only read allowlisted
 sandbox roots and return paginated, budgeted observations.
 
-Deliberately retained although upstream agent CLIs moved to shell-only search
-(Codex never shipped model-facing file-search tools; Claude Code has since
-deprecated its Glob/Grep tools while keeping Read): under this framework's
-bounded main-conversation context they are load-bearing — bounded paginated
-observations, locator summaries that survive tool-result clearing, and the only
-concurrency-safe calls the runner may parallelize within a turn (shell is
-serialized by design). Shell `rg` stays available for pipelines; the overlap
-is a budget/parallelism boundary, not redundancy.
+Shell ``rg`` stays available for pipelines; these tools add what the bounded
+conversation needs: paginated observations, locator summaries that survive
+tool-result clearing, and calls the runner may run in parallel within a turn
+(shell is serialized).
 
 The read-only roots reach beyond the writable workspace on purpose: the Agent
 authors against PIT decision inputs and inherited artifacts, so it must be
@@ -55,7 +51,6 @@ MAX_SKIPPED_LISTED = 20
 # How many sibling names a ``not_found`` hint lists from the nearest existing
 # directory; the overflow is counted, not named.
 MAX_HINT_ENTRIES = 20
-VCS_DIRS = (".git", ".hg", ".svn", ".bzr", ".jj", ".sl")
 # The session's own transcript, every attempt of the experiment: an Agent-readable
 # text rendering of the Agent trace, one file per attempt named by the run's
 # opaque ref (``<run_ref>.txt``, ``<run_ref>.partN.txt`` once it is long).
@@ -322,10 +317,6 @@ class _RootsTool:
 class _SearchToolBase(_RootsTool):
     """Ripgrep runner and result budgeting."""
 
-    def __init__(self, roots: SearchRoots, *, timeout_seconds: float = RG_TIMEOUT_SECONDS) -> None:
-        super().__init__(roots)
-        self.timeout_seconds = timeout_seconds
-
     def _run_rg(self, args: list[str], cwd: Path, *, max_lines: int) -> dict[str, object]:
         try:
             proc = subprocess.Popen(args, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -335,7 +326,7 @@ class _SearchToolBase(_RootsTool):
                 error_type="unavailable",
                 retry_hint="use shell grep for this search",
             ) from exc
-        return _collect_rg_lines(proc, timeout_seconds=self.timeout_seconds, max_lines=max_lines)
+        return _collect_rg_lines(proc, timeout_seconds=RG_TIMEOUT_SECONDS, max_lines=max_lines)
 
     def _budget_lines(self, lines: list[str], *, tool_kind: str) -> tuple[list[str], dict[str, object]]:
         """A search page within the inline budget, the whole page spilled when
@@ -351,8 +342,8 @@ class _SearchToolBase(_RootsTool):
 class GrepTool(_SearchToolBase):
     """Ripgrep over an allowlisted root with structured pagination."""
 
-    def __init__(self, roots: SearchRoots, *, timeout_seconds: float = RG_TIMEOUT_SECONDS) -> None:
-        super().__init__(roots, timeout_seconds=timeout_seconds)
+    def __init__(self, roots: SearchRoots) -> None:
+        super().__init__(roots)
         self.spec = ToolSpec(
             "grep",
             "Search a root with ripgrep; try mode 'files' or 'count' before 'content'. "
@@ -399,8 +390,6 @@ class GrepTool(_SearchToolBase):
         head_limit = int(arguments.get("head_limit") or DEFAULT_GREP_LIMIT)
         offset = int(arguments.get("offset") or 0)
         context = int(arguments.get("context") or 0)
-        if output_mode not in GREP_OUTPUT_MODES:
-            raise ToolError(f"unsupported grep output_mode: {output_mode}", error_type="schema_error")
         target, path = self.roots.resolve(root, path)
         cwd, target_arg = (target.parent, target.name) if target.is_file() else (target, ".")
         args = [
@@ -412,11 +401,9 @@ class GrepTool(_SearchToolBase):
             "--with-filename",
             # Search roots are data/artifact trees, not repositories: a stray
             # .ignore/.rgignore file must not silently filter results out of
-            # sync with the glob walker (VCS dirs are excluded explicitly).
+            # sync with the glob walker.
             "--no-ignore",
         ]
-        for vcs_dir in VCS_DIRS:
-            args.extend(["--glob", f"!{vcs_dir}/**"])
         if glob:
             _validate_relative_pattern(glob, label="glob")
             args.extend(["--glob", glob])
@@ -499,8 +486,8 @@ class GrepTool(_SearchToolBase):
 class GlobTool(_SearchToolBase):
     """List files under an allowlisted root with structured pagination."""
 
-    def __init__(self, roots: SearchRoots, *, timeout_seconds: float = RG_TIMEOUT_SECONDS) -> None:
-        super().__init__(roots, timeout_seconds=timeout_seconds)
+    def __init__(self, roots: SearchRoots) -> None:
+        super().__init__(roots)
         self.spec = ToolSpec(
             "glob",
             "List the files under `root`/`path` whose relative path matches a glob ('*.py' "
@@ -722,11 +709,11 @@ def _iter_glob_matches(root: Path, pattern: str, *, skipped: list[str]):
             continue
         subdirs: list[Path] = []
         for candidate in entries:
-            if candidate.is_symlink():
+            # The walk descends only into what it keeps, from a resolved root,
+            # so a kept entry that is no symlink lies inside the root and has
+            # no hidden ancestor.
+            if candidate.is_symlink() or candidate.name.startswith("."):
                 continue
-            if _is_vcs_path(candidate, root) or _has_hidden_part(candidate, root):
-                continue
-            _assert_inside(candidate, root, display=candidate.relative_to(root).as_posix())
             if candidate.is_dir():
                 subdirs.append(candidate)
                 continue
@@ -977,22 +964,6 @@ def _append_rg_line(lines: list[str], line: bytes | bytearray, *, max_lines: int
         return True
     lines.append(bytes(line).decode("utf-8", errors="replace").rstrip("\r"))
     return False
-
-
-def _is_vcs_path(path: Path, root: Path) -> bool:
-    try:
-        parts = path.relative_to(root).parts
-    except ValueError:
-        return True
-    return any(part in VCS_DIRS for part in parts)
-
-
-def _has_hidden_part(path: Path, root: Path) -> bool:
-    try:
-        parts = path.relative_to(root).parts
-    except ValueError:
-        return True
-    return any(part.startswith(".") for part in parts)
 
 
 __all__ = [

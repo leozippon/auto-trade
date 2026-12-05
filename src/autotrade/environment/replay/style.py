@@ -28,10 +28,14 @@ strategy's own, and the active series (strategy minus composite) read as it
 is (``stats.plain_statistics``), which is what ``pipelines/verdict.py``
 grades.
 
-Everything degrades to None/empty blocks when inputs are missing —
-attribution is advisory and must never fail a backtest. It refuses only what
-it cannot read truthfully: a Broker profile that pins no boards (the random
-baseline refuses it too) and a warm-up that is not wholly before the replay.
+The blocks are of two kinds. ``style`` (tilts, industries, holdings) and the
+sidecar's own ``factor_regression`` describe the book and degrade to None or
+empty blocks when an input is missing. ``strategy_daily``, ``baseline_daily``
+and the factor legs (:data:`FACTOR_SERIES`) are graded: ``pipelines/verdict.py``
+fits them with :func:`factor_ols` for the verdict and the validation record
+alike. So the analysis refuses what it cannot read truthfully: a Broker profile
+that pins no boards (the random baseline refuses it too) and a warm-up that is
+not wholly before the replay.
 """
 
 from __future__ import annotations
@@ -173,12 +177,8 @@ def slot_benchmark(
             ("ts_code", "==", benchmark_index),
         ],
     )
-    rows = frame[
-        frame["dataset"].astype(str).eq("index_daily")
-        & frame["ts_code"].astype(str).eq(benchmark_index)
-    ]
     result: dict[str, float] = {}
-    for date, raw in zip(rows["trade_date"], rows["pct_chg"]):
+    for date, raw in zip(frame["trade_date"], frame["pct_chg"]):
         try:
             value = float(raw)
         except (TypeError, ValueError):
@@ -534,7 +534,6 @@ def _empty_style(reason: str) -> dict[str, object]:
         "top_industry_weight": None,
         "avg_names": None,
         "avg_long_gross": None,
-        "avg_short_gross": None,
     }
 
 
@@ -609,7 +608,6 @@ def _style_exposures(
         )[:8],
         "avg_names": round(names / days, 1),
         "avg_long_gross": round(long_gross / days, 2),
-        "avg_short_gross": 0.0,
     }
 
 

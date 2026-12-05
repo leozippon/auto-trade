@@ -37,7 +37,6 @@ from autotrade.environment.llm import (
     is_context_overflow_error,
 )
 from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.environment.step_tree import StepTree
 from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.environment.tools.base import ToolResult, ToolSpec
@@ -54,6 +53,7 @@ from tests.unit.support.agent_fixture import (
     make_runner,
     shell_turns,
 )
+from tests.unit.support.llm_fixture import ScriptedLLM
 
 
 def finish_session_tool(root: Path) -> tuple[TerminalTool, str]:

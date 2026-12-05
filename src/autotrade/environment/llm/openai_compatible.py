@@ -2,10 +2,10 @@
 
 One transport, stream assembler, retry policy, redaction rule and audit log for
 every provider that speaks the Chat Completions dialect: the authenticated local
-vLLM endpoint every live experiment runs on, DeepSeek's public API, Xiaomi's
-hosted MiMo API and the Chat models of the relay in ``lighting.py``. Where a
-provider's request contract differs, its ``request_dialect`` decides the fields
-in :meth:`OpenAICompatibleProxy.complete`.
+vLLM endpoint, DeepSeek's public API, Xiaomi's hosted MiMo API and the Chat
+models of the relay in ``lighting.py``. Where a provider's request contract
+differs, its ``request_dialect`` decides the fields in
+:meth:`OpenAICompatibleProxy.complete`.
 """
 
 from __future__ import annotations
@@ -29,11 +29,7 @@ from urllib.parse import urlsplit
 from autotrade.common.time import utc_now
 from autotrade.environment.runtime import new_id
 
-from .conversation_log import (
-    ConversationLogConfig,
-    conversation_log_record,
-    ensure_log_parent,
-)
+from .conversation_log import ConversationLogConfig, conversation_log_record
 from .proxy import (
     CONTEXT_OUTPUT_MAX_SHRINKS,
     ChatMessage,
@@ -274,9 +270,8 @@ class OpenAICompatibleConfig:
     temperature: float = 0.0
     thinking_enabled: bool = False
     reasoning_effort: str | None = None
-    stream_tool_calls: bool = True
     user_id: str = "autotrade-hl"
-    conversation_log_dir: str | Path | None = "data/llm_conversations"
+    conversation_log_dir: str | Path | None = None
     context_window_tokens: int | None = None
     # The profile's ``output_shares_context_window``.
     output_shares_context_window: bool = True
@@ -516,7 +511,7 @@ class OpenAICompatibleProxy:
             # MiMo would answer a "none" as "auto"; a model that sees no tool
             # schema cannot call one, which is what "none" asks for.
             tools = ()
-        stream = bool(tools and self.config.stream_tool_calls)
+        stream = bool(tools)
         requested_max_tokens = max_tokens or self.config.max_tokens
         if self.config.max_output_tokens is not None:
             requested_max_tokens = min(
@@ -716,7 +711,7 @@ class OpenAICompatibleProxy:
             )
             line = json.dumps(safe_record, ensure_ascii=False, sort_keys=True) + "\n"
             with _CONVERSATION_LOG_LOCK:
-                ensure_log_parent(path)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("a", encoding="utf-8") as handle:
                     handle.write(line)
         except OSError as exc:

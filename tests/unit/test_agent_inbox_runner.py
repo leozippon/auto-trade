@@ -17,7 +17,6 @@ from autotrade.agent.runner import (
 )
 from autotrade.environment.artifacts import new_revision_id
 from autotrade.environment.llm import ChatMessage, ProviderResponse, ToolCall
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.environment.step_tree import StepTree
 from autotrade.environment.tools.base import ToolResult, ToolSpec
 from autotrade.pipelines.agent_inbox import (
@@ -28,6 +27,7 @@ from autotrade.pipelines.agent_inbox import (
 )
 from autotrade.webui.traces import project_trace_blocks
 from tests.unit.support.agent_fixture import TerminalTool, make_engine, make_runner
+from tests.unit.support.llm_fixture import ScriptedLLM
 
 SESSION_A = "epoch_001/fold_2022Q2"
 SESSION_B = "epoch_001/fold_2022Q1"

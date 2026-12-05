@@ -1355,7 +1355,7 @@ class TerminalToolWriteLockTest(unittest.TestCase):
 
     def test_calls_after_the_terminal_tool_are_refused_and_the_session_returns(self) -> None:
         from autotrade.environment.llm import ProviderResponse, ToolCall
-        from autotrade.environment.llm.proxy import ScriptedLLM
+        from tests.unit.support.llm_fixture import ScriptedLLM
 
         with tempfile.TemporaryDirectory() as tmp:
             workspace, roots, finish, node_id = self._finish_tool(Path(tmp))

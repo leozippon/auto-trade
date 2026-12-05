@@ -207,12 +207,11 @@ class GpuMode(StrEnum):
     AUTO = "auto"
 
 
-# Scratch inside the read-only strategy container: ``/tmp``. It was sized for
-# the single-threaded NumPy era (64 MB), which rules out multi-process training
-# inside ``fit`` altogether -- any spill or intermediate parquet fails on a
-# 64 MB ``/tmp``. The session container keeps its own, smaller default
-# (``SandboxSpec.tmpfs_size``) unless the experiment's ``agent_sandbox_tmpfs`` names
-# another.
+# Scratch inside the read-only strategy container: ``/tmp``, sized for
+# multi-process training inside ``fit``, whose spills and intermediate parquet
+# files fail on a small ``/tmp``. The session container keeps its own, smaller
+# default (``SandboxSpec.tmpfs_size``) unless the experiment's
+# ``agent_sandbox_tmpfs`` names another.
 STRATEGY_TMPFS_SIZE = "2g"
 
 
@@ -538,11 +537,6 @@ class LocalSandbox:
             "network": sandbox_spec.network if sandbox_spec else ("host" if mode == "local" else "none"),
             "sandbox_spec": sandbox_spec.to_record() if sandbox_spec else None,
             "image": dict(image_probe or {}),
-            "policy": {
-                "ordinary_agent_network": "disabled",
-                "external_source_control": "disabled",
-                "install_packages_during_session": False,
-            },
         }
         write_json_atomic(self.paths.runtime_env, record)
         self.paths.runtime_env.chmod(0o444)
@@ -562,10 +556,10 @@ class LocalSandbox:
         """Collect runtime outputs into the host experiment run directory.
 
         Runtime separates trusted `/mnt/artifacts` from agent-writable
-        `/mnt/agent`; the collected experiment directory keeps the historical
-        flat layout for reports and ledgers. The formal working copies live
-        inside the workspace (``workspace/output``, ``workspace/models``) and
-        are collected with it; the formal record of a strategy is its revision
+        `/mnt/agent`; the collected experiment directory keeps a flat layout
+        for reports and ledgers. The formal working copies live inside the
+        workspace (``workspace/output``, ``workspace/models``) and are
+        collected with it; the formal record of a strategy is its revision
         in the artifact store, not this copy.
         """
         dest_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -791,7 +785,6 @@ def link_copytree(source: str | Path, dest: str | Path) -> Path:
 _COLLECT_IGNORE = shutil.ignore_patterns(
     ".cache",
     ".nv",
-    "core.[0-9]*",  # PID-suffixed core dumps (RLIMIT_CORE=0 prevents these; belt-and-suspenders)
     *RUNTIME_CACHE_DIR_NAMES,  # __pycache__ (shared with artifacts._is_runtime_cache)
     *(f"*{_suffix}" for _suffix in RUNTIME_CACHE_SUFFIXES),  # *.pyc, *.pyo
     ".git",
