@@ -494,6 +494,41 @@ def test_model_call_notices_then_the_wrap_up_leave_the_last_call_for_test() -> N
     )
 
 
+def test_a_test_result_states_where_each_session_budget_stands() -> None:
+    """On a ``test`` result (as on a ``validate`` result) the session reads
+    each budget's used fraction and what is left, from the levels its notices
+    read; another tool's result carries none."""
+
+    time_budget = InferenceTimeBudget(duration_seconds=100_000.0)
+    shared = SessionCallBudget(max_calls=8, max_api_spend_usd=20.0, time_budget=time_budget)
+    scripted = ScriptedLLM(
+        [_shell_reply("r1"), ProviderResponse(tool_calls=(ToolCall("t1", "test", {}),))]
+    )
+    events: list[tuple[str, dict[str, object]]] = []
+    runner = make_runner(
+        llm=SessionBudgetLLM(scripted, budget=shared, role="main"),
+        tools=[RecordingShell(), TerminalTool()],
+        config=AgentSessionConfig(max_llm_calls=8, deadline_seconds=100_000.0),
+        time_budget=time_budget,
+        session_budget=shared,
+        event_sink=lambda event, payload: events.append((event, payload)),
+    )
+
+    runner.run("go", budget_total_seconds=200_000.0)
+    results = {
+        payload["tool"]: payload["result"]["value"]
+        for event, payload in events
+        if event == "tool_call"
+    }
+    assert "budget" not in results["shell"]
+    budget = results["test"]["budget"]
+    assert budget["llm_calls"] == {"used_fraction": 0.25, "remaining_calls": 6}
+    assert budget["api_spend"] == {"used_fraction": 0.0, "remaining_usd": 20.0}
+    # A resumed attempt's clock holds what is left of the experiment's total.
+    assert budget["inference_time"]["used_fraction"] == pytest.approx(0.5, abs=0.001)
+    assert budget["inference_time"]["remaining_minutes"] == pytest.approx(1666.7, abs=0.1)
+
+
 def test_reserve_without_complete_node_keeps_research_and_compaction_available() -> (
     None
 ):

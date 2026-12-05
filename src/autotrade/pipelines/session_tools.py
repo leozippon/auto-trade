@@ -2386,7 +2386,9 @@ TEST_DESCRIPTION = (
     "is deterministic, so a difference is the strategy's. "
     "record is authoritative, as recorded. significance reads the record as "
     "acceptance_rules.significance defines; significant: "
-    "residual_information_ratio >= threshold and excess > 0."
+    "residual_information_ratio >= threshold and excess > 0. "
+    "budget (also on a validate result): each session budget's used_fraction "
+    "and what is left."
 )
 
 

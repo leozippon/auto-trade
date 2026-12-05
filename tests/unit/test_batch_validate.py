@@ -1341,7 +1341,7 @@ class BatchValidateContractTest(unittest.TestCase):
 
         limits = (
             (ValidateTool.spec, 2_500),
-            (TestTool.spec, 1_575),
+            (TestTool.spec, 1_675),
             (SmokeBacktestTool.spec, 900),
             (NullControlTool(SimpleNamespace(), max_calls=12).spec, 700),  # type: ignore[arg-type]
             (ModificationCheckTool.spec, 212),
