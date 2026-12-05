@@ -20,6 +20,7 @@ from autotrade.environment.artifacts import (
 from autotrade.environment.broker import BrokerProfile, stamped_permitted_boards
 from autotrade.environment.broker_core import BOARDS
 from autotrade.environment.data.contracts import benchmark_index_label
+from autotrade.environment.data.pit import yyyymmdd
 from autotrade.environment.data.research_release import (
     pin_research_release,
     published_research_release,
@@ -56,7 +57,6 @@ from .calendar import (
     GEOMETRY_PARAMETERS,
     ResearchGeometry,
     load_sse_trading_days,
-    yyyymmdd,
 )
 from .config import (
     ExperimentConfig,

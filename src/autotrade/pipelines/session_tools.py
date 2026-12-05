@@ -35,6 +35,7 @@ from autotrade.environment.artifacts import (
     FilesystemArtifactStore,
     copy_artifact_snapshot,
 )
+from autotrade.environment.data.pit import yyyymmdd
 from autotrade.environment.executor import (
     GpuMemoryContention,
     StrategyMemoryExceeded,
@@ -83,7 +84,7 @@ from autotrade.environment.tools.node_reference import (
 from autotrade.environment.tools.workspace import SafeWorkspace
 from autotrade.environment.trace import TraceEvent
 
-from .calendar import FULL_SPAN, REVEALED_SPAN, yyyymmdd
+from .calendar import FULL_SPAN, REVEALED_SPAN
 from .config import (
     BATCH_VALIDATE_MAX_CANDIDATES,
     BATCH_VALIDATE_MIN_CANDIDATES,

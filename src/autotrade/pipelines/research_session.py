@@ -44,6 +44,7 @@ from autotrade.environment.artifacts import (
 )
 from autotrade.environment.commands import PersistentCommandRunner
 from autotrade.environment.contract_fingerprint import assert_image_contract_current
+from autotrade.environment.data.pit import yyyymmdd
 from autotrade.environment.data.summary import write_agent_data_summary
 from autotrade.environment.executor import IMPORTED_RUNTIME_FINGERPRINT
 from autotrade.environment.gpu import GpuUnavailableError
@@ -117,7 +118,6 @@ from .calendar import (
     Slot,
     anchor_before,
     months_before,
-    yyyymmdd,
 )
 from .config import (
     DEFAULT_MAX_API_SPEND_USD,

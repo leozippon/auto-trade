@@ -33,6 +33,7 @@ import pandas as pd
 
 from autotrade.common.time import CN_TZ
 from autotrade.data_sources.tushare.common import sse_calendar
+from autotrade.environment.data.pit import yyyymmdd
 from autotrade.environment.replay.style import MIN_REGRESSION_DAYS
 
 # Snapshot anchor time of day: close of business, not an intraday moment.
@@ -44,12 +45,6 @@ RESEARCH_ANCHOR_TIME = time(23, 59, 59)
 FULL_SPAN = "full"
 VALIDATION_SPAN = "validation"
 REVEALED_SPAN = "revealed"
-
-
-def yyyymmdd(value: object) -> str:
-    """One calendar date as the ``YYYYMMDD`` key every layer stores it under."""
-
-    return pd.Timestamp(str(value).strip()).strftime("%Y%m%d")
 
 
 def replay_window(
@@ -337,5 +332,4 @@ __all__ = [
     "load_sse_trading_days",
     "replay_window",
     "step_windows",
-    "yyyymmdd",
 ]

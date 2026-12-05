@@ -16,6 +16,7 @@ import pandas as pd
 
 from autotrade.common.time import utc_now
 from autotrade.environment.artifacts import FilesystemArtifactStore
+from autotrade.environment.data.pit import yyyymmdd
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.replay.stats import PhaseTimer
 from autotrade.environment.replay.style import (
@@ -26,7 +27,7 @@ from autotrade.environment.replay.style import (
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.strategy_loader import validate_strategy_package
 
-from .calendar import replay_window, yyyymmdd
+from .calendar import replay_window
 from .config import (
     FORWARD_PHASE,
     RESEARCH_PHASE,

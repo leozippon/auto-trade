@@ -39,7 +39,7 @@ from autotrade.environment.data.contracts import (
     domain_visible_cutoff,
     read_committed_raw_generation,
 )
-from autotrade.environment.data.pit import PITDataStore, to_cn_timestamps
+from autotrade.environment.data.pit import PITDataStore, to_cn_timestamps, yyyymmdd
 from autotrade.environment.data.research_release import (
     ResearchRelease,
     pin_research_release,
@@ -78,7 +78,7 @@ from autotrade.environment.runtime import chmod_tree, new_id, rmtree_keeping_fil
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.strategy import StrategySchedule
 
-from .calendar import replay_window, yyyymmdd
+from .calendar import replay_window
 from .config import (
     FORWARD_PHASE,
     RESEARCH_PHASE,
