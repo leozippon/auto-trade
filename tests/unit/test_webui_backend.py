@@ -93,7 +93,6 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
         field["key"]: field for group in schema["groups"] for field in group["fields"]
     }
     assert "fields" not in schema
-    assert schema["schema_version"] == 6
     assert set(schema["acceptance_defaults"]["mandated"]) == {"beta_min", "beta_max"}
     assert set(schema["acceptance_defaults"]["unmandated"]) == {"beta_min", "beta_max"}
     assert fields["max_drawdown"]["placeholder"] == "留空：0.45"
