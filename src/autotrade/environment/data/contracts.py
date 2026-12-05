@@ -346,7 +346,6 @@ class DatasetContract:
     dataset: str
     partition_key: str
     available_time: time
-    pit_notes: str = ""
 
     def available_at(self, partition_date: date) -> datetime:
         return datetime.combine(partition_date, self.available_time, tzinfo=CN_TZ)
@@ -382,7 +381,6 @@ INTRADAY_FLOW_CONTRACT = DatasetContract(
     dataset="intraday_flow",
     partition_key="trade_date",
     available_time=CLOSE_PUBLISHED_TIME,
-    pit_notes="Derived from the trade date's own minute bars; lands with the evening minute job, so rows roll in from the next pre-open like daily.",
 )
 
 # The second minute-derived dataset (``intraday_stats.py``: realized moments and
@@ -412,31 +410,26 @@ def default_tushare_contracts() -> dict[str, DatasetContract]:
             dataset="daily",
             partition_key="trade_date",
             available_time=CLOSE_PUBLISHED_TIME,
-            pit_notes="Use for close-to-close research or next-trade-date decisions, not same-day 09:25 decisions.",
         ),
         "daily_basic": DatasetContract(
             dataset="daily_basic",
             partition_key="trade_date",
             available_time=time(18, 0),
-            pit_notes="Valuation and share fields are available after market close; use next trade date for decisions.",
         ),
         "adj_factor": DatasetContract(
             dataset="adj_factor",
             partition_key="trade_date",
             available_time=time(9, 30),
-            pit_notes="Raw trade_date alone is not enough for intraday PIT; conservative daily replay should use prior close factors.",
         ),
         "stk_limit": DatasetContract(
             dataset="stk_limit",
             partition_key="trade_date",
             available_time=time(8, 45),
-            pit_notes="Can be used before the trading session if the source timestamp is trusted.",
         ),
         "suspend_d": DatasetContract(
             dataset="suspend_d",
             partition_key="trade_date",
             available_time=time(8, 45),
-            pit_notes="Use as a trading constraint; zero rows mean no suspended names for that partition.",
         ),
     }
 
@@ -469,7 +462,6 @@ MACRO_DATASET_CONTRACTS: dict[str, DatasetContract] = {
         dataset=dataset,
         partition_key=partition_key,
         available_time=CLOSE_PUBLISHED_TIME,
-        pit_notes="Published on the data date; visible from the next trading day's pre-open.",
     )
     for dataset, partition_key in (
         ("shibor", "date"),
