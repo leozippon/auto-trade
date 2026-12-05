@@ -1412,7 +1412,7 @@ class CronFollowUpChainTest(unittest.TestCase):
 
         return _CountedLock()
 
-    def _run_main(self, then: list[str], codes: dict[str, int] | None = None) -> int:
+    def _run_main(self, then: list[str], codes: dict[str, int | Exception] | None = None) -> int:
         codes = codes or {}
 
         def fake_run_update(ctx, commands, log_path, lock_fd=None, report=None):
@@ -1420,7 +1420,10 @@ class CronFollowUpChainTest(unittest.TestCase):
             # next one starts.
             self.assertEqual(self.locks["acquired"] - self.locks["released"], 1)
             self.ran.append(ctx.job_name)
-            return codes.get(ctx.job_name, 0)
+            outcome = codes.get(ctx.job_name, 0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
 
         with (
             patch.object(cron_update, "parse_args", return_value=self._args(then)),
@@ -1469,6 +1472,14 @@ class CronFollowUpChainTest(unittest.TestCase):
         self.assertEqual(self.ran, ["sweep", "deep_audit", "rebuild"])
         generation = json.loads((self.raw_dir / ".raw_generation.json").read_text(encoding="utf-8"))
         self.assertEqual(generation["state"], "committed")
+
+    def test_a_primary_that_raises_is_still_followed_and_its_error_propagates(self) -> None:
+        # A sweep that raises after it began (here spawning its child) has
+        # committed what it wrote: its audit and rebuild must still run, and
+        # the invocation still ends on the primary's exception.
+        with self.assertRaisesRegex(OSError, "cannot spawn"):
+            self._run_main(["deep_audit", "rebuild"], {"sweep": OSError("cannot spawn")})
+        self.assertEqual(self.ran, ["sweep", "deep_audit", "rebuild"])
 
     def test_an_unknown_follow_up_is_refused_before_the_primary_runs(self) -> None:
         with self.assertRaisesRegex(KeyError, "unknown --then job"):

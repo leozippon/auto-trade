@@ -948,11 +948,16 @@ def main() -> int:
         unknown = sorted(name for name in args.then if name not in jobs)
         if unknown:
             raise KeyError(f"unknown --then job(s) {unknown}; available={sorted(jobs)}")
-    returncode = _run(args)
     if not args.then:
-        return returncode
+        return _run(args)
     # A failed primary still committed what it wrote, so its audit and rebuild
-    # follow it like a successful one's; the chain returns the first failure.
+    # follow it like a successful one's, one that raised included; the chain
+    # returns the first failure, or ends on the primary's exception.
+    try:
+        returncode = _run(args)
+    except Exception:
+        run_follow_ups(args)
+        raise
     follow_ups = run_follow_ups(args)
     return returncode or follow_ups
 
