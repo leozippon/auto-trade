@@ -231,9 +231,8 @@ class AcceptanceRules:
     the defaults cannot move an experiment that already exists.
 
     This is the one declaration of the rules. The record (``to_record``), the
-    parameters a worker accepts (``ACCEPTANCE_KEYS``), the console's creation
-    defaults (``hitl_state.WEB_CREATE_DEFAULTS``) and the audit entrypoint's
-    flags (``scripts/experiments/_cli.py``) are read off its fields, and the
+    parameters a worker accepts (``ACCEPTANCE_KEYS``) and the console's creation
+    defaults (``hitl_state.WEB_CREATE_DEFAULTS``) are read off its fields, and the
     verdict functions take the rules whole. A rule without a default
     (``REQUIRED_ACCEPTANCE_KEYS``) is named by every record.
     """

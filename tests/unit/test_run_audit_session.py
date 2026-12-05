@@ -1,24 +1,18 @@
 from __future__ import annotations
 
-import argparse
-from dataclasses import fields
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from autotrade.common.records import read_json_object
 from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
 from autotrade.environment.sandbox import SandboxSpec
 from autotrade.pipelines import worker as worker_module
-from autotrade.pipelines.config import (
-    REQUIRED_ACCEPTANCE_KEYS,
-    AcceptanceRules,
-    acceptance_for,
-)
-from autotrade.pipelines.hitl_state import WEB_CREATE_DEFAULTS
-from scripts.experiments import _cli
-from scripts.experiments._cli import add_acceptance_arguments
-from tests.unit.support.acceptance_fixture import REQUIRED_RULES
+from autotrade.webui import manager as manager_module
+from scripts.experiments import run_audit_session
 
 
 class _ProviderConstructed(RuntimeError):
@@ -91,73 +85,58 @@ def _stub_the_pit_release(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_the_audit_parser_exposes_every_create_time_gate() -> None:
-    """The acceptance rules are stamped into ``params.json`` when the experiment is
-    created and nothing can move them afterwards, so a field the parser does
-    not expose pins every audited experiment at its default. The flags are read off
-    the rules' own fields: unset is ``None`` (the worker's default), a count
-    parses as an integer and a limit as a float. A rule without a default
-    takes the console's creation value, and is a required flag where the
-    console has none."""
+def _documented_request() -> dict[str, object]:
+    """The worked request in the entrypoint's own help."""
 
-    parser = argparse.ArgumentParser()
-    add_acceptance_arguments(parser)
-    with pytest.raises(SystemExit):
-        parser.parse_args([])
-    unset = vars(parser.parse_args(["--research-years=5"]))
-    assert unset == {
-        rule.name: WEB_CREATE_DEFAULTS[rule.name] if rule.name in REQUIRED_ACCEPTANCE_KEYS else None
-        for rule in fields(AcceptanceRules)
-    } | {"research_years": 5}
-    assert all(action.help for action in parser._actions)
-
-    chosen = parser.parse_args(
-        ["--research-years=2", "--test-step-months=1", "--max-drawdown=0.3", "--tracking-error-cap=0.08"]
-    )
-    named = {
-        key: value
-        for key, value in vars(chosen).items()
-        if value is not None and key not in REQUIRED_ACCEPTANCE_KEYS
-    }
-    assert named == {"test_step_months": 1, "max_drawdown": 0.3, "tracking_error_cap": 0.08}
-    assert type(chosen.research_years) is int and type(chosen.max_drawdown) is float
-    # The rules accept what the parser hands them.
-    AcceptanceRules(**REQUIRED_RULES, **{"beta_min": 0.85, "beta_max": 1.15, **named})
-    for wrong in ("--research-years=2.5", "--validates-per-step=x", "--ablation-required=false"):
-        with pytest.raises(SystemExit):
-            parser.parse_args(["--research-years=1", wrong])
+    text = str(run_audit_session.__doc__)
+    return json.loads(text[text.index("{") : text.index("}") + 1])
 
 
-def test_an_experiment_created_from_the_command_line_holds_the_consoles_creation_rules(
-    tmp_path: Path,
+def test_an_audited_experiment_is_created_as_the_console_creates_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An audited experiment is judged as a console experiment created the same day would
-    be: the rules' own defaults, a limit the operator names, and none of the
-    retired switches."""
+    """One parameter surface: the request in the entrypoint's help, created by
+    the console, writes the params.json the audit writes, every default and
+    creation stamp alike. Only what a request cannot carry differs: the
+    executor and the session image the flags name."""
 
-    def params(*flags: str, overrides: dict[str, object] | None = None) -> dict[str, object]:
-        parser = argparse.ArgumentParser()
-        parser.add_argument("--experiment-id", required=True)
-        parser.add_argument("--max-research-minutes", type=int, default=20)
-        _cli.add_path_arguments(parser, tmp_path)
-        _cli.add_calendar_arguments(parser)
-        _cli.add_schedule_arguments(parser)
-        _cli.add_snapshot_window_arguments(parser)
-        _cli.add_model_arguments(parser)
-        add_acceptance_arguments(parser)
-        args = parser.parse_args(
-            ["--experiment-id", "audit", "--research-years=1", *flags]
-        )
-        return _cli._build_worker_params(args, repo_root=tmp_path, overrides=overrides)
+    monkeypatch.setattr(manager_module, "utc_now", lambda mode: "2026-12-05T00:00:00+08:00")
+    monkeypatch.setattr(manager_module, "create_skill_library_snapshot", lambda *args, **kwargs: None)
+    request = _documented_request()
+    manager = manager_module.ExperimentManager(run_audit_session.REPO_ROOT, tmp_path / "experiments")
+    with patch.object(manager, "_preflight"), patch.object(manager, "start_worker", return_value={}):
+        manager.create_experiment(dict(request))
+    created = read_json_object(tmp_path / "experiments" / str(request["experiment_id"]) / "hitl/params.json")
+    audited = json.loads(
+        json.dumps(run_audit_session.audit_params(request, local_dev=False, sandbox_image=None))
+    )
+    # Where the console keeps its experiments, and its mark on what it created.
+    own = {"experiments_root", "_creation_surface"}
+    assert {k: v for k, v in audited.items() if k not in own} == {
+        k: v for k, v in created.items() if k not in own
+    }
+    flagged = run_audit_session.audit_params(request, local_dev=True, sandbox_image="audit-image:test")
+    assert (flagged["execution_mode"], flagged["agent_sandbox_image"]) == ("trusted", "audit-image:test")
 
-    created = params()
-    assert acceptance_for(created) == AcceptanceRules(**REQUIRED_RULES)
-    assert "dividend_tax" not in created
-    assert created["delisting_rules"] is True
-    assert acceptance_for(params("--max-drawdown=0.3")).max_drawdown == 0.3
-    # The retired endpoint and credential overrides are no parameter at all.
-    with pytest.raises(ValueError, match=r"unknown experiment parameters: \['llm_api_key_env', 'llm_base_url'\]"):
-        params(overrides={"llm_base_url": "https://x.example.test/v1", "llm_api_key_env": "SECRET"})
+
+def test_a_request_the_console_refuses_is_refused_before_anything_is_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A misspelt parameter, and a host one that only a flag sets, are refused
+    with the console's own message, and no experiment is created."""
+
+    request = {**_documented_request(), "experiment_id": "audit_refused_test"}
+    path = tmp_path / "request.json"
+    for extra, message in (
+        ({"max_research_minute": 20}, "unknown experiment parameters: max_research_minute"),
+        ({"agent_sandbox_image": "x"}, "console-managed parameters are not accepted: agent_sandbox_image"),
+    ):
+        path.write_text(json.dumps({**request, **extra}), encoding="utf-8")
+        with pytest.raises(SystemExit) as refused:
+            run_audit_session.main(["--request", str(path)])
+        assert refused.value.code == 2
+        assert message in capsys.readouterr().err
+    assert not (run_audit_session.REPO_ROOT / "experiments" / "audit_refused_test").exists()
 
 
 def test_the_one_assembly_builds_every_gateway_by_its_role(
@@ -259,19 +238,3 @@ def test_the_pipeline_uses_the_experiments_own_pit_view_seed(
         _build(options)
 
     assert captured["pit_views_seed"] == tmp_path / "data/pit_views_seed_ext"
-
-
-def test_the_audit_calendar_defaults_are_the_console_geometry() -> None:
-    """The audit CLI and the console must launch the same research calendar."""
-    from argparse import ArgumentParser
-
-    from autotrade.pipelines.calendar import GEOMETRY_PARAMETERS
-    from autotrade.pipelines.hitl_state import WEB_CREATE_DEFAULTS
-    from scripts.experiments._cli import add_calendar_arguments
-
-    parser = ArgumentParser()
-    add_calendar_arguments(parser)
-    args = parser.parse_args([])
-    assert {name: getattr(args, name) for name in GEOMETRY_PARAMETERS} == {
-        name: WEB_CREATE_DEFAULTS[name] for name in GEOMETRY_PARAMETERS
-    }

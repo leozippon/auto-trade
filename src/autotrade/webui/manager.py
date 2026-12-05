@@ -313,6 +313,37 @@ def gpu_request(params: Mapping[str, object]) -> int:
     return int(read_param(params, "gpu_count") or 0)  # type: ignore[call-overload]
 
 
+def creation_stamps(merged: Mapping[str, object]) -> dict[str, object]:
+    """What creation stamps into a merged create request
+    (``experiment_params.console_request``) that its pre-flight accepted, so that
+    a later change of a default or of the host cannot move an experiment created
+    now: the pretrained store generation every container of the experiment
+    mounts, the acceptance rules resolved (``config.acceptance_for``), the boards
+    the initial cash qualifies for unless the request named them, the exchange's
+    delisting rules (an experiment created before them has no key and keeps the
+    Broker it was created with) and the time.
+
+    The console's create, the round launcher's starter smoke and the audit
+    entrypoint (``scripts/experiments/run_audit_session.py``) all stamp through
+    this one function. A host without a pretrained store raises
+    ``pretrained.PretrainedStoreError``: no experiment whose contract promises
+    one is created there.
+    """
+
+    boards = merged["permitted_boards"]
+    return {
+        "pretrained_manifest_sha256": pretrained.manifest_digest(),
+        **acceptance_for(merged).to_record(),
+        "permitted_boards": (
+            list(default_permitted_boards(float(merged["initial_cash"])))  # type: ignore[arg-type]
+            if boards is None
+            else boards
+        ),
+        "delisting_rules": True,
+        "_created_at": utc_now("auto"),
+    }
+
+
 class ManagerError(RuntimeError):
     pass
 
@@ -396,14 +427,12 @@ class ExperimentManager:
             self._require_free_space()
             merged["_creation_surface"] = "webui"
             self._preflight(merged, directory)
-            # The store generation every container of this experiment will mount:
-            # the current one, pinned by its manifest's digest before anything is
-            # written. Each container start mounts the pinned generation's own
-            # directory, so a generation installed later reaches only experiments
-            # created after it, and a host without a store creates no experiment
-            # whose contract promises one.
+            # Stamped before anything is written. The pretrained generation is
+            # pinned by its manifest's digest and each container start mounts that
+            # generation's own directory, so a generation installed later reaches
+            # only experiments created after it.
             try:
-                merged["pretrained_manifest_sha256"] = pretrained.manifest_digest()
+                merged.update(creation_stamps(merged))
             except pretrained.PretrainedStoreError as exc:
                 raise ManagerError(str(exc)) from exc
             _open_ref_store(directory)
@@ -422,21 +451,6 @@ class ExperimentManager:
             except Exception:
                 self._discard_half_created(directory)
                 raise
-            # The acceptance rules are resolved once, here, and stamped in
-            # like every other default this table merges: an experiment's gates then
-            # live in its own params.json, and a later change to the defaults
-            # or to the beta band that travels with a cap cannot move an experiment
-            # that has already been created.
-            merged.update(acceptance_for(merged).to_record())
-            # So are the boards the account may buy on, from the capital the
-            # pre-flight has just accepted, unless the request named them.
-            if merged["permitted_boards"] is None:
-                merged["permitted_boards"] = list(default_permitted_boards(float(merged["initial_cash"])))  # type: ignore[arg-type]
-            # Every experiment created from now on settles delistings and
-            # refuses consolidation-period buys; one created before has no key
-            # and keeps the Broker it was created with.
-            merged["delisting_rules"] = True
-            merged["_created_at"] = utc_now("auto")
             write_json_atomic(hitl / "params.json", merged)
             write_control(hitl / "control.json", ControlState())
             write_json_atomic(

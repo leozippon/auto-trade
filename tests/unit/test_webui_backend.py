@@ -9,7 +9,6 @@ forward seal and the best-experiment ranking are in
 
 from __future__ import annotations
 
-import argparse
 import errno
 import io
 import json
@@ -262,26 +261,6 @@ def test_site_footer_shows_icp_and_public_security_filings(tmp_path: Path):
     assert gongan.status_code == 200
     assert gongan.headers["content-type"] == "image/png"
     assert gongan.content[:8] == b"\x89PNG\r\n\x1a\n"
-
-
-def test_cli_exposes_distinct_session_and_subagent_model_choices() -> None:
-    from scripts.experiments._cli import add_model_arguments
-
-    parser = argparse.ArgumentParser()
-    add_model_arguments(parser)
-    defaults = parser.parse_args([])
-    assert (defaults.model, defaults.subagent_model, defaults.compact_model) == (
-        WEB_CREATE_DEFAULTS["model"],
-        WEB_CREATE_DEFAULTS["subagent_model"],
-        WEB_CREATE_DEFAULTS["compact_model"],
-    )
-    assert not hasattr(defaults, "nl_model")
-    assert not hasattr(defaults, "meta_model")
-    mixed = parser.parse_args(
-        ["--model", "gpt-6.1-sol", "--subagent-model", LOCAL_QWEN_MODEL]
-    )
-    assert mixed.model == "gpt-6.1-sol"
-    assert mixed.subagent_model == LOCAL_QWEN_MODEL
 
 
 def test_agent_trace_is_redacted_bounded_and_private(tmp_path: Path):
