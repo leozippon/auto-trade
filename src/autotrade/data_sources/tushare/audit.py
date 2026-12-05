@@ -188,7 +188,11 @@ def write_audit(
     **summary: object,
 ) -> int:
     """Write one audit's status report, print its summary line, and return
-    its exit code: 1 when it found an error."""
+    its exit code: 1 when it found an error. The metadata names the vendor
+    document of every scoped dataset that has one."""
+    doc_refs = {name: INTEGRATED_DOC_REFS[name] for name in sorted(set(scope["datasets"]) & set(INTEGRATED_DOC_REFS))}
+    if doc_refs:
+        metadata = {**(metadata or {}), "doc_refs": doc_refs}
     report = build_quality_report(report_type=report_type, scope=scope, findings=findings, metadata=metadata)
     counts = report["finding_counts"]
     write_quality_report(output, report)
@@ -1360,27 +1364,23 @@ def audit_fundamental_completeness(raw_dir: Path, args: argparse.Namespace, add)
 
 @dataclass(frozen=True)
 class DomainAuditProfile:
-    """Shared partition-inventory + key/PIT auditor knobs for one raw domain.
+    """How one raw domain (text/macro/event/board) differs in the shared
+    partition-inventory + key/PIT auditor.
 
-    The four domain auditors (text/macro/event/board) were hand-written copies
-    of the same shape and had drifted (uneven pagination-probe exclusion,
-    text-only empty early-return, event-only zero_rows_ok). The profile keeps
-    the differences that decide a finding's severity -- the drifted ones
-    included, since the domain status files the snapshot gates read carry
-    those severities -- and the check names stay the per-domain contract.
+    Each field decides a finding's severity or the shape of its details in the
+    domain status file the snapshot gates read, so the differences stay per
+    domain; the check names are the per-domain contract.
     """
 
     domain: str                    # check-name suffix: <api>_<domain>_partitions/_keys
     exact_limit_rows: frozenset    # row counts that look like a page-limit truncation
     apply_pagination_probe: bool   # exclude partitions with a recorded pagination probe
-    empty_error_mode: str          # "with_expected" | "always" | "early_return"
     blank_mode: str                # "per_key_field" | "available_at_total" | "available_at_rows"
     partitions_message: str
     keys_message: str
     partition_prefix: str | None = None  # event: strategy partition glob + ignored tracking
-    zero_rows_ok: bool | None = None     # event: emitted and gates the zero-rows warning
+    zero_rows_ok: bool | None = None     # None: zero-row partitions and stale feeds go unchecked
     availability_required: bool = True   # board static_full: availability is not an error
-    expected_fields: tuple = ()          # spec request contract for the payload check
 
 
 def audit_domain_dataset(raw_dir: Path, spec, expected_paths: set[Path], add, profile: DomainAuditProfile) -> None:
@@ -1399,14 +1399,6 @@ def audit_domain_dataset(raw_dir: Path, spec, expected_paths: set[Path], add, pr
     expected_set = {path.resolve() for path in expected_paths}
     missing_expected = sorted(str(path) for path in expected_set - file_set)
     extra_files = sorted(str(path) for path in file_set - expected_set)
-    if profile.empty_error_mode == "early_return" and not files:
-        add("error", f"{spec.api_name}_{profile.domain}_partitions", f"{spec.api_name} {profile.domain} dataset is missing", {
-            "strategy": spec.strategy,
-            "expected_files": len(expected_set),
-            "missing_expected_files": len(missing_expected),
-            "missing_sample": missing_expected[:10],
-        })
-        return
     parquet_meta = {str(path.with_suffix(path.suffix + ".meta.json")) for path in files}
     meta_set = {str(path) for path in meta_files}
     missing_meta = sorted(parquet_meta - meta_set)
@@ -1419,11 +1411,7 @@ def audit_domain_dataset(raw_dir: Path, spec, expected_paths: set[Path], add, pr
         if rows in profile.exact_limit_rows
         and not (profile.apply_pagination_probe and has_pagination_probe(Path(path)))
     ]
-    has_error = bool(missing_expected or missing_meta or orphan_meta)
-    if profile.empty_error_mode == "always":
-        has_error = has_error or not files
-    elif profile.empty_error_mode == "with_expected":
-        has_error = has_error or (not files and expected_set)
+    has_error = bool(not files or missing_expected or missing_meta or orphan_meta)
     # zero_rows_ok suppresses the zero-row warning partition by partition, so a
     # discontinued feed can die silently (slb_len_mm published its last row on
     # 2025-07-25 and stayed empty for a year without a single finding). A long
@@ -1510,7 +1498,7 @@ def audit_domain_dataset(raw_dir: Path, spec, expected_paths: set[Path], add, pr
     )
     audit_business_payload(
         files, spec.api_name, f"{spec.api_name}_{profile.domain}_payload", add,
-        key_columns=tuple(spec.key_columns), expected_fields=profile.expected_fields,
+        key_columns=tuple(spec.key_columns), expected_fields=spec_fields_tuple(spec),
     )
 
 
@@ -1583,7 +1571,6 @@ def audit_text_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pat
         # fire for a single text dataset; include the spec's own limit.
         exact_limit_rows=frozenset({spec.page_limit, 5000, 6000, 7000, 8000, 10000}),
         apply_pagination_probe=False,
-        empty_error_mode="early_return",
         blank_mode="available_at_total",
         partitions_message="text partition inventory",
         keys_message="text key and PIT checks",
@@ -1591,7 +1578,6 @@ def audit_text_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pat
         # trailing-zero stale-feed detector (news src=fenghuang died 2026-04
         # and stayed invisible for four months without it).
         zero_rows_ok=spec.zero_rows_ok,
-        expected_fields=spec_fields_tuple(spec),
     ))
 
 
@@ -1638,12 +1624,6 @@ def audit_text_only(args: argparse.Namespace) -> int:
             "end_date": args.text_end_date,
             "datasets": datasets,
         },
-        metadata={
-            "doc_refs": {
-                dataset: INTEGRATED_DOC_REFS[dataset]
-                for dataset in sorted(set(datasets) & set(INTEGRATED_DOC_REFS))
-            },
-        },
     )
 
 def selected_audit_macro_datasets(args: argparse.Namespace) -> list[str]:
@@ -1675,11 +1655,9 @@ def audit_macro_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pa
         # are covered too.
         exact_limit_rows=frozenset({spec.page_limit, 1000, 2000, 3000, 4000, 5000, 8000, 10000}),
         apply_pagination_probe=False,
-        empty_error_mode="with_expected",
         blank_mode="per_key_field",
         partitions_message="macro/global partition inventory",
         keys_message="key, PIT, and duplicate checks",
-        expected_fields=spec_fields_tuple(spec),
     ))
 
 
@@ -1759,10 +1737,6 @@ def audit_macro_only(args: argparse.Namespace) -> int:
         },
         metadata={
             "unit_rules": macro_unit_rules(),
-            "doc_refs": {
-                dataset: INTEGRATED_DOC_REFS[dataset]
-                for dataset in sorted(set(datasets) & set(INTEGRATED_DOC_REFS))
-            },
         },
         unresolved_columns=unresolved_columns,
     )
@@ -1858,7 +1832,6 @@ def audit_event_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pa
         domain="event",
         exact_limit_rows=frozenset({spec.page_limit, 5000, 6000, 10000}),
         apply_pagination_probe=True,
-        empty_error_mode="always",
         blank_mode="per_key_field",
         partitions_message="event/flow partition inventory",
         keys_message="key, duplicate, and PIT checks",
@@ -1949,10 +1922,6 @@ def audit_event_flow_only(args: argparse.Namespace) -> int:
         metadata={
             "unit_rules": event_unit_rules(),
             "pit_rules": declared_pit_rules(EVENT_FLOW_SPECS),
-            "doc_refs": {
-                dataset: INTEGRATED_DOC_REFS[dataset]
-                for dataset in sorted(set(datasets) & set(INTEGRATED_DOC_REFS))
-            },
         },
         unresolved_columns=unresolved_columns,
     )
@@ -1970,7 +1939,6 @@ def audit_board_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pa
         domain="board",
         exact_limit_rows=frozenset({spec.page_limit}),
         apply_pagination_probe=True,
-        empty_error_mode="always",
         blank_mode="available_at_rows",
         partitions_message="board-trading partition inventory",
         keys_message="board-trading key and PIT checks",
@@ -2025,10 +1993,6 @@ def audit_board_trading_only(args: argparse.Namespace) -> int:
         metadata={
             "unit_rules": board_unit_rules(),
             "pit_rules": declared_pit_rules(BOARD_TRADING_SPECS),
-            "doc_refs": {
-                dataset: INTEGRATED_DOC_REFS[dataset]
-                for dataset in sorted(set(datasets) & set(INTEGRATED_DOC_REFS))
-            },
         },
     )
 
@@ -2109,10 +2073,6 @@ def audit_core_market(args: argparse.Namespace) -> int:
         },
         metadata={
             "unit_rules": core_market_unit_rules(),
-            "doc_refs": {
-                dataset: INTEGRATED_DOC_REFS[dataset]
-                for dataset in sorted(set(datasets) & set(INTEGRATED_DOC_REFS))
-            },
         },
     )
 
@@ -2145,10 +2105,6 @@ def audit_fundamental_raw(args: argparse.Namespace) -> int:
         },
         metadata={
             "unit_rules": fundamental_unit_rules(),
-            "doc_refs": {
-                dataset: INTEGRATED_DOC_REFS[dataset]
-                for dataset in sorted(set(datasets) & set(INTEGRATED_DOC_REFS))
-            },
             "windows": {
                 "fundamental": {
                     "start_date": args.fundamental_start_date,

@@ -197,6 +197,34 @@ class AuditTest(LakeTestCase):
         self.assertEqual(details["trailing_zero_row_partitions"], 3)
         self.assertEqual(details["stale_feed_sources"], ["src=deadfeed"])
 
+    def test_every_domain_shares_the_empty_dataset_and_request_contract_rules(self):
+        # A dataset with no partition file is an error in every domain, even
+        # with nothing expected yet, and every domain's payload check holds the
+        # newest partition to the fields its spec requests.
+        cases = (
+            ("text", audit.audit_text_dataset, specs.TEXT_SPECS["npr"]),
+            ("macro", audit.audit_macro_dataset, specs.MACRO_SPECS["shibor"]),
+            ("event", audit.audit_event_dataset, specs.EVENT_FLOW_SPECS["moneyflow"]),
+            ("board", audit.audit_board_dataset, specs.BOARD_TRADING_SPECS["limit_list_d"]),
+        )
+        for domain, auditor, spec in cases:
+            with self.subTest(domain=domain):
+                dataset_dir = self.raw_dir / spec.api_name
+                dataset_dir.mkdir(parents=True)
+                findings = audit.Findings()
+                auditor(self.raw_dir, spec, set(), findings)
+                self.assertIn(("error", f"{spec.api_name}_{domain}_partitions"), [(item["severity"], item["check"]) for item in findings])
+
+                fields = audit.spec_fields_tuple(spec)
+                dropped = next(field for field in reversed(fields) if field not in spec.key_columns)
+                pd.DataFrame([{field: "1" for field in fields if field != dropped}]).to_parquet(
+                    dataset_dir / "trade_date=20260701.parquet", index=False
+                )
+                findings = audit.Findings()
+                auditor(self.raw_dir, spec, set(), findings)
+                payload = next(item for item in findings if item["check"] == f"{spec.api_name}_{domain}_payload")
+                self.assertEqual((payload["severity"], payload["details"]["missing_expected_fields"]), ("warning", [dropped]))
+
     def test_fundamental_cap_plateau_flags_periods_pinned_at_dataset_max(self):
         # A vendor per-call cap pins many periods at exactly the dataset
         # maximum (cashflow_vip held 23 periods at 6,400); organic counts vary,
