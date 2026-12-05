@@ -1581,6 +1581,10 @@ function el(tag, attrs = {}, ...children) {
       for (const item of items.flat())
         if (item !== null && item !== undefined) this.children.push(item);
     },
+    replaceChildren(...items) {
+      this.children = [];
+      this.append(...items);
+    },
     get childNodes() { return this.children; },
   };
   node.append(...children);
@@ -1737,3 +1741,36 @@ console.log(String(runningSubagentDock(blocks.slice(0, 2), detail, "run_1")));
     # The card's head row is a button carrying the same action.
     assert lines[5] == "button head subagent-head 打开子代理 Trace function"
     assert lines[6] == "null"
+
+
+def test_the_subagent_trace_modal_owns_its_timers(tmp_path: Path) -> None:
+    """The modal's clock and refresh are not the page's: the experiment page
+    clears its live timers on every re-read (a new validate, a control
+    action) without closing the modal, which then froze. They stop on their
+    own once the modal closes."""
+
+    body = """
+const timers = new Map();
+let nextTimer = 0;
+globalThis.setInterval = (tick) => { timers.set(++nextTimer, tick); return nextTimer; };
+globalThis.clearInterval = (id) => { timers.delete(id); };
+let modalBody = null;
+const showModal = (title, body) => { modalBody = body; body.isConnected = true; };
+const closeModal = () => { modalBody.isConnected = false; };
+const api = async () => ({ header: { status: "running" }, blocks: [{ kind: "user" }] });
+const subagentTraceHead = () => el("div");
+const renderTraceBlocks = () => "";
+const isRunningSubagent = () => true;
+const tickElapsedClocks = () => {};
+await openSubagentTrace({ experiment_id: "exp" }, "run_1", { task_id: "agent_1", role: "developer" });
+console.log(`${liveTimers.length} ${timers.size}`);
+closeModal();
+for (const tick of [...timers.values()]) await tick();
+console.log(timers.size);
+"""
+    lines = _run_app_js_snippet(
+        tmp_path,
+        body,
+        heads=("function setPollInterval(", "async function openSubagentTrace("),
+    ).splitlines()
+    assert lines == ["0 2", "0"]

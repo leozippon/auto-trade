@@ -5391,7 +5391,6 @@ async function openSubagentTrace(detail, runRef, block) {
       clearInterval(clock);
     }
   }, 5000);
-  liveTimers.push(clock, poll);
 }
 
 function subagentTraceHead(payload, detail) {
