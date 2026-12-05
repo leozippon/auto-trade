@@ -3870,7 +3870,7 @@ def test_time_budget_notice_states_remaining_minutes_and_backtests() -> None:
     assert [n["used_fraction"] for n in notices] == [0.5, 0.75, 0.9]
     assert [n["remaining_minutes"] for n in notices] == [750.0, 333.3, 83.3]
     assert [n["smoke_backtests"] for n in notices] == [0, 1, 1]
-    assert all(n["validates"] == 0 and n["tests"] == 0 and n["complete_validations"] == 0 for n in notices)
+    assert all(n["validates"] == 0 and n["tests"] == 0 for n in notices)
     delivered = [
         json.loads(str(message.content))
         for message in llm.calls[-1]["messages"]

@@ -874,7 +874,6 @@ class AgentSessionRunner:
             notice_indices[level.budget] = index
             if crossed is None:
                 continue
-            complete = len(self._complete_validation_nodes)
             payload: dict[str, object] = {
                 "observation": "budget_notice",
                 "budget": level.budget,
@@ -883,7 +882,6 @@ class AgentSessionRunner:
                 "smoke_backtests": backtests["smoke_backtest"],
                 "validates": backtests["validate"],
                 "tests": backtests["test"],
-                "complete_validations": complete,
             }
             # What the host does once a budget runs out is the prompt's process
             # section and the wrap-up's, not repeated on every notice.
@@ -892,7 +890,7 @@ class AgentSessionRunner:
                 f"{_budget_spent_phrase(level, crossed)}；"
                 f"至今 smoke_backtest {backtests['smoke_backtest']} 次、"
                 f"validate {backtests['validate']} 次、test {backtests['test']} 次、"
-                f"完整 Validation {complete} 个。"
+                f"完整 Validation {len(self._complete_validation_nodes)} 个。"
                 + (f"{advice}。" if advice else "")
             )
             messages.append(
