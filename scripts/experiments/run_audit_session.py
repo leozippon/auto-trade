@@ -59,6 +59,7 @@ EXPERIMENTS_ROOT = REPO_ROOT / "experiments"
 
 from autotrade.common.records import read_json_object
 from autotrade.environment.artifacts import FilesystemArtifactStore
+from autotrade.environment.contract_fingerprint import REBUILD_COMMAND
 from autotrade.environment.pretrained import PretrainedStoreError
 from autotrade.environment.sandbox import DEFAULT_IMAGE, GpuMode
 from autotrade.pipelines import ExperimentLedger
@@ -176,10 +177,7 @@ def _require_docker_image(image: str) -> None:
         check=False,
     )
     if result.returncode != 0:
-        raise SystemExit(
-            f"missing Docker image {image!r}. Build it first, for example: "
-            "docker build -t autotrade-sandbox:latest -f ops/docker/sandbox.Dockerfile ."
-        )
+        raise SystemExit(f"missing Docker image {image!r}. Build it first, for example: {REBUILD_COMMAND}")
 
 
 if __name__ == "__main__":
