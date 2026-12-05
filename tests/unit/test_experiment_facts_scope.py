@@ -28,7 +28,7 @@ from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.sandbox import SandboxSpec
-from tests.unit.support.agent_fixture import run_facts
+from tests.unit.support.agent_fixture import RUN_BUDGETS, run_facts
 
 
 def _data_summary(rows: dict[str, int]) -> dict[str, object]:
@@ -51,7 +51,7 @@ def test_the_session_facts_hold_values_and_leave_the_prompts_prose_out() -> None
     """The process, the hidden periods, the failure causes, the clock pauses
     and the batch's clock scaling are the system prompt's and the tool
     descriptions'; the facts carry no second copy of them, and no date after
-    the research years."""
+    the validation years."""
 
     facts = run_facts(
         budgets={**CONTAINER, "deadline_seconds": 43800.0, "batch_validate_max_concurrency": 3}
@@ -68,7 +68,7 @@ def test_the_session_facts_hold_values_and_leave_the_prompts_prose_out() -> None
     assert budgets["batch_validate_max_concurrency"] == 3
     assert not [key for key, value in budgets.items() if isinstance(value, str)]
     rendered = json.dumps(facts, ensure_ascii=False)
-    for later in ("2026", "202507", "2025-07"):
+    for later in ("2027", "202607", "2026-07"):
         assert later not in rendered
     assert '"s4"' not in rendered
 
@@ -98,7 +98,6 @@ def test_the_geometry_fact_lists_the_research_years_alone() -> None:
     facts = run_facts(
         research=record,
         acceptance_rules=acceptance_facts({"acceptance_rules": rules, "research": record}),
-        budgets={"validates_per_step": 6},
     )
     geometry = facts["research_geometry"]
     assert [year["label"] for year in geometry["years"]] == ["Y1", "Y2", "Y3"]
@@ -123,13 +122,13 @@ def test_the_signal_screen_path_is_a_fact_only_where_the_mount_exists() -> None:
         docker_facts = build_experiment_facts(
             manifest=manifest,
             ref_store=store,
-            acceptance_rules=None,
+            acceptance_rules={},
             runtime_env={"mode": "docker"},
         )
         local_facts = build_experiment_facts(
             manifest=manifest,
             ref_store=store,
-            acceptance_rules=None,
+            acceptance_rules={},
             runtime_env={"mode": "local"},
         )
     screen = docker_facts["source_refs"]["signal_screen_ref"]
@@ -220,7 +219,7 @@ def test_the_session_is_told_which_index_it_is_measured_against() -> None:
         build_experiment_facts(
             manifest={"kind": "research", "broker_profile": BrokerProfile().to_record()},
             ref_store=AgentRefStore(Path(tmp) / "experiment"),
-            acceptance_rules=None,
+            acceptance_rules={},
         )
 
 
@@ -311,7 +310,7 @@ def test_the_facts_publish_the_strategy_containers_cpu_quota_and_batch_width() -
     )["budgets"]
     assert budgets["strategy_cpus"] == 16.0
     assert budgets["batch_validate_max_concurrency"] == 5
-    assert "strategy_cpus" in build_system_prompt(experiment_facts=run_facts(budgets=CONTAINER))
+    assert "strategy_cpus" in build_system_prompt(experiment_facts=run_facts())
     assert "strategy_cpus" not in run_facts(budgets={}).get("budgets", {})
 
 
@@ -352,8 +351,8 @@ def test_the_sandbox_gpus_are_one_fact_and_steer_the_orientation() -> None:
     """A session on an A100 could learn the card model only through nvidia-smi,
     and the card sat idle while LightGBM trained on CPU. The Sandbox's cards are
     one fact, count and model read off its own spec; with cards the orientation
-    closes with one bullet that says what the cards are for and what counts as
-    using them, and names no card; without any it reads unchanged."""
+    carries one bullet that says what the cards are for and what counts as
+    using them, and names no card; without any it carries none."""
 
     a100 = run_facts(
         sandbox_spec=SandboxSpec(gpu=(0,), gpu_count=1, gpu_name_filter="A100").to_record()
@@ -363,16 +362,13 @@ def test_the_sandbox_gpus_are_one_fact_and_steer_the_orientation() -> None:
     orientation = prompt[prompt.index("# 研究取向") : prompt.index("# 读数")]
     assert SESSION_GPU_ORIENTATION_BULLET.startswith("- GPU 留给需要它的方法：")
     assert "\n" not in SESSION_GPU_ORIENTATION_BULLET
-    assert orientation.rstrip().endswith("\n" + SESSION_GPU_ORIENTATION_BULLET)
-    assert orientation.count("\n- ") == 3
+    assert orientation.count("\n" + SESSION_GPU_ORIENTATION_BULLET + "\n") == 1
     assert "A100" not in orientation
 
     # gpu_count 0 is a spec without a GPU request (worker.resolve_worker_options).
     cpu = run_facts(sandbox_spec=SandboxSpec(gpu=None, gpu_count=0).to_record())
     assert cpu["runtime_tools"]["sandbox_gpus"] == "none"
-    prompt = build_system_prompt(experiment_facts=cpu)
-    assert prompt.startswith(PROTOCOL_INSTRUCTION + "\n\n# 环境")
-    assert SESSION_GPU_ORIENTATION_BULLET not in prompt
+    assert SESSION_GPU_ORIENTATION_BULLET not in build_system_prompt(experiment_facts=cpu)
 
 
 def _orientation(facts: dict[str, object]) -> str:
@@ -384,13 +380,16 @@ def test_the_orientation_states_the_strategy_limits_as_timeouts() -> None:
     """Replay results report each call's seconds, and the owner does not want
     them read as a cost to cut: the orientation states the experiment's own
     per-decision and per-fit limits as timeouts against a runaway call, never as
-    a daily allowance, so it never claims an hour the experiment does not grant,
-    and says nothing when the facts state no limits. With cards it follows the
-    GPU bullet."""
+    a daily allowance, so it never claims an hour the experiment does not grant.
+    With cards it follows the GPU bullet."""
 
     def limits(inference: float, fit: float, **overrides: object) -> dict[str, object]:
         return run_facts(
-            budgets={"strategy_inference_timeout_seconds": inference, "strategy_fit_timeout_seconds": fit},
+            budgets={
+                **RUN_BUDGETS,
+                "strategy_inference_timeout_seconds": inference,
+                "strategy_fit_timeout_seconds": fit,
+            },
             **overrides,
         )
 
@@ -405,11 +404,7 @@ def test_the_orientation_states_the_strategy_limits_as_timeouts() -> None:
     assert quarter.endswith(SESSION_BUDGET_ORIENTATION_BULLET.format(inference="15 分钟", fit="1 小时 30 分钟"))
     assert [chinese_duration(s) for s in (90, 360, 3661.0)] == ["1 分钟 30 秒", "6 分钟", "1 小时 1 分钟 1 秒"]
 
-    # Without both limits the static part is the protocol as written, and the
-    # bullet is the only line the limits add to it.
-    fit_only = run_facts(budgets={"strategy_fit_timeout_seconds": 7200})
-    for facts in (run_facts(), fit_only, {"identity": {"session_kind": "research"}}):
-        assert build_system_prompt(experiment_facts=facts).startswith(PROTOCOL_INSTRUCTION + "\n\n# 环境")
+    # The bullet is the only line the limits add to the static part.
     stable = build_system_prompt(experiment_facts=limits(3600, 7200)).split("# 环境")[0]
     bullet = SESSION_BUDGET_ORIENTATION_BULLET.format(inference="1 小时", fit="2 小时")
     assert stable.replace("\n" + bullet, "", 1) == PROTOCOL_INSTRUCTION + "\n\n"

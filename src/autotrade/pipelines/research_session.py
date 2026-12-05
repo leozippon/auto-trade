@@ -1354,7 +1354,6 @@ class LLMResearchDeveloper:
                 acceptance_rules=acceptance_facts(manifest.data),
                 runtime_env=read_json_object(paths.runtime_env),
                 data_summary=read_json_object(paths.data_summary),
-                max_llm_calls=request.max_llm_calls,
                 context_compaction={
                     "enabled": self.compact_llm is not None,
                     "token_threshold": self.context_compaction.token_threshold,

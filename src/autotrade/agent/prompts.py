@@ -270,18 +270,15 @@ def build_run_section(experiment_facts: Mapping[str, object]) -> str:
     ``validation_period``, ``step``, ``steps``, ``steps_tested``,
     ``test_horizon``), ``artifact_contract.acceptance_rules.significance``
     (``alpha``, ``threshold_over_one_year``, ``threshold_over_validation_period``) and
-    ``budgets.validates_per_step``. Empty for facts whose geometry states no
-    test horizon; a geometry that does state one must carry every other key.
-    The session budgets (``budgets.deadline_seconds``, ``max_llm_calls``,
+    ``budgets.validates_per_step``; a missing key fails the prompt. The session
+    budgets (``budgets.deadline_seconds``, ``max_llm_calls``,
     ``max_api_spend_usd``) add a line with their totals, how inference time is
-    counted and when the host reports use (:func:`_run_budget_line`); a budget
-    the facts do not carry is left out of it. ``budgets.workspace_storage_bytes``
-    adds the closing storage line (:func:`_run_storage_line`).
+    counted and when the host reports use (:func:`_run_budget_line`), and
+    ``budgets.workspace_storage_bytes`` the closing storage line
+    (:func:`_run_storage_line`).
     """
 
-    geometry = experiment_facts.get("research_geometry")
-    if not isinstance(geometry, Mapping) or "test_horizon" not in geometry:
-        return ""
+    geometry = experiment_facts["research_geometry"]
     rules = experiment_facts["artifact_contract"]["acceptance_rules"]  # type: ignore[index]
     significance = rules["significance"]
     budgets = experiment_facts["budgets"]
@@ -298,35 +295,25 @@ def build_run_section(experiment_facts: Mapping[str, object]) -> str:
         + (f"，测到 {geometry['test_horizon']}。" if tested else "。"),
         f"- 门槛：α = {significance['alpha']}；一年区间约 {significance['threshold_over_one_year']}，整个验证期约 {significance['threshold_over_validation_period']}；达标还要主动超额为正。",
         f"- `validate`：第一次 `test` 之前、以及相邻两次 `test` 之间，各至多 {allowance} 次。",
+        _run_budget_line(budgets),  # type: ignore[arg-type]
+        _run_storage_line(budgets),  # type: ignore[arg-type]
     ]
-    for line in (_run_budget_line(budgets), _run_storage_line(budgets)):  # type: ignore[arg-type]
-        if line:
-            lines.append(line)
     return "\n".join(lines)
 
 
 def _run_budget_line(budgets: Mapping[str, object]) -> str:
     """The session budgets, how inference time is counted, that there is no
-    token budget, and when the runner reports use; empty when the facts carry
-    none of the three. Sessions with totals only invented their own usage
-    ("27k tokens used out of 32k", "28 hours with 55 % remaining")."""
+    token budget, and when the runner reports use. Sessions with totals only
+    invented their own usage ("27k tokens used out of 32k", "28 hours with
+    55 % remaining")."""
 
-    seconds = budgets.get("deadline_seconds")
-    calls = budgets.get("max_llm_calls")
-    spend = budgets.get("max_api_spend_usd")
-    totals: list[str] = []
-    if seconds is not None:
+    totals = (
         # The clock pauses only inside smoke_backtest, validate, test and
         # run_null_control (``InferenceTimeBudget.pause`` in session_tools).
-        totals.append(
-            f"推理时间 {chinese_duration(seconds)}（会话的墙钟时间，回放与随机对照的等待不计）"  # type: ignore[arg-type]
-        )
-    if calls is not None:
-        totals.append(f"模型调用 {calls} 次")
-    if spend is not None:
-        totals.append(f"API 花费 {spend:g} 美元")
-    if not totals:
-        return ""
+        f"推理时间 {chinese_duration(budgets['deadline_seconds'])}（会话的墙钟时间，回放与随机对照的等待不计）",  # type: ignore[arg-type]
+        f"模型调用 {budgets['max_llm_calls']} 次",
+        f"API 花费 {budgets['max_api_spend_usd']:g} 美元",
+    )
     fractions = "、".join(f"{fraction:.0%}" for fraction in BUDGET_NOTICE_FRACTIONS)
     return (
         f"- 预算（整个会话共用）：{'、'.join(totals)}；没有 token 预算，上下文靠压缩（`compact`）管理。"
@@ -336,15 +323,12 @@ def _run_budget_line(budgets: Mapping[str, object]) -> str:
 
 def _run_storage_line(budgets: Mapping[str, object]) -> str:
     """The workspace storage allowance, what counts toward it and that the
-    session keeps to it itself; empty when the facts carry none. Without it
-    sessions filled the shared storage with derived arrays until writes
-    failed, and ``df`` there shows the shared filesystem, not the quota."""
+    session keeps to it itself. Without it sessions filled the shared storage
+    with derived arrays until writes failed, and ``df`` there shows the shared
+    filesystem, not the quota."""
 
-    allowance = budgets.get("workspace_storage_bytes")
-    if allowance is None:
-        return ""
     return (
-        f"- 工作区存储：额度 {int(allowance) / 1024**3:g} GiB，工作区里的全部文件都算，"  # type: ignore[call-overload]
+        f"- 工作区存储：额度 {int(budgets['workspace_storage_bytes']) / 1024**3:g} GiB，工作区里的全部文件都算，"  # type: ignore[call-overload]
         "缓存、中间数组与留下的模型文件在内（用 `du -sh` 量）；宿主不检查，由你守住，不再需要的文件及时删。"
     )
 
@@ -359,50 +343,38 @@ def chinese_duration(seconds: float) -> str:
 
 
 def build_budget_orientation_bullet(experiment_facts: Mapping[str, object]) -> str:
-    """The orientation's strategy-timeout bullet; empty unless the facts state both strategy limits."""
+    """The orientation's strategy-timeout bullet."""
 
-    budgets = experiment_facts.get("budgets")
-    if not isinstance(budgets, Mapping):
-        return ""
-    inference = budgets.get("strategy_inference_timeout_seconds")
-    fit = budgets.get("strategy_fit_timeout_seconds")
-    if inference is None or fit is None:
-        return ""
+    budgets = experiment_facts["budgets"]
     return SESSION_BUDGET_ORIENTATION_BULLET.format(
-        inference=chinese_duration(inference),  # type: ignore[arg-type]
-        fit=chinese_duration(fit),  # type: ignore[arg-type]
+        inference=chinese_duration(budgets["strategy_inference_timeout_seconds"]),  # type: ignore[index]
+        fit=chinese_duration(budgets["strategy_fit_timeout_seconds"]),  # type: ignore[index]
     )
 
 
 def build_system_prompt(
     *,
-    experiment_facts: Mapping[str, object] | None = None,
+    experiment_facts: Mapping[str, object],
     exploration_directive: str = "",
     session_directive: str = "",
 ) -> str:
     # The orientation closes with the GPU bullet when the same
     # ``runtime_tools.sandbox_gpus`` the facts JSON below carries names cards,
-    # then with the strategy-timeout bullet when the facts state both limits.
-    facts = experiment_facts or {}
+    # then with the strategy-timeout bullet.
     closing: list[str] = []
-    runtime_tools = facts.get("runtime_tools")
-    gpus = runtime_tools.get("sandbox_gpus") if isinstance(runtime_tools, Mapping) else None
+    gpus = experiment_facts["runtime_tools"].get("sandbox_gpus")  # type: ignore[attr-defined]
     if gpus and gpus != NO_SANDBOX_GPUS:
         closing.append(SESSION_GPU_ORIENTATION_BULLET)
-    budget = build_budget_orientation_bullet(facts)
-    if budget:
-        closing.append(budget)
+    closing.append(build_budget_orientation_bullet(experiment_facts))
     protocol = PROTOCOL_INSTRUCTION.replace(
         SESSION_ORIENTATION_SECTION,
         "\n".join((SESSION_ORIENTATION_SECTION, *closing)),
         1,
     )
-    context_parts: list[str] = []
-    if experiment_facts:
-        run = build_run_section(experiment_facts)
-        if run:
-            context_parts.append(run)
-        context_parts.append(render_experiment_facts_section(experiment_facts))
+    context_parts = [
+        build_run_section(experiment_facts),
+        render_experiment_facts_section(experiment_facts),
+    ]
     for section in (
         build_exploration_section(exploration_directive),
         build_session_directive_section(session_directive),

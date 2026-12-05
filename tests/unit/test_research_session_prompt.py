@@ -14,14 +14,7 @@ from pathlib import Path
 import pytest
 
 from autotrade.agent import prompts
-
-
-def _full_prompt() -> str:
-    return prompts.build_system_prompt(
-        experiment_facts={"identity": {"session_kind": "research"}},
-        exploration_directive="长期方向",
-        session_directive="本会话指令",
-    )
+from tests.unit.support.agent_fixture import run_facts
 
 
 def test_the_tools_state_the_validate_allowance_the_prompt_states() -> None:
@@ -91,34 +84,29 @@ def test_the_contract_quotes_no_forward_figure_and_names_only_real_row_fields() 
 
 
 def _run_facts(**geometry: object) -> dict[str, object]:
-    """Facts carrying what the run section reads, at a five-year research and
-    five-year validation geometry with quarterly steps; ``years`` lists the
-    research years, as the facts do."""
+    """The fixture's run facts at a five-year research and five-year
+    validation geometry with quarterly steps; ``years`` lists the research
+    years, as the facts do."""
 
     from autotrade.pipelines.verdict import residual_threshold
 
-    return {
-        "research_geometry": {
-            "test_horizon": "20200731",
-            "research_period": "20150801..20200731",
-            "years": [{"label": f"Y{index}", "end": f"{2015 + index}0731"} for index in range(1, 6)],
-            "validation_period": "20200801..20250731",
-            "step": "quarter",
-            "steps": 20,
-            "steps_tested": 0,
-            **geometry,
-        },
-        "artifact_contract": {
-            "acceptance_rules": {
-                "significance": {
-                    "alpha": 0.05,
-                    "threshold_over_one_year": round(residual_threshold(1.0, 0.05), 3),
-                    "threshold_over_validation_period": round(residual_threshold(5.0, 0.05), 3),
-                }
-            }
-        },
-        "budgets": {"validates_per_step": 6},
+    facts = run_facts()
+    facts["research_geometry"] = {
+        "test_horizon": "20200731",
+        "research_period": "20150801..20200731",
+        "years": [{"label": f"Y{index}", "end": f"{2015 + index}0731"} for index in range(1, 6)],
+        "validation_period": "20200801..20250731",
+        "step": "quarter",
+        "steps": 20,
+        "steps_tested": 0,
+        **geometry,
     }
+    facts["artifact_contract"]["acceptance_rules"]["significance"] = {  # type: ignore[index]
+        "alpha": 0.05,
+        "threshold_over_one_year": round(residual_threshold(1.0, 0.05), 3),
+        "threshold_over_validation_period": round(residual_threshold(5.0, 0.05), 3),
+    }
+    return facts
 
 
 def test_the_run_section_states_this_runs_view_steps_and_threshold() -> None:
@@ -154,15 +142,13 @@ def test_the_run_section_states_this_runs_view_steps_and_threshold() -> None:
         prompts.build_run_section(broken)
     with pytest.raises(KeyError):
         prompts.build_run_section(_run_facts(step="week"))
-    # Facts without a test horizon add no section.
-    assert "## 本次运行" not in _full_prompt()
 
 
 def test_the_run_section_states_the_session_budgets() -> None:
     """The three session budgets in words, with what inference time counts,
     that no token budget exists, and the used fractions at which the runner
     sends its notices (the tuple it reads), so a session never has to guess its
-    use. A budget the facts do not carry is left out, never printed as a blank."""
+    use."""
 
     from autotrade.agent.runner import BUDGET_NOTICE_FRACTIONS
 
@@ -176,30 +162,24 @@ def test_the_run_section_states_the_session_budgets() -> None:
     facts["budgets"].update(  # type: ignore[attr-defined]
         deadline_seconds=600_000.0, max_llm_calls=6400, max_api_spend_usd=50.0
     )
-    assert prompts.build_run_section(facts).endswith(
-        f"\n- 预算（整个会话共用）：{clock}、模型调用 6400 次、API 花费 50 美元{rules}"
+    assert (
+        f"\n- 预算（整个会话共用）：{clock}、模型调用 6400 次、API 花费 50 美元{rules}\n"
+        in prompts.build_run_section(facts)
     )
-    del facts["budgets"]["max_api_spend_usd"]  # type: ignore[attr-defined]
-    del facts["budgets"]["max_llm_calls"]  # type: ignore[attr-defined]
-    assert prompts.build_run_section(facts).endswith(f"\n- 预算（整个会话共用）：{clock}{rules}")
-    assert "预算" not in prompts.build_run_section(_run_facts())
 
 
 def test_the_run_section_states_the_workspace_storage_allowance() -> None:
     """The owner's 20 GiB in words, after the session budgets: what counts
     toward it, how to measure it, and that the session keeps to it itself,
-    since the host does not check it. Facts without it add no line."""
+    since the host does not check it."""
 
     from autotrade.pipelines.config import WORKSPACE_STORAGE_ALLOWANCE_BYTES
 
     facts = _run_facts()
-    facts["budgets"].update(  # type: ignore[attr-defined]
-        deadline_seconds=600_000.0, workspace_storage_bytes=WORKSPACE_STORAGE_ALLOWANCE_BYTES
-    )
+    facts["budgets"]["workspace_storage_bytes"] = WORKSPACE_STORAGE_ALLOWANCE_BYTES  # type: ignore[index]
     run = prompts.build_run_section(facts)
     assert run.endswith(
         "\n- 工作区存储：额度 20 GiB，工作区里的全部文件都算，缓存、中间数组与留下的模型文件在内"
         "（用 `du -sh` 量）；宿主不检查，由你守住，不再需要的文件及时删。"
     )
     assert run.index("- 预算（整个会话共用）") < run.index("- 工作区存储")
-    assert "工作区存储" not in prompts.build_run_section(_run_facts())

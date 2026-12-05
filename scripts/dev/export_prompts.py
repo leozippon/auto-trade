@@ -185,7 +185,7 @@ def render() -> str:
             f"{build_session_directive_section('[存在时注入]')}"
         ),
         "",
-        "「本次运行」一段由 `prompts.build_run_section` 从同一份运行事实读出：`research_geometry` 的 `test_horizon`、`research_period`、`years`、`validation_period`、`step`、`steps`、`steps_tested`，`artifact_contract.acceptance_rules.significance` 的 `alpha`、`threshold_over_one_year`、`threshold_over_validation_period`，以及 `budgets` 的 `validates_per_step`、`deadline_seconds`、`max_llm_calls`、`max_api_spend_usd` 与 `workspace_storage_bytes`（运行事实没有的预算项不写），所以文字与 JSON 不会不一致。`experiment_facts` 的主要分区包括：",
+        "「本次运行」一段由 `prompts.build_run_section` 从同一份运行事实读出：`research_geometry` 的 `test_horizon`、`research_period`、`years`、`validation_period`、`step`、`steps`、`steps_tested`，`artifact_contract.acceptance_rules.significance` 的 `alpha`、`threshold_over_one_year`、`threshold_over_validation_period`，以及 `budgets` 的 `validates_per_step`、`deadline_seconds`、`max_llm_calls`、`max_api_spend_usd` 与 `workspace_storage_bytes`，所以文字与 JSON 不会不一致。`experiment_facts` 的主要分区包括：",
         "",
         "| 分区 | 内容 |",
         "| --- | --- |",

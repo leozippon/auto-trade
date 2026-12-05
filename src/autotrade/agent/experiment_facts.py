@@ -70,10 +70,9 @@ def build_experiment_facts(
     *,
     manifest: Mapping[str, object],
     ref_store: AgentRefStore,
-    acceptance_rules: Mapping[str, object] | None,
+    acceptance_rules: Mapping[str, object],
     runtime_env: Mapping[str, object] | None = None,
     data_summary: Mapping[str, object] | None = None,
-    max_llm_calls: int | None = None,
     context_compaction: Mapping[str, object] | None = None,
     model_artifacts_empty: bool | None = None,
 ) -> dict[str, object]:
@@ -83,8 +82,7 @@ def build_experiment_facts(
     dates only; exact trusted details remain in the referenced JSON files.
     ``acceptance_rules`` is the run's rules as the session reads them
     (``pipelines.research_session.acceptance_facts`` of the same manifest);
-    it has no default, so a caller cannot drop the block by leaving it out,
-    and ``None`` states a manifest without acceptance rules.
+    it has no default, so a caller cannot drop the block by leaving it out.
     """
 
     runtime_env = runtime_env or {}
@@ -137,11 +135,7 @@ def build_experiment_facts(
         "visible_timeline": _visible_timeline(
             data_summary=data_summary, snapshot_config=snapshot_config
         ),
-        "budgets": _budget_facts(
-            manifest,
-            max_llm_calls=max_llm_calls,
-            context_compaction=context_compaction,
-        ),
+        "budgets": _budget_facts(manifest, context_compaction=context_compaction),
         # No paths table and no per-file data profile: data_summary.json and
         # the fixed mount layout carry both.
         "artifact_contract": _artifact_contract_facts(
@@ -254,7 +248,6 @@ def _execution_policy(data_summary: Mapping[str, object]) -> dict[str, object]:
 def _budget_facts(
     manifest: Mapping[str, object],
     *,
-    max_llm_calls: int | None,
     context_compaction: Mapping[str, object] | None,
 ) -> dict[str, object]:
     budgets = _as_mapping(manifest.get("budgets"))
@@ -267,7 +260,7 @@ def _budget_facts(
             # wrap-up prompt talk about.
             "deadline_seconds": budgets.get("deadline_seconds"),
             "deadline_grace_seconds": budgets.get("deadline_grace_seconds"),
-            "max_llm_calls": max_llm_calls or budgets.get("max_llm_calls"),
+            "max_llm_calls": budgets.get("max_llm_calls"),
             "max_api_spend_usd": budgets.get("max_api_spend_usd"),
             # The validate allowance of one interval between tests
             # (``AcceptanceRules.validates_per_step``), which the prompt's run
@@ -334,7 +327,7 @@ def _artifact_contract_facts(
     manifest: Mapping[str, object],
     *,
     model_artifacts_empty: bool | None,
-    acceptance_rules: Mapping[str, object] | None,
+    acceptance_rules: Mapping[str, object],
 ) -> dict[str, object]:
     start = dict(_as_mapping(manifest.get("start")))
     start["model_artifacts_empty"] = model_artifacts_empty

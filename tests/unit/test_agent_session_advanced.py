@@ -51,6 +51,7 @@ from tests.unit.support.agent_fixture import (
     TerminalTool,
     make_engine,
     make_runner,
+    run_facts,
     shell_turns,
 )
 from tests.unit.support.llm_fixture import ScriptedLLM
@@ -1257,7 +1258,7 @@ def test_compaction_keeps_the_session_system_prompt_byte_identical(tmp_path: Pat
     because a byte-stable prefix is what the provider's cache keys on."""
     finish, node_id = finish_session_tool(tmp_path)
     system_prompt = build_system_prompt(
-        experiment_facts={"experiment_id": "exp_x", "session_ref": "session_ref_ab"},
+        experiment_facts=run_facts(),
         session_directive="check the volume filter",
     )
     compact_llm = ScriptedLLM(
@@ -1519,7 +1520,7 @@ def test_sessions_reject_tools_outside_their_positive_contracts():
 def test_prompt_and_facts_encode_daily_json_and_hidden_stage_boundaries(
     tmp_path: Path,
 ):
-    prompt = build_system_prompt(experiment_facts={"identity": {"session_kind": "research"}})
+    prompt = build_system_prompt(experiment_facts=run_facts())
     # The prompt points at the contract (the PROMPTS.md snapshot pins its
     # wording); the daily JSON entry, the order array, the execution clock and
     # the bars' history are stated there.
@@ -1546,7 +1547,7 @@ def test_prompt_and_facts_encode_daily_json_and_hidden_stage_boundaries(
             "broker_profile": BrokerProfile().to_record(),
         },
         ref_store=AgentRefStore(tmp_path / "experiment"),
-        acceptance_rules=None,
+        acceptance_rules={},
         runtime_env={"sandbox_spec": {"network": "none"}},
     )
     # The facts carry no visibility policy: the hidden periods are the
@@ -1555,7 +1556,7 @@ def test_prompt_and_facts_encode_daily_json_and_hidden_stage_boundaries(
 
 
 def test_session_prompt_keeps_hard_boundaries_and_leaves_how_tos_mounted(tmp_path):
-    prompt = build_system_prompt(experiment_facts={})
+    prompt = build_system_prompt(experiment_facts=run_facts())
     assert "不从日期、路径、元数据或你作为语言模型自身的知识推断之后的行情" in prompt
     # The shell's foreground cap and its detached-job recipe are the tool's
     # own description (the prompt's absence of them is the snapshot's).
@@ -1678,7 +1679,7 @@ def test_every_tool_named_in_a_prompt_is_registrable_in_that_session():
     # Every allowlisted name must correspond to a tool that exists.
     assert _SESSION_TOOLS <= registrable
 
-    sessions = (("fold", build_system_prompt(experiment_facts={}), _SESSION_TOOLS),)
+    sessions = (("fold", build_system_prompt(experiment_facts=run_facts()), _SESSION_TOOLS),)
     for name, prompt, allowed in sessions:
         referenced = _prompt_tool_tokens(prompt) & registrable
         assert referenced, f"{name} prompt names no tool at all"
@@ -1694,7 +1695,7 @@ def test_the_prompt_tool_check_fails_on_a_tool_the_session_cannot_register():
     from autotrade.agent.runner import _SESSION_TOOLS
 
     registrable = _all_registrable_tool_names()
-    referenced = _prompt_tool_tokens(build_system_prompt(experiment_facts={})) & registrable
+    referenced = _prompt_tool_tokens(build_system_prompt(experiment_facts=run_facts())) & registrable
     assert "report_issue" in referenced
     allowed = set(_SESSION_TOOLS) - {"report_issue"}
     assert sorted(referenced - allowed) == ["report_issue"]
