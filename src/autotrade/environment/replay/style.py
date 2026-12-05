@@ -177,12 +177,8 @@ def slot_benchmark(
             ("ts_code", "==", benchmark_index),
         ],
     )
-    rows = frame[
-        frame["dataset"].astype(str).eq("index_daily")
-        & frame["ts_code"].astype(str).eq(benchmark_index)
-    ]
     result: dict[str, float] = {}
-    for date, raw in zip(rows["trade_date"], rows["pct_chg"]):
+    for date, raw in zip(frame["trade_date"], frame["pct_chg"]):
         try:
             value = float(raw)
         except (TypeError, ValueError):
