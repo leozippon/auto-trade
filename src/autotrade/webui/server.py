@@ -38,7 +38,7 @@ from autotrade.environment.data.contracts import RAW_GENERATION_FILENAME
 from autotrade.environment.gpu import list_gpus
 from autotrade.environment.llm.model_profiles import model_profile
 from autotrade.paper import fills
-from autotrade.paper.books import delete_book, open_registered_book
+from autotrade.paper.books import PAPER_STATE_DIR, delete_book, open_registered_book
 from autotrade.paper.engine import PAPER_STATE_NAME, PaperWriterBusy
 from autotrade.pipelines.hitl_state import (
     HITL_DIR_NAME,
@@ -116,35 +116,7 @@ def _raw_generation_status(repo_root: Path) -> dict[str, object]:
 # whole-history re-pull), which health names.
 _HEALTHY_RAW_STATES = frozenset({"committed", "absent", "updating"})
 
-_UNREADABLE_HITL_HEALTH_ERROR = "HITL control plane is unreadable"
 _UNREADABLE_IDENTITY = "experiment identity state is unreadable"
-
-
-def _health_unreadable_experiments(
-    items: list[dict[str, object]],
-) -> list[dict[str, object]]:
-    """HTTP-boundary view of broken experiment control planes.
-
-    Health is a pathless contract. ``read_status`` ValueError text embeds the
-    absolute HITL path; keep experiment id and exception category, replace the
-    body with a stable phrase.
-    """
-    public: list[dict[str, object]] = []
-    for item in items:
-        raw = str(item.get("error") or "").strip()
-        category, sep, _detail = raw.partition(": ")
-        error = (
-            f"{category}: {_UNREADABLE_HITL_HEALTH_ERROR}"
-            if sep and category
-            else _UNREADABLE_HITL_HEALTH_ERROR
-        )
-        public.append(
-            {
-                "experiment_id": str(item.get("experiment_id") or ""),
-                "error": error,
-            }
-        )
-    return public
 
 
 class _Body(BaseModel):
@@ -347,7 +319,7 @@ def create_app(repo_root: Path, experiments_root: Path | None = None) -> FastAPI
 
     @app.get("/api/health")
     def health() -> dict[str, object]:
-        unreadable = _health_unreadable_experiments(manager.unreadable_experiments())
+        unreadable = manager.unreadable_experiments()
         raw_generation = _raw_generation_status(root)
         # Honest status: degraded while the raw lake has an open issue or its
         # stamp cannot be read (absent = dev/test roots without a lake), or
@@ -748,80 +720,73 @@ def create_app(repo_root: Path, experiments_root: Path | None = None) -> FastAPI
             preview = build_prompt_preview(directory, raw_session_key, body.directive, repo_root=root)
             return {**preview, "prompt": identity.public_text(str(preview.get("prompt") or ""))}
 
-    def _trading_env(env: str) -> str:
-        if env not in trading.TRADING_ENVS:
-            raise HTTPException(status_code=404, detail=f"unknown trading environment: {env}")
-        return env
-
-    def _trading_book(env: str, book: str, panel):
+    def _trading_book(book: str, panel):
         with _http_errors((KeyError, 404)):
-            return panel(root, book, _trading_env(env))
+            return panel(root, book)
 
-    @app.get("/api/trading/{env}/books")
-    def trading_books(env: str):
-        return trading.books_payload(root, _trading_env(env))
+    @app.get("/api/trading/paper/books")
+    def trading_books():
+        return trading.books_payload(root)
 
-    @app.post("/api/trading/{env}/books")
-    def trading_open_book(env: str, body: OpenBookRequest) -> dict[str, object]:
-        _trading_env(env)
+    @app.post("/api/trading/paper/books")
+    def trading_open_book(body: OpenBookRequest) -> dict[str, object]:
         directory = _experiment_dir(body.experiment_id)
         with _http_errors((FileNotFoundError, 404), ((ValueError, OSError, RuntimeError), 400)):
             book_id = open_registered_book(root, directory)
-        return {"env": env, "book_id": book_id}
+        return {"book_id": book_id}
 
-    @app.delete("/api/trading/{env}/books/{book}")
-    def trading_delete_book(env: str, book: str) -> dict[str, object]:
-        state_root = trading.env_dir(root, _trading_env(env))
+    @app.delete("/api/trading/paper/books/{book}")
+    def trading_delete_book(book: str) -> dict[str, object]:
         with _http_errors(
             (KeyError, 404), (ValueError, 400),
             (PaperWriterBusy, 409, f"Paper account {book} is running; delete it after the run"), (OSError, 500),
         ):
-            delete_book(state_root, book)
-        return {"env": env, "deleted": book}
+            delete_book(root / PAPER_STATE_DIR, book)
+        return {"deleted": book}
 
-    @app.get("/api/trading/{env}/books/{book}/status")
-    def trading_book_status(env: str, book: str):
-        return _trading_book(env, book, trading.book_status)
+    @app.get("/api/trading/paper/books/{book}/status")
+    def trading_book_status(book: str):
+        return _trading_book(book, trading.book_status)
 
-    @app.get("/api/trading/{env}/books/{book}/book")
-    def trading_book_identity(env: str, book: str):
-        return _trading_book(env, book, trading.book_payload)
+    @app.get("/api/trading/paper/books/{book}/book")
+    def trading_book_identity(book: str):
+        return _trading_book(book, trading.book_payload)
 
-    @app.get("/api/trading/{env}/books/{book}/signal")
-    def trading_signal(env: str, book: str):
-        return _trading_book(env, book, trading.signal_payload)
+    @app.get("/api/trading/paper/books/{book}/signal")
+    def trading_signal(book: str):
+        return _trading_book(book, trading.signal_payload)
 
-    @app.get("/api/trading/{env}/books/{book}/history")
-    def trading_history(env: str, book: str):
-        return _trading_book(env, book, trading.history_payload)
+    @app.get("/api/trading/paper/books/{book}/history")
+    def trading_history(book: str):
+        return _trading_book(book, trading.history_payload)
 
-    @app.get("/api/trading/{env}/books/{book}/performance")
-    def trading_performance(env: str, book: str):
-        return _trading_book(env, book, trading.performance_payload)
+    @app.get("/api/trading/paper/books/{book}/performance")
+    def trading_performance(book: str):
+        return _trading_book(book, trading.performance_payload)
 
-    @app.get("/api/trading/{env}/books/{book}/snapshot")
-    def trading_snapshot(env: str, book: str):
-        return _trading_book(env, book, trading.snapshot_payload)
+    @app.get("/api/trading/paper/books/{book}/snapshot")
+    def trading_snapshot(book: str):
+        return _trading_book(book, trading.snapshot_payload)
 
-    @app.get("/api/trading/{env}/books/{book}/pnl")
-    def trading_pnl(env: str, book: str):
-        return _trading_book(env, book, trading.pnl_payload)
+    @app.get("/api/trading/paper/books/{book}/pnl")
+    def trading_pnl(book: str):
+        return _trading_book(book, trading.pnl_payload)
 
-    @app.get("/api/trading/{env}/books/{book}/fills")
-    def trading_fills(env: str, book: str):
-        return _trading_book(env, book, trading.fills_payload)
+    @app.get("/api/trading/paper/books/{book}/fills")
+    def trading_fills(book: str):
+        return _trading_book(book, trading.fills_payload)
 
     # The owner's record of what the book's orders actually did: two appends
     # to the book's own fills.jsonl, gated like every other console write
     # (the loopback bind and the edge's login). The run reads the file; the
     # console never writes the book's state.
-    def _book_root(env: str, book: str) -> Path:
+    def _book_root(book: str) -> Path:
         with _http_errors((KeyError, 404)):
-            return trading.book_dir(root, book, _trading_env(env))
+            return trading.book_dir(root, book)
 
-    @app.post("/api/trading/{env}/books/{book}/fills")
-    def trading_record_fills(env: str, book: str, body: FillsRequest) -> dict[str, object]:
-        directory = _book_root(env, book)
+    @app.post("/api/trading/paper/books/{book}/fills")
+    def trading_record_fills(book: str, body: FillsRequest) -> dict[str, object]:
+        directory = _book_root(book)
         with _http_errors(((TypeError, ValueError), 400)):
             lines = fills.record(
                 directory,
@@ -831,14 +796,14 @@ def create_app(repo_root: Path, experiments_root: Path | None = None) -> FastAPI
                 fills=body.fills,
                 today=cn_today(),
             )
-        return {"env": env, "book_id": book, "recorded": len(lines)}
+        return {"book_id": book, "recorded": len(lines)}
 
-    @app.post("/api/trading/{env}/books/{book}/fills/enable")
-    def trading_enable_fills(env: str, book: str) -> dict[str, object]:
-        directory = _book_root(env, book)
+    @app.post("/api/trading/paper/books/{book}/fills/enable")
+    def trading_enable_fills(book: str) -> dict[str, object]:
+        directory = _book_root(book)
         with _http_errors((ValueError, 400)):
             fills.enable(directory)
-        return {"env": env, "book_id": book, "real_fills": True}
+        return {"book_id": book, "real_fills": True}
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -862,22 +827,12 @@ def run(
     host: str = "127.0.0.1",
     port: int = 38888,
     uds: Path | None = None,
-    experiments_root: Path | None = None,
 ) -> None:
-    import signal
-
     import uvicorn
     from uvicorn.config import LOGGING_CONFIG
 
     if uds is None and not is_loopback_host(host):
         raise ValueError("ADM-Cube console only accepts a loopback host or a Unix socket")
-    # Auto-reap detached workers so exited experiments never linger as zombies
-    # (their liveness is judged via status.json pid checks).
-    # CAUTION: with SIGCHLD ignored, every subprocess.run() in THIS process
-    # returns returncode 0 regardless of the child's real exit status. Current
-    # callers (docker cleanup, nvidia-smi) parse stdout or check filesystem
-    # state only; new code here must not rely on returncode/check=True.
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     log_file = Path(repo_root) / CONSOLE_LOG
     log_file.parent.mkdir(parents=True, exist_ok=True)
     log_config = copy.deepcopy(LOGGING_CONFIG)
@@ -894,7 +849,7 @@ def run(
     # on, propagates to uvicorn.
     log_config["loggers"]["uvicorn"]["handlers"].append("file")
     options: dict[str, object] = {
-        "app": create_app(repo_root, experiments_root),
+        "app": create_app(repo_root),
         "access_log": False,
         "log_level": "warning",
         "log_config": log_config,

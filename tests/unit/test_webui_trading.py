@@ -51,7 +51,7 @@ from tests.unit.support.paper_book_fixture import (
 from tests.unit.support.webui_research_experiment import REPLAY, build_experiment
 
 BOOK = "exp"
-# The panels one book's page reads, each under /api/trading/<env>/books/<book>/.
+# The panels one book's page reads, each under /api/trading/paper/books/<book>/.
 BOOK_ROUTES = ("status", "book", "signal", "history", "performance", "snapshot", "pnl")
 
 
@@ -232,7 +232,7 @@ def test_the_signal_is_the_latest_order_sheet_and_history_keeps_every_earlier_da
     assert signal["limit_guidance"].startswith("限价怎么填")
     # The strategy's own order metadata ("call") is writer content, never served.
     assert '"call"' not in json.dumps(signal)
-    assert trading.history_payload(tmp_path, BOOK) == {"env": "paper", "state": "absent", "error": None, "days": []}
+    assert trading.history_payload(tmp_path, BOOK) == {"state": "absent", "error": None, "days": []}
 
     root = engine_book(tmp_path, "20260106", "20260107")
     signal = trading.signal_payload(tmp_path, BOOK)["signal"]
@@ -512,19 +512,12 @@ def test_damaged_fill_and_equity_lines_are_counted_and_projected_to_null(tmp_pat
         assert client.get(f"/api/trading/paper/books/{BOOK}/{route}").status_code == 200, route
 
 
-def test_env_and_book_whitelists_reject_everything_else(tmp_path: Path):
+def test_the_book_whitelist_rejects_everything_else(tmp_path: Path):
     engine_book(tmp_path)
     client = TestClient(create_app(tmp_path))
-    for env in ("live", "sim", "prod", "%2E%2E%2Fpaper", "%2E"):
-        assert client.get(f"/api/trading/{env}/books").status_code == 404, env
-        for route in BOOK_ROUTES:
-            assert client.get(f"/api/trading/{env}/books/{BOOK}/{route}").status_code == 404, (env, route)
     for book in ("..", "%2E%2E", ".hidden", "not-a-book"):
         assert client.get(f"/api/trading/paper/books/{book}/signal").status_code == 404, book
     # Defense in depth below the routes: no path is built from bad input.
-    for env in ("live", "sim", "prod", "../paper", ".", ""):
-        with pytest.raises(KeyError):
-            trading.env_dir(tmp_path, env)
     for book in ("..", "../exp", "", "exp/..", "missing"):
         with pytest.raises(KeyError):
             trading.book_dir(tmp_path, book)
@@ -537,14 +530,13 @@ def test_the_console_opens_a_registered_strategys_book_and_deletes_it_between_ru
     build_experiment(experiments, "loser", "deadline")
     client = TestClient(create_app(tmp_path, experiments))
 
-    def open_book(experiment_id: str, env: str = "paper"):
-        return client.post(f"/api/trading/{env}/books", json={"experiment_id": experiment_id})
+    def open_book(experiment_id: str):
+        return client.post("/api/trading/paper/books", json={"experiment_id": experiment_id})
 
-    assert open_book("exp", env="live").status_code == 404
     assert open_book("missing").status_code == 404
     refused = open_book("loser")
     assert refused.status_code == 400 and "no registered strategy with a forward record" in refused.json()["detail"]
-    assert open_book("exp").json() == {"env": "paper", "book_id": "exp"}
+    assert open_book("exp").json() == {"book_id": "exp"}
     assert [row["book_id"] for row in client.get("/api/trading/paper/books").json()["books"]] == ["exp"]
 
     book = paper_root(tmp_path) / "exp"
@@ -552,8 +544,7 @@ def test_the_console_opens_a_registered_strategys_book_and_deletes_it_between_ru
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # a Paper run owns the book
         busy = client.delete("/api/trading/paper/books/exp")
     assert busy.status_code == 409 and (book / "book.json").is_file()
-    assert client.delete("/api/trading/live/books/exp").status_code == 404
-    assert client.delete("/api/trading/paper/books/exp").json() == {"env": "paper", "deleted": "exp"}
+    assert client.delete("/api/trading/paper/books/exp").json() == {"deleted": "exp"}
     assert client.get("/api/trading/paper/books").json()["books"] == []
     assert client.delete("/api/trading/paper/books/exp").status_code == 404
 
@@ -1161,7 +1152,7 @@ def test_the_status_says_whether_the_session_ahead_has_its_order_sheet(tmp_path:
 def test_the_status_and_health_carry_the_status_ladder(tmp_path: Path):
     _write_snapshot(tmp_path, age_seconds=1.0)
     status = trading.book_status(tmp_path, BOOK)
-    assert (status["env"], status["book_id"], status["state"]) == ("paper", BOOK, "ok")
+    assert (status["book_id"], status["state"]) == (BOOK, "ok")
     assert status["generated_at"].endswith("Z")
     assert status["stale_threshold_seconds"] == trading.STALE_SNAPSHOT_ALERT_SECONDS
 
@@ -1208,7 +1199,7 @@ def test_the_consistency_check_reads_as_one_sentence_and_one_caption_chip():
             _js_top_level(script, "function fmtDate("),
             _js_top_level(script, "const TS_FMT ="),
             _js_top_level(script, "function fmtTs("),
-            "const fmtPrice = (v) => v.toFixed(2), fmtAmountOpt = (v) => `¥${v.toFixed(2)}`;",
+            "const fmtPrice = (v) => v.toFixed(2), fmtAmount = (v) => `¥${v.toFixed(2)}`;",
             _js_top_level(script, "function consistencyDifference("),
             _js_top_level(script, "function consistencyChip("),
             (
@@ -1251,19 +1242,19 @@ def test_the_consistency_check_reads_as_one_sentence_and_one_caption_chip():
 def test_prices_keep_their_cents_and_only_large_amounts_abbreviate():
     """A per-share price is never a money amount: the amount formatter rounded a
     38.389185 fill to ¥38. Prices print at cent resolution, and an amount below
-    ¥10,000 keeps its cents, as the Paper orders sheet prints both."""
+    ¥10,000 keeps its cents, as the Paper orders sheet prints both. A missing
+    amount is a dash, never ¥0.00."""
     script = _app_js()
     harness = "\n".join(
         [
             _js_top_level(script, "const CENTS_FMT ="),
             _js_top_level(script, "function fmtAmount("),
             _js_top_level(script, "function fmtPrice("),
-            _js_top_level(script, "function fmtAmountOpt("),
             (
                 "console.log(JSON.stringify(["
                 "fmtPrice(38.389185), fmtPrice(1450.123456), fmtPrice(0), fmtPrice(null),"
                 " fmtPrice(undefined), fmtPrice('n/a'), fmtAmount(5922), fmtAmount(43.5),"
-                " fmtAmount(-881.4), fmtAmount(146250), fmtAmount(2.5e8), fmtAmountOpt(null)]));"
+                " fmtAmount(-881.4), fmtAmount(146250), fmtAmount(2.5e8), fmtAmount(null), fmtAmount(undefined)]));"
             ),
         ]
     )
@@ -1273,14 +1264,14 @@ def test_prices_keep_their_cents_and_only_large_amounts_abbreviate():
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [
         "38.39", "1,450.12", "0.00", "—", "—", "—",
-        "¥5,922.00", "¥43.50", "¥-881.40", "¥14.6万", "¥2.50亿", "—",
+        "¥5,922.00", "¥43.50", "¥-881.40", "¥14.6万", "¥2.50亿", "—", "—",
     ]
     # Every price column goes through the price formatter.
     for name in (
         "paperPositionsPanel", "paperPnlPanel", "paperSheetBody", "paperOrdersTable", "paperHistoryDay", "ordersNode",
     ):
         assert "fmtPrice(" in _js_top_level(script, f"function {name}("), name
-    assert not re.search(r"fmtAmount(Opt)?\(row\.(price|average_cost|last_price|reference_price)\)", script)
+    assert not re.search(r"fmtAmount\(row\.(price|average_cost|last_price|reference_price)\)", script)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node required for the JS formatters")
@@ -1340,12 +1331,11 @@ def test_every_order_row_names_the_window_it_is_placed_in_batch_by_batch():
     harness = "\n".join(
         [
             _js_top_level(script, "function orderWindowLabel("),
-            _js_top_level(script, "function sheetGroups("),
             _js_top_level(script, "function largestWeight("),
             _js_top_level(script, "function paperOrdersTable("),
             _js_top_level(script, "function orderClipboardText("),
             "const actionCell = (v) => v, windowCell = (row) => row.window_label, weightCell = (v) => v;",
-            "const fmtShares = (v) => v, fmtPrice = (v) => v, fmtAmountOpt = (v) => v;",
+            "const fmtShares = (v) => v, fmtPrice = (v) => v, fmtAmount = (v) => v;",
             "const actionLabel = (v) => ({ buy: '买入', sell: '卖出' })[v];",
             (
                 "const dataTable = (columns, rows) => ({ columns: columns.map((c) => c.label),"

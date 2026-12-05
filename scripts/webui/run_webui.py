@@ -39,20 +39,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional same-machine Unix domain socket instead of TCP; access control "
         "is the socket directory's permissions (overrides --host/--port).",
     )
-    parser.add_argument(
-        "--experiments-root",
-        type=Path,
-        default=repo_root / "experiments",
-        help="Experiments root directory shared with the pipeline CLIs.",
-    )
     args = parser.parse_args(argv)
-    run(
-        repo_root,
-        host=args.host,
-        port=args.port,
-        uds=args.uds,
-        experiments_root=args.experiments_root.resolve(),
-    )
+    run(repo_root, host=args.host, port=args.port, uds=args.uds)
     return 0
 
 

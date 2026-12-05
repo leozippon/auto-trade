@@ -309,6 +309,8 @@ function refreshCharts() {
   new ResizeObserver(sync).observe(bar);
 })();
 
+/* ---------------- utilities ---------------- */
+
 /* Pipeline step keys (research, registered, forward, heldout, readout) travel in
    the hash as they are. */
 function stepKeyToUrl(key) {
@@ -400,43 +402,6 @@ function fmtAge(totalSeconds) {
   if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
   return `${Math.floor(seconds / 86400)} 天`;
 }
-
-function sessionDurationNode(detail, session, prefix = "", className = "") {
-  const node = el("span", { class: className });
-  const fixedValue = (session.record || {}).run_wall_seconds;
-  const fixed = Number(fixedValue);
-  const isFixed =
-    fixedValue !== null &&
-    fixedValue !== undefined &&
-    Number.isFinite(fixed) &&
-    fixed >= 0;
-  const status = detail.status || {};
-  const startedAt =
-    status.session_key === session.key
-      ? Date.parse(status.session_started_at || "")
-      : NaN;
-  const isLive = !isFixed && detail.injectable && Number.isFinite(startedAt);
-  const update = () => {
-    const seconds = isFixed
-      ? fixed
-      : isLive
-        ? Math.max(0, (Date.now() - startedAt) / 1000)
-        : null;
-    node.textContent = [prefix, seconds === null ? "" : fmtDuration(seconds)]
-      .filter(Boolean)
-      .join(" · ");
-  };
-  update();
-  if (isLive)
-    liveTimers.push(
-      setInterval(() => {
-        if (node.isConnected) update();
-      }, 1000),
-    );
-  return node;
-}
-
-/* ---------------- utilities ---------------- */
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -596,23 +561,15 @@ function fmtSharpe(value) {
     : Number(value).toFixed(2);
 }
 
-/* What the worker is doing right now: a stage glyph, the stage, its progress
-   and the tool or call it is on, then a clock since the stage began. The clock
-   is an elapsed node, so whoever holds the line ticks it with
-   tickElapsedClocks; a caller that has its own duration passes elapsed: false.
-   `fraction: false` leaves out the progress, which only reads as done over
-   total: the home card's line carries no such fraction. Null when the status
-   carries no stage. */
-function activityNode(status, { elapsed = true, className = "activity", fraction = true } = {}) {
+/* What the worker is doing right now: a stage glyph, the stage and the tool
+   or call it is on, then a clock since the stage began. The clock is an
+   elapsed node, so whoever holds the line ticks it with tickElapsedClocks; a
+   caller that has its own duration passes elapsed: false. Null when the
+   status carries no stage. */
+function activityNode(status, { elapsed = true, className = "activity" } = {}) {
   const stage = status && status.environment_stage;
   if (!stage) return null;
   const progress = (status && status.environment_progress) || {};
-  const done = Number(progress.completed ?? progress.day_index);
-  const total = Number(progress.total ?? progress.total_days);
-  const measured =
-    fraction && Number.isFinite(done) && Number.isFinite(total) && total > 0
-      ? ` ${done}/${total}`
-      : "";
   const action = progress.tool
     ? ` · ${progress.tool}`
     : progress.call_index
@@ -622,7 +579,7 @@ function activityNode(status, { elapsed = true, className = "activity", fraction
     "span",
     { class: className },
     el("span", { class: "activity-icon", "aria-hidden": "true" }, ENVIRONMENT_STAGE_ICONS[stage] || "⏳"),
-    `${ENVIRONMENT_STAGE_LABELS[stage] || stage}${measured}${action}`,
+    `${ENVIRONMENT_STAGE_LABELS[stage] || stage}${action}`,
   );
   if (elapsed) {
     const clock = elapsedClockNode(
@@ -667,6 +624,172 @@ function escapeHtml(text) {
         ch
       ],
   );
+}
+
+/* Two decimals with thousands separators: the cent resolution the Paper orders
+   sheet prints (paper/orders.py `_money`, `_price`). */
+const CENTS_FMT = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/* A money amount: 万 and 亿 abbreviate the large ones, anything below ¥10,000
+   keeps its cents, and a missing one is "—", never ¥0.00. Never used for a
+   per-share price, which is fmtPrice. */
+function fmtAmount(value) {
+  const n = Number(value);
+  if (value === null || value === undefined || !Number.isFinite(n)) return "—";
+  if (Math.abs(n) >= 1e8) return `¥${(n / 1e8).toFixed(2)}亿`;
+  if (Math.abs(n) >= 1e4) return `¥${(n / 1e4).toFixed(1)}万`;
+  return `¥${CENTS_FMT.format(n)}`;
+}
+
+/* A per-share price, whatever its size; "—" when the value is missing. */
+function fmtPrice(value) {
+  const number = Number(value);
+  return value === null || value === undefined || !Number.isFinite(number)
+    ? "—"
+    : CENTS_FMT.format(number);
+}
+
+function fmtPValue(value) {
+  return Number.isFinite(value) ? value.toFixed(3) : "—";
+}
+
+function fmtSignificant(value) {
+  return value === true ? "是" : value === false ? "否" : "—";
+}
+
+/* An annualised share with its unit; a dash alone where the record states none. */
+function fmtPctPerYear(value) {
+  const text = fmtPct(value);
+  return text === "—" ? text : `${text}/年`;
+}
+
+/* How far the experiment has walked through its validation period: the steps
+   its validation record holds (none before the first test) out of the steps
+   the period tiles into (`validation_steps`). The one figure the card shows as
+   done over total, because the progress is the figure. */
+function fmtSteps(steps, total) {
+  return `${steps ?? 0} / ${total}`;
+}
+
+function fmtBytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes)) return "—";
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+/* Tiles for the figures that exist. A figure the ledger does not carry has no
+   tile at all, so a card never draws a dash where no measurement was made. */
+function presentTiles(specs) {
+  return specs
+    .filter((spec) => spec.value !== null && spec.value !== undefined)
+    .map((spec) => ({
+      label: spec.label,
+      value: spec.fmt(spec.value),
+      cls: spec.signed ? signCls(spec.value) : "",
+      title: spec.title || null,
+    }));
+}
+
+/* Stat tiles: label + semibold value (proportional figures). */
+function statTilesRow(tiles) {
+  return el(
+    "div",
+    { class: "tiles" },
+    ...tiles.map((tile) =>
+      el(
+        "div",
+        { class: "tile", title: tile.title || null },
+        el("div", { class: "tile-label" }, tile.label),
+        el("div", { class: `tile-value ${tile.cls || ""}` }, tile.value),
+      ),
+    ),
+  );
+}
+
+/* A panel's title row: the title, then its badges, notes and actions. */
+function panelHead(title, ...extras) {
+  return el("div", { class: "panel-head" }, el("h4", {}, title), ...extras);
+}
+
+/* A labelled fact as a chip, and a row of the chips that exist: a figure the
+   record does not carry is not a chip at all. */
+function chip(text, title) {
+  return el("span", { class: "stat-chip", title: title || null }, text);
+}
+
+function chipsRow(chips) {
+  const present = chips.filter(Boolean);
+  return present.length ? el("div", { class: "stats-chips section-gap" }, ...present) : null;
+}
+
+/* Every data table. A column marked `num` aligns its header and cells right in
+   tabular digits and every other column reads left, so alignment is decided
+   once per column. The box scrolls sideways instead of the page; `box` adds
+   classes to it ("limit" caps a long list's height). A cell is a value, a node
+   or an array of them, or {value, cls, title} to add a class or a tooltip. */
+function dataTable(columns, rows, { fit = false, box = "" } = {}) {
+  const align = (column) => (column.num ? "num" : "");
+  return el(
+    "div",
+    { class: `table-box ${box}`.trim() },
+    el(
+      "table",
+      { class: fit ? "data fit" : "data" },
+      el(
+        "tr",
+        {},
+        ...columns.map((column) =>
+          el(
+            "th",
+            { class: align(column), title: column.title || null },
+            column.label,
+          ),
+        ),
+      ),
+      ...rows.map((cells) =>
+        el(
+          "tr",
+          {},
+          ...cells.map((cell, index) => {
+            const spec =
+              cell !== null &&
+              typeof cell === "object" &&
+              !cell.nodeType &&
+              !Array.isArray(cell)
+                ? cell
+                : { value: cell };
+            return el(
+              "td",
+              {
+                class: `${align(columns[index])} ${spec.cls || ""}`.trim(),
+                title: spec.title || null,
+              },
+              spec.value ?? "—",
+            );
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+function kvRow(key, value) {
+  return el("tr", {}, el("td", {}, key), el("td", {}, value));
+}
+
+function lazyDetails(summaryText, build, key) {
+  const details = el("details", {}, el("summary", {}, summaryText));
+  if (key) details.dataset.key = key;
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.__filled) {
+      details.__filled = true;
+      details.append(build());
+    }
+  });
+  return details;
 }
 
 /* ---------------- charts ----------------
@@ -1266,30 +1389,6 @@ function barPath(x, zeroY, valueY, w) {
   return `M${x},${zeroY} L${x + w},${zeroY} L${x + w},${y - r} Q${x + w},${y} ${x + w - r},${y} L${x + r},${y} Q${x},${y} ${x},${y - r} Z`;
 }
 
-/* Two decimals with thousands separators: the cent resolution the Paper orders
-   sheet prints (paper/orders.py `_money`, `_price`). */
-const CENTS_FMT = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-/* A money amount: 万 and 亿 abbreviate the large ones, anything below ¥10,000
-   keeps its cents. Never used for a per-share price, which is fmtPrice. */
-function fmtAmount(value) {
-  const n = Number(value) || 0;
-  if (Math.abs(n) >= 1e8) return `¥${(n / 1e8).toFixed(2)}亿`;
-  if (Math.abs(n) >= 1e4) return `¥${(n / 1e4).toFixed(1)}万`;
-  return `¥${CENTS_FMT.format(n)}`;
-}
-
-/* A per-share price, whatever its size; "—" when the value is missing. */
-function fmtPrice(value) {
-  const number = Number(value);
-  return value === null || value === undefined || !Number.isFinite(number)
-    ? "—"
-    : CENTS_FMT.format(number);
-}
-
 /* Single-series bar chart (no legend needed for one series); direct value
    labels when the set is small, tooltips always. */
 function singleSeriesBarChart(
@@ -1370,40 +1469,6 @@ function singleSeriesBarChart(
   wrap.__rerender = () =>
     singleSeriesBarChart(rows, { width: requestedWidth, height, fmt });
   return bindChartTips(wrap);
-}
-
-/* Tiles for the figures that exist. A figure the ledger does not carry has no
-   tile at all, so a card never draws a dash where no measurement was made. */
-function presentTiles(specs) {
-  return specs
-    .filter((spec) => spec.value !== null && spec.value !== undefined)
-    .map((spec) => ({
-      label: spec.label,
-      value: spec.fmt(spec.value),
-      cls: spec.signed ? signCls(spec.value) : "",
-      title: spec.title || null,
-    }));
-}
-
-/* Stat tiles: label + semibold value (proportional figures). */
-function statTilesRow(tiles) {
-  return el(
-    "div",
-    { class: "tiles" },
-    ...tiles.map((tile) =>
-      el(
-        "div",
-        { class: "tile", title: tile.title || null },
-        el("div", { class: "tile-label" }, tile.label),
-        el("div", { class: `tile-value ${tile.cls || ""}` }, tile.value),
-      ),
-    ),
-  );
-}
-
-/* A panel's title row: the title, then its badges, notes and actions. */
-function panelHead(title, ...extras) {
-  return el("div", { class: "panel-head" }, el("h4", {}, title), ...extras);
 }
 
 /* ---------------- graphical primitives ----------------
@@ -1517,7 +1582,7 @@ function fmtMonth(yyyymmdd) {
 
 /* A calendar range as a bar, with segments filled inside it and tick labels
    under it. Null when the range has no two dates. */
-function spanBar(start, end, segments, ticks, { mini = false, pending = false, progress = null } = {}) {
+function spanBar(start, end, segments, ticks, { mini = false, pending = false } = {}) {
   const from = dayIndex(start),
     to = dayIndex(end);
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
@@ -1535,14 +1600,6 @@ function spanBar(start, end, segments, ticks, { mini = false, pending = false, p
           title: segment.title || null,
         }),
       ),
-      // How far a running replay has got, over the whole range.
-      Number.isFinite(progress)
-        ? el("span", {
-            class: "span-progress",
-            style: `width:${(Math.max(0, Math.min(1, progress)) * 100).toFixed(1)}%`,
-            title: `回测进度 ${Math.round(Math.max(0, Math.min(1, progress)) * 100)}%`,
-          })
-        : null,
     ),
     el(
       "span",
@@ -1573,17 +1630,6 @@ function replaySpanBar(replay, focus, opts) {
     { at: replay.replay_end, label: fmtMonth(replay.replay_end) },
   ].filter((tick) => tick.at);
   return spanBar(replay.start, replay.replay_end, segments, ticks, opts);
-}
-
-/* A labelled fact as a chip, and a row of the chips that exist: a figure the
-   record does not carry is not a chip at all. */
-function chip(text, title) {
-  return el("span", { class: "stat-chip", title: title || null }, text);
-}
-
-function chipsRow(chips) {
-  const present = chips.filter(Boolean);
-  return present.length ? el("div", { class: "stats-chips section-gap" }, ...present) : null;
 }
 
 /* Criteria as one line each: a pass or fail mark, the criterion, the measured
@@ -1626,57 +1672,6 @@ function weightCell(weight, largest) {
   };
 }
 
-/* Every data table. A column marked `num` aligns its header and cells right in
-   tabular digits and every other column reads left, so alignment is decided
-   once per column. The box scrolls sideways instead of the page; `box` adds
-   classes to it ("limit" caps a long list's height). A cell is a value, a node
-   or an array of them, or {value, cls, title} to add a class or a tooltip. */
-function dataTable(columns, rows, { fit = false, box = "" } = {}) {
-  const align = (column) => (column.num ? "num" : "");
-  return el(
-    "div",
-    { class: `table-box ${box}`.trim() },
-    el(
-      "table",
-      { class: fit ? "data fit" : "data" },
-      el(
-        "tr",
-        {},
-        ...columns.map((column) =>
-          el(
-            "th",
-            { class: align(column), title: column.title || null },
-            column.label,
-          ),
-        ),
-      ),
-      ...rows.map((cells) =>
-        el(
-          "tr",
-          {},
-          ...cells.map((cell, index) => {
-            const spec =
-              cell !== null &&
-              typeof cell === "object" &&
-              !cell.nodeType &&
-              !Array.isArray(cell)
-                ? cell
-                : { value: cell };
-            return el(
-              "td",
-              {
-                class: `${align(columns[index])} ${spec.cls || ""}`.trim(),
-                title: spec.title || null,
-              },
-              spec.value ?? "—",
-            );
-          }),
-        ),
-      ),
-    ),
-  );
-}
-
 /* ---------------- router ---------------- */
 
 window.addEventListener("hashchange", route);
@@ -1692,7 +1687,7 @@ function route(forceRefresh = false) {
   const force = forceRefresh === true; // hashchange passes an Event, not a force flag.
   const hash = location.hash || "#/";
   // Trading console pages are matched BEFORE the #/exp/... regex.
-  const tradingMatch = hash.match(/^#\/trading\/(paper)(?:\/([^/]+))?$/);
+  const tradingMatch = hash.match(/^#\/trading\/paper(?:\/([^/]+))?$/);
   const qmtMatch = hash === "#/qmt";
   const memoryMatch = hash === "#/memory";
   const archivedMatch = hash === "#/archived";
@@ -1720,10 +1715,7 @@ function route(forceRefresh = false) {
     pollTimer = null;
   }
   pollMarker(null);
-  for (const timer of liveTimers) clearInterval(timer);
-  liveTimers = [];
-  for (const source of liveSources) source.close();
-  liveSources = [];
+  stopLive();
   if (nearScreen) nearScreen.disconnect();
   closeModal();
   setActiveNav(
@@ -1732,40 +1724,32 @@ function route(forceRefresh = false) {
       : memoryMatch
         ? "memory"
         : tradingMatch
-          ? tradingMatch[1]
+          ? "paper"
           : "research",
   );
+  if (!expMatch) detailView = null;
   if (!tradingMatch) tradingView = null;
-  if (tradingMatch) {
-    detailView = null;
-    renderTradingPage(
-      tradingMatch[1],
-      tradingMatch[2] ? decodeURIComponent(tradingMatch[2]) : null,
-    );
-  } else if (qmtMatch) {
-    detailView = null;
-    renderQmtPage();
-  } else if (memoryMatch) {
-    detailView = null;
-    renderMemoryPage();
-  } else if (expMatch) renderDetailPage(expId, key);
-  else if (archivedMatch) {
-    detailView = null;
-    renderArchivedPage();
-  } else {
-    detailView = null;
-    renderHomePage();
-  }
+  if (tradingMatch) renderTradingPage(tradingMatch[1] ? decodeURIComponent(tradingMatch[1]) : null);
+  else if (qmtMatch) renderQmtPage();
+  else if (memoryMatch) renderMemoryPage();
+  else if (expMatch) renderDetailPage(expId, key);
+  else if (archivedMatch) renderArchivedPage();
+  else renderHomePage();
 }
 
-function selectStep(key) {
-  // In-experiment switches bypass route(): stop the previous step's live timers
-  // (GPU refresh, elapsed clocks) or they accumulate per visit. The process
-  // list is rebuilt with them, so its own clocks keep running.
+/* The page's live timers and streams. route() stops them with the page;
+   selectStep with the step pane that owns them. */
+function stopLive() {
   for (const timer of liveTimers) clearInterval(timer);
   liveTimers = [];
   for (const source of liveSources) source.close();
   liveSources = [];
+}
+
+function selectStep(key) {
+  // In-experiment switches bypass route(): stop the previous step's live timers
+  // (GPU refresh, elapsed clocks) or they accumulate per visit.
+  stopLive();
   detailView.selectedKey = key;
   const list = processListPanel(detailView.detail, key);
   detailView.listHost.replaceWith(list);
@@ -1773,9 +1757,19 @@ function selectStep(key) {
   const fresh = sessionDetailPanel(detailView.detail, key);
   detailView.rightHost.replaceWith(fresh);
   detailView.rightHost = fresh;
-  // The control panel is not rebuilt here, so its activity clock is re-armed.
-  if (detailView.barHost)
-    liveTimers.push(setInterval(() => tickElapsedClocks(detailView.barHost), 1000));
+  armDetailClocks();
+}
+
+/* One ticker for the experiment page's own clocks, the control panel's
+   activity and the process list's running session, wherever selectStep or
+   rereadDetail has since put either; a step pane ticks its own. */
+function armDetailClocks() {
+  liveTimers.push(
+    setInterval(() => {
+      tickElapsedClocks(detailView.barHost);
+      tickElapsedClocks(detailView.listHost);
+    }, 1000),
+  );
 }
 
 /* ---------------- the experiment's pipeline, as one list of steps ----------------
@@ -1923,6 +1917,22 @@ function navigatedAway(hash) {
   return location.hash !== hash;
 }
 
+/* A page's first read: its skeleton while the read is out and an empty
+   topbar, then the payload. Null once the reader has left, or when the read
+   failed, whose error is then the page. */
+async function loadPage(layout, read) {
+  const hash = location.hash;
+  $main.replaceChildren(pageSkeleton(layout));
+  $topbarRight.replaceChildren();
+  try {
+    const payload = await read();
+    return navigatedAway(hash) ? null : payload;
+  } catch (error) {
+    if (!navigatedAway(hash)) $main.replaceChildren(el("div", { class: "empty" }, `加载失败：${error.message}`));
+    return null;
+  }
+}
+
 /* The listing the home page holds: every row by id, and the digest of the
    rows that change only with their files (registry.experiment_listing). A
    poll hands the digest back and, while it still matches, receives only the
@@ -1951,19 +1961,9 @@ async function fetchListing() {
 }
 
 async function renderHomePage() {
-  const hash = location.hash;
-  $main.replaceChildren(pageSkeleton("grid"));
-  $topbarRight.innerHTML = "";
   homeListing = null;
-  let payload;
-  try {
-    payload = await fetchListing();
-  } catch (error) {
-    if (navigatedAway(hash)) return;
-    $main.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
-    return;
-  }
-  if (navigatedAway(hash)) return;
+  const payload = await loadPage("grid", fetchListing);
+  if (!payload) return;
   $topbarRight.append(
     el(
       "span",
@@ -2139,18 +2139,8 @@ async function refreshHomePage() {
 /* The archived experiments, read once: none of them runs, so nothing here moves
    until the operator archives or restores one. */
 async function renderArchivedPage() {
-  const hash = location.hash;
-  $main.replaceChildren(pageSkeleton("grid"));
-  $topbarRight.innerHTML = "";
-  let payload;
-  try {
-    payload = await api("/api/experiments?archived=1");
-  } catch (error) {
-    if (navigatedAway(hash)) return;
-    $main.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
-    return;
-  }
-  if (navigatedAway(hash)) return;
+  const payload = await loadPage("grid", () => api("/api/experiments?archived=1"));
+  if (!payload) return;
   const rows = payload.experiments || [];
   $main.replaceChildren(
     el(
@@ -2282,28 +2272,6 @@ function accountTiles(name, slice, cash) {
     : tiles;
 }
 
-function fmtPValue(value) {
-  return Number.isFinite(value) ? value.toFixed(3) : "—";
-}
-
-function fmtSignificant(value) {
-  return value === true ? "是" : value === false ? "否" : "—";
-}
-
-/* An annualised share with its unit; a dash alone where the record states none. */
-function fmtPctPerYear(value) {
-  const text = fmtPct(value);
-  return text === "—" ? text : `${text}/年`;
-}
-
-/* How far the experiment has walked through its validation period: the steps
-   its validation record holds (none before the first test) out of the steps
-   the period tiles into (`validation_steps`). The one figure the card shows as
-   done over total, because the progress is the figure. */
-function fmtSteps(steps, total) {
-  return `${steps ?? 0} / ${total}`;
-}
-
 /* The experiment's progress and whatever evidence it already has, six figures
    in one block: the validation record so far -- its steps out of the
    validation period's, the residual IR over them, its p-value and the
@@ -2420,14 +2388,14 @@ function experimentCard(item, { archived = false } = {}) {
     attentionLine(item),
     readable ? pipelineStepper(item) : null,
     readable && item.worker_alive
-      ? activityNode(item.status, { className: "activity meta-line", fraction: false })
+      ? activityNode(item.status, { className: "activity meta-line" })
       : null,
     readable ? budgetBars(item.budget_used, item.budget, { mini: true }) : null,
     readable ? evidenceTiles(item) : null,
     readable ? cardEquityNode(item) : null,
   );
   const actions = el("div", { class: "actions" });
-  if (!archived && item.kind === "hitl" && item.resumable) {
+  if (!archived && item.resumable) {
     actions.append(
       el(
         "button",
@@ -2511,7 +2479,7 @@ function confirmDeleteBook(bookId) {
           class: "btn danger",
           onclick: async () => {
             try {
-              await api(`/api/trading/${PAPER_ENV}/books/${encodeURIComponent(bookId)}`, {
+              await api(`/api/trading/paper/books/${encodeURIComponent(bookId)}`, {
                 method: "DELETE",
               });
               toast("已删除");
@@ -2956,17 +2924,8 @@ function hashExperimentId() {
 }
 
 async function renderDetailPage(experimentId, selectedKey) {
-  $main.replaceChildren(pageSkeleton("split"));
-  $topbarRight.innerHTML = "";
-  let detail;
-  try {
-    detail = await api(`/api/experiments/${encodeURIComponent(experimentId)}`);
-  } catch (error) {
-    if (hashExperimentId() !== experimentId) return;
-    $main.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
-    return;
-  }
-  if (hashExperimentId() !== experimentId) return;
+  const detail = await loadPage("split", () => api(`/api/experiments/${encodeURIComponent(experimentId)}`));
+  if (!detail) return;
   const status = detail.status || {};
   const rows = processRows(detail);
   if (!selectedKey || !rows.some((row) => row.key === selectedKey))
@@ -2998,11 +2957,8 @@ async function renderDetailPage(experimentId, selectedKey) {
     ),
   );
   // Progress, the current stage and the run's own error ride on the control
-  // row; the head keeps the ending's one-line reason, and the error of an
-  // experiment too broken to have a control row at all.
-  const errors = [
-    detail.state === "unreadable" && detail.error ? detail.error : null,
-  ].filter(Boolean);
+  // row; the head keeps the ending's one-line reason, and the read error of
+  // an experiment whose status cannot be read.
   if (detail.params && Object.keys(detail.params).length)
     head.append(
       el(
@@ -3013,15 +2969,11 @@ async function renderDetailPage(experimentId, selectedKey) {
     );
   const reason = endingReason(detail);
   if (reason) head.append(reason);
-  if (errors.length) head.append(el("div", { class: "sub" }, errors.join(" ｜ ")));
-  const container = el("div", {}, head);
-  let barHost = null;
-  if (detail.kind === "hitl") {
-    // The state, what the worker is doing, the budget and the controls that
-    // act on it; where the experiment is, step by step, is the process list's job.
-    barHost = controlPanel(detail);
-    container.append(barHost);
-  }
+  if (detail.state === "unreadable" && detail.error) head.append(el("div", { class: "sub" }, detail.error));
+  // The state, what the worker is doing, the budget and the controls that
+  // act on it; where the experiment is, step by step, is the process list's job.
+  const barHost = controlPanel(detail);
+  const container = el("div", {}, head, barHost);
   // Creation-time context, one line high: it frames what follows without
   // pushing the live content down.
   container.append(mountedMemoryPanel(detail));
@@ -3041,8 +2993,7 @@ async function renderDetailPage(experimentId, selectedKey) {
   layout.append(listHost, rightHost);
   container.append(layout);
   $main.replaceChildren(container);
-  if (barHost)
-    liveTimers.push(setInterval(() => tickElapsedClocks(barHost), 1000));
+  armDetailClocks();
   pollTimer = pagePoll(async () => {
     if (hashExperimentId() !== experimentId) return;
     const fresh = await api(
@@ -3063,8 +3014,7 @@ async function renderDetailPage(experimentId, selectedKey) {
       route(true);
     else if (detailView && fresh.revision !== detailView.detail.revision)
       await rereadDetail();
-    else if (detailView && detailView.barHost)
-      detailView.barHost.__follow(fresh);
+    else if (detailView) detailView.barHost.__follow(fresh);
   }, 4000);
 }
 
@@ -3123,6 +3073,21 @@ function defaultStepKey(detail, rows) {
   }
   const filled = rows.filter((row) => row.filled);
   return (filled[filled.length - 1] || rows[0] || {}).key;
+}
+
+/* A session's status word and its run time: the recorded wall time once it
+   has one, a clock from its start while it is the current injectable session
+   (ticked with the experiment page's other clocks, armDetailClocks). */
+function sessionDurationNode(detail, session, prefix = "", className = "") {
+  const fixed = (session.record || {}).run_wall_seconds;
+  const status = detail.status || {};
+  const time =
+    Number.isFinite(fixed) && fixed >= 0
+      ? fmtDuration(fixed)
+      : detail.injectable && status.session_key === session.key
+        ? elapsedClockNode(status.session_started_at, "", "")
+        : null;
+  return el("span", { class: className }, prefix, prefix && time ? " · " : null, time);
 }
 
 /* The stepper at full size: one row per step on a vertical rail, the state
@@ -3336,22 +3301,15 @@ function mandateRows(capToken, bandToken, measured, row, t) {
   ];
 }
 
-/* What the three replay stages share: the plan's replay span, how the record
-   will be read (the experiment's own stamped rules), and how far a running
-   replay has got. */
+/* What the three replay stages share: the plan's replay span and how the
+   record will be read (the experiment's own stamped rules). */
 function replayContext(detail) {
   const forward = detail.forward;
   const session = (detail.sessions || []).find((entry) => entry.kind === "forward") || {};
-  const status = detail.status || {};
-  const progress = status.environment_progress || {};
-  const done = Number(progress.completed ?? progress.day_index);
-  const total = Number(progress.total ?? progress.total_days);
-  const replaying = detail.worker_alive && status.session_key === "forward";
   return {
     forward,
     replay: forward ? forward.replay || {} : session.replay || {},
     thresholds: session.thresholds,
-    progress: replaying && Number.isFinite(done) && Number.isFinite(total) && total > 0 ? done / total : null,
   };
 }
 
@@ -3415,17 +3373,17 @@ function forwardPoolBlock(readouts) {
   );
 }
 
-/* 前推回测: the forward slice alone — its span (progress while replaying),
-   once recorded the holder's line and its seed replicates, and the slice's
-   own statistics. Reported, never judged. */
+/* 前推回测: the forward slice alone — its span, once recorded the holder's
+   line and its seed replicates, and the slice's own statistics. Reported,
+   never judged. */
 function forwardStagePanel(detail) {
-  const { forward, replay, progress } = replayContext(detail);
+  const { forward, replay } = replayContext(detail);
   const f = ((forward || {}).slices || {}).forward;
   return el(
     "div",
     { class: "panel section-gap" },
     stageHead("forward", detail),
-    replaySpanBar(replay, "forward", { pending: !forward, progress }),
+    replaySpanBar(replay, "forward", { pending: !forward }),
     replayErrorNode(forward),
     holderLine("前推", f, cashShare(forward, "forward")),
     seedReadingsTable((forward || {}).slices, ["forward"]),
@@ -3444,13 +3402,13 @@ function forwardStagePanel(detail) {
 
 /* Held-out: the tail of the same replay — its span and its statistics. */
 function heldoutStagePanel(detail) {
-  const { forward, replay, progress } = replayContext(detail);
+  const { forward, replay } = replayContext(detail);
   const h = ((forward || {}).slices || {}).heldout;
   return el(
     "div",
     { class: "panel section-gap" },
     stageHead("heldout", detail),
-    replaySpanBar(replay, "heldout", { pending: !forward, progress }),
+    replaySpanBar(replay, "heldout", { pending: !forward }),
     el("div", { class: "meta-line" }, "与前推是同一次连续回测的尾段，读数一并记入读出"),
     replayErrorNode(forward),
     holderLine("Held-out", h, cashShare(forward, "heldout")),
@@ -3528,6 +3486,14 @@ function readoutRule(t) {
   );
 }
 
+/* The validation record's significance reading in one line, as the record
+   panel and the readout state it. */
+function recordHeadline(record) {
+  return record.unmeasured
+    ? `未读出：${record.unmeasured}`
+    : `残差 IR ${fmtSharpe(record.residual_information_ratio)}（门槛 ${fmtSharpe(record.threshold)}，${fmtSharpe(record.years)} 年）· 主动超额 ${fmtPctPerYear(record.plain_excess)} · 达标 ${fmtSignificant(record.significant)} · p = ${fmtPValue(record.p_value)}`;
+}
+
 /* The readout as the record states it: the validation record's significance
    test with its threshold and years, its plain excess and whether it meets the
    bar, its steps out of the validation period's `total` and candidate changes,
@@ -3539,12 +3505,7 @@ function readoutBlock(readout, total) {
   return el(
     "table",
     { class: "kv section-gap" },
-    kvRow(
-      "验证记录",
-      record.unmeasured
-        ? `未读出：${record.unmeasured}`
-        : `残差 IR ${fmtSharpe(record.residual_information_ratio)}（门槛 ${fmtSharpe(record.threshold)}，${fmtSharpe(record.years)} 年）· 主动超额 ${fmtPctPerYear(record.plain_excess)} · 达标 ${fmtSignificant(record.significant)} · p = ${fmtPValue(record.p_value)}`,
-    ),
+    kvRow("验证记录", recordHeadline(record)),
     kvRow("步数 · 换候选", `${fmtSteps(record.steps, total)} 步 · 换候选 ${record.candidate_changes ?? "—"} 次`),
     kvRow(
       "前推读数",
@@ -3554,9 +3515,6 @@ function readoutBlock(readout, total) {
     ),
   );
 }
-
-// The one trading environment with a backend (docs/DEPLOYMENT_DOCUMENTATION.md).
-const PAPER_ENV = "paper";
 
 /* The Paper handoff: the experiment's book once one exists, else, for a registered
    strategy labelled passed, a button that opens one within the cap and the
@@ -3570,12 +3528,12 @@ function paperHandoff(detail) {
       onclick: async () => {
         button.disabled = true;
         try {
-          const opened = await api(`/api/trading/${PAPER_ENV}/books`, {
+          const opened = await api("/api/trading/paper/books", {
             method: "POST",
             body: JSON.stringify({ experiment_id: detail.experiment_id }),
           });
           toast("已建立模拟账户");
-          location.hash = bookHash(PAPER_ENV, opened.book_id);
+          location.hash = bookHash(opened.book_id);
         } catch (error) {
           button.disabled = false;
           toast(error.message, true);
@@ -3593,7 +3551,7 @@ function paperHandoff(detail) {
     title,
     button,
   );
-  api(`/api/trading/${PAPER_ENV}/books`)
+  api("/api/trading/paper/books")
     .then((payload) => {
       const books = (payload.books || []).filter((row) => row.experiment_id === detail.experiment_id);
       if (!books.length) return;
@@ -3604,7 +3562,7 @@ function paperHandoff(detail) {
           "div",
           { class: "meta-line" },
           "模拟账户：",
-          ...books.map((row) => el("a", { href: bookHash(PAPER_ENV, row.book_id) }, row.book_id)),
+          ...books.map((row) => el("a", { href: bookHash(row.book_id) }, row.book_id)),
         ),
       );
     })
@@ -3690,12 +3648,15 @@ async function openParamsModal(detail) {
   const params = detail.params || {};
   // The create form only persists values that differ from the defaults, so the
   // full effective configuration = schema defaults overlaid with params.json.
+  // Without the schema nothing tells a setting from a default: the record is
+  // listed as stored, under the failure.
   let schemaFields = [];
+  let schemaError = null;
   try {
     const schema = await api("/api/parameter-schema");
     schemaFields = (schema.groups || []).flatMap((group) => group.fields || []);
-  } catch {
-    /* fall back to explicit params only */
+  } catch (error) {
+    schemaError = error;
   }
   const render = (value) =>
     el(
@@ -3747,13 +3708,16 @@ async function openParamsModal(detail) {
     "div",
     { class: "params-modal-body" },
     el("p", { class: "hint" }, "实际生效值以 run manifest 为准。"),
+    schemaError
+      ? el("div", { class: "hint warn" }, `参数表读取失败：${schemaError.message}；以下为 params.json 原样记录，未区分显式设置与默认值`)
+      : null,
     explicitRows.length
       ? el("h4", {}, `显式设置（${explicitRows.length}）`)
       : null,
     explicitRows.length ? el("table", { class: "kv" }, ...explicitRows) : null,
-    el("h4", {}, `默认值（${defaultRows.length}）`),
-    el("table", { class: "kv" }, ...defaultRows),
-    extraRows.length ? el("h4", {}, "元数据 / 其他") : null,
+    schemaError ? null : el("h4", {}, `默认值（${defaultRows.length}）`),
+    schemaError ? null : el("table", { class: "kv" }, ...defaultRows),
+    extraRows.length ? el("h4", {}, schemaError ? "params.json" : "元数据 / 其他") : null,
     extraRows.length ? el("table", { class: "kv" }, ...extraRows) : null,
   );
   showModal(`创建参数 · ${detail.experiment_id}`, body, [
@@ -4048,7 +4012,7 @@ function sessionDetailPanel(detail, selectedKey) {
       panel.append(liveTracePanel(detail, session));
     panel.append(injectMessagePanel(detail, session));
   } else {
-    if (detail.kind === "hitl" && detail.stage === "research")
+    if (detail.stage === "research")
       panel.append(directivePanel(detail, session));
     // A session that stopped before it recorded anything has no record, but
     // the trace it wrote is still its own: its counters and its replay.
@@ -4227,16 +4191,13 @@ function recordPanel(detail) {
         { width: 980, height: 220, ddH: 0, markers },
       )
     : null;
-  const headline = record.unmeasured
-    ? `未读出：${record.unmeasured}`
-    : `残差 IR ${fmtSharpe(record.residual_information_ratio)}（门槛 ${fmtSharpe(record.threshold)}）· 主动超额 ${fmtPctPerYear(record.plain_excess)} · 达标 ${fmtSignificant(record.significant)} · p = ${fmtPValue(record.p_value)}`;
   return el(
     "div",
     { class: "panel section-gap" },
     panelHead(
       "验证记录",
       el("span", { class: "badge kind" }, `${fmtSteps(record.steps, detail.validation_steps)} 步 · 测试终点 ${record.test_horizon}`),
-      el("span", { class: "meta-line" }, `${headline} · 换候选 ${record.candidate_changes} 次`),
+      el("span", { class: "meta-line" }, `${recordHeadline(record)} · 换候选 ${record.candidate_changes} 次`),
     ),
     chart,
     dataTable(
@@ -4687,11 +4648,9 @@ async function rereadDetail() {
   // The reader moved to another page while the read was in flight.
   if (detailView !== view) return;
   detailView.detail = detail;
-  if (detailView.barHost) {
-    const bar = controlPanel(detail);
-    detailView.barHost.replaceWith(bar);
-    detailView.barHost = bar;
-  }
+  const bar = controlPanel(detail);
+  detailView.barHost.replaceWith(bar);
+  detailView.barHost = bar;
   selectStep(detailView.selectedKey);
 }
 
@@ -4904,39 +4863,12 @@ function injectMessageDisableReason(detail, session) {
   return "当前没有可接收消息的 Agent 会话。";
 }
 
-function buildInjectMessagePayload(sessionKey, text, interrupt) {
-  return {
-    action: "inject_message",
-    session_key: sessionKey,
-    text,
-    interrupt: Boolean(interrupt),
-  };
-}
-
-function validateInjectMessageText(text) {
-  const value = String(text ?? "");
-  if (!value.trim()) return { ok: false, error: "消息不能为空" };
-  if ([...value].length > INJECT_MESSAGE_MAX_CHARS)
-    return {
-      ok: false,
-      error: `消息不能超过 ${INJECT_MESSAGE_MAX_CHARS} 个字符`,
-    };
-  return { ok: true, text: value };
-}
-
-function inboxQueueSummary(inbox) {
-  const pending = Number((inbox && inbox.pending_count) || 0);
-  const ids = Array.isArray(inbox && inbox.queued_ids)
-    ? inbox.queued_ids.map(String)
-    : [];
-  return { pending_count: pending, queued_ids: ids };
-}
-
 function injectMessagePanel(detail, session) {
   const enabled = injectMessageEnabled(detail, session);
   const reason = injectMessageDisableReason(detail, session);
   const draftKey = injectDraftKey(detail.experiment_id, session.key);
-  const queue = inboxQueueSummary(detail.inbox);
+  // Counts and ids only: the server never sends a queued message's body.
+  const queue = detail.inbox;
   const textarea = el("textarea", {
     class: "directive inject-input",
     maxlength: String(INJECT_MESSAGE_MAX_CHARS),
@@ -4972,18 +4904,18 @@ function injectMessagePanel(detail, session) {
     interruptBtn.disabled = locked;
   };
   setBusy(false);
+  // The textarea's maxlength bounds the length; the server checks it again.
   const submit = async (interrupt) => {
-    const checked = validateInjectMessageText(textarea.value);
-    if (!checked.ok) {
-      toast(checked.error, true);
+    const previous = textarea.value;
+    if (!previous.trim()) {
+      toast("消息不能为空", true);
       return;
     }
-    const previous = textarea.value;
     setBusy(true);
     injectDrafts.delete(draftKey);
     const ok = await sendControlAction(
       detail.experiment_id,
-      buildInjectMessagePayload(session.key, checked.text, interrupt),
+      { action: "inject_message", session_key: session.key, text: previous, interrupt },
       INJECT_MESSAGE_QUEUED_NOTE,
     );
     if (!ok) {
@@ -5154,7 +5086,7 @@ function traceReplayNode(experimentId, runId, detail) {
         runRef: runId,
       });
       loadedBlocks = blocks.length;
-      // D2: the server rejects a window above its own cap with a 422.
+      // The server rejects a window above its own cap with a 422.
       windowBytes = Math.min(
         (Number(data.next_offset) || 0) + 512 * 1024,
         MAX_TRACE_BLOCK_BYTES,
@@ -5201,18 +5133,6 @@ function traceReplayNode(experimentId, runId, detail) {
     if (open && !loadedBlocks && !loading) loadBatch();
   });
   return wrap;
-}
-
-function lazyDetails(summaryText, build, key) {
-  const details = el("details", {}, el("summary", {}, summaryText));
-  if (key) details.dataset.key = key;
-  details.addEventListener("toggle", () => {
-    if (details.open && !details.__filled) {
-      details.__filled = true;
-      details.append(build());
-    }
-  });
-  return details;
 }
 
 const SUBAGENT_STATUS_LABELS = new Map([
@@ -5397,7 +5317,6 @@ async function openSubagentTrace(detail, runRef, block) {
       clearInterval(clock);
     }
   }, 5000);
-  liveTimers.push(clock, poll);
 }
 
 function subagentTraceHead(payload, detail) {
@@ -5493,6 +5412,11 @@ function traceBlockNode(block, index, detail, runRef) {
   return node;
 }
 
+/* A block's head row: its type label, and the time it was recorded. */
+function blockHead(type, label, ts) {
+  return el("div", { class: "head" }, el("span", { class: `type ${type}` }, label), ts ? el("span", {}, fmtTsTime(ts)) : null);
+}
+
 function parentReasoningLabel(detail) {
   const params = (detail && detail.params) || {};
   if (params.no_thinking) return "off";
@@ -5506,14 +5430,7 @@ function renderAgentOutputBlock(node, block, detail) {
   const title = turn
     ? [`第 ${turn} 回合`, model].filter(Boolean).join(" · ")
     : ["Agent", model, effort ? `推理 ${effort}` : ""].filter(Boolean).join(" · ");
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type agent_output" }, title),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead("agent_output", title, block.ts));
   const text = String(block.text || "");
   if (text) node.append(el("div", { class: "llm-content" }, text));
   const contentChars = Number(block.content_chars) || 0;
@@ -5543,15 +5460,7 @@ function renderToolGroupBlock(node, block, index) {
         : toolRowsNode(block.tools),
     key,
   );
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type tool_group" }, "工具"),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-    details,
-  );
+  node.append(blockHead("tool_group", "工具", block.ts), details);
 }
 
 /* `thinking: "inherit"` means the child ran at the parent's effort: show that
@@ -5680,28 +5589,14 @@ function renderSubagentBlock(node, block, detail, runRef) {
 /* A line the trace writer could not encode, or one that exceeded the
    per-event cap: shown as recorded rather than dropped from the projection. */
 function renderRawBlock(node, block) {
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type raw" }, "无法解析的记录"),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead("raw", "无法解析的记录", block.ts));
   const text = String(block.text || "");
   if (text) node.append(el("div", { class: "llm-content" }, text));
 }
 
 /* A wrap-up prompt or an output-truncation notice recorded for the child. */
 function renderMarkerBlock(node, block) {
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type marker" }, String(block.label || "标记")),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead("marker", String(block.label || "标记"), block.ts));
   const text = String(block.text || "");
   if (text) node.append(el("div", { class: "hint" }, text));
 }
@@ -5747,15 +5642,7 @@ function renderNoticeBlock(node, block) {
 }
 
 function renderSummaryBlock(node, block) {
-  const status = String(block.status || "completed");
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: `type subagent ${status}` }, "最终汇报"),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead(`subagent ${String(block.status || "completed")}`, "最终汇报", block.ts));
   const text = String(block.text || "");
   const chars = Number(block.text_chars) || 0;
   node.append(
@@ -5794,14 +5681,7 @@ function toolCallsNode(calls) {
 }
 
 function renderUserBlock(node, block) {
-  node.append(
-    el(
-      "div",
-      { class: "head" },
-      el("span", { class: "type user" }, "用户"),
-      block.ts ? el("span", {}, fmtTsTime(block.ts)) : null,
-    ),
-  );
+  node.append(blockHead("user", "用户", block.ts));
   const text = String(block.text || "");
   if (text) node.append(el("div", { class: "llm-content" }, text));
 }
@@ -5847,13 +5727,17 @@ function toolRowsNode(tools) {
 function stepTreePanel(detail) {
   const host = el("div", {});
   const id = encodeURIComponent(detail.experiment_id);
-  // A tree that cannot be read leaves the host empty rather than the pane in
-  // an error state: the session's own panels below it are unaffected.
-  api(`/api/experiments/${id}/steps`)
-    .catch(() => ({ nodes: [] }))
-    .then((tree) => {
+  // A tree that cannot be read says so in its own panel, never passing for an
+  // experiment with no steps; the session's panels below it are unaffected.
+  api(`/api/experiments/${id}/steps`).then(
+    (tree) => {
       if ((tree.nodes || []).length) host.append(stepTreeSection(detail, tree));
-    });
+    },
+    (error) =>
+      host.append(
+        el("div", { class: "panel" }, panelHead("Step 产物树"), el("div", { class: "hint warn" }, `读取失败：${error.message}`)),
+      ),
+  );
   return host;
 }
 
@@ -6117,18 +6001,28 @@ function stepTreeRow(
           fmtPct(metrics.total_return),
         )
       : null,
-    Number.isFinite(metrics.sharpe)
-      ? el(
-          "span",
-          { class: "step-chip" },
-          `S ${Number(metrics.sharpe).toFixed(2)}`,
-        )
-      : null,
+    Number.isFinite(metrics.sharpe) ? el("span", { class: "step-chip" }, `S ${fmtSharpe(metrics.sharpe)}`) : null,
     ...badges,
     el("span", { class: "step-time" }, fmtTs(node.created_at)),
     actions,
   );
   return row;
+}
+
+/* What the Step tree states about a node, in its tooltip and its modal:
+   [label, value, sign class]. */
+function stepNodeFacts(node) {
+  const m = node.metrics || {};
+  return [
+    node.session_key ? ["会话", sessionLabel(node.session_key)] : null,
+    ["验证收益", fmtPct(m.total_return), signCls(m.total_return)],
+    ["多头收益", fmtPct(m.long_return)],
+    ["Sharpe", fmtSharpe(m.sharpe)],
+    ["最大回撤", fmtPct(m.max_drawdown)],
+    ["记录时间", fmtTs(node.created_at)],
+    node.registered ? ["定版", "本节点是定版产物"] : null,
+    node.status === "failed" ? ["失败原因", node.error || "—"] : null,
+  ].filter(Boolean);
 }
 
 /* One shared fixed-position tooltip: immune to the tree's overflow clipping
@@ -6140,31 +6034,11 @@ function showStepTip(detail, node, row) {
     tip = el("div", { id: "step-tip" });
     document.body.append(tip);
   }
-  const m = node.metrics || {};
-  const line = (k, v) =>
-    el(
-      "div",
-      { class: "step-tip-line" },
-      el("span", { class: "k" }, `${k}：`),
-      String(v),
-    );
-  tip.innerHTML = "";
-  tip.append(
+  const line = (k, v) => el("div", { class: "step-tip-line" }, el("span", { class: "k" }, `${k}：`), v);
+  tip.replaceChildren(
     el("div", { class: "step-tip-title" }, node.node_id),
-    node.session_key ? line("会话", sessionLabel(node.session_key)) : null,
-    line("验证收益", fmtPct(m.total_return)),
-    line("多头收益", fmtPct(m.long_return)),
-    line(
-      "Sharpe",
-      m.sharpe === undefined || m.sharpe === null
-        ? "—"
-        : Number(m.sharpe).toFixed(2),
-    ),
-    line("最大回撤", fmtPct(m.max_drawdown)),
-    line("记录于", fmtTs(node.created_at)),
-    node.registered ? line("定版", "本节点是定版产物") : null,
-    node.status === "failed" ? line("失败原因", node.error || "—") : null,
-    node.has_snapshot ? null : line("快照", "无（失败尝试不留产物）"),
+    ...stepNodeFacts(node).map(([k, v]) => line(k, v)),
+    ...(node.has_snapshot ? [] : [line("快照", "无（失败尝试不留产物）")]),
   );
   tip.style.display = "block";
   const rect = row.getBoundingClientRect();
@@ -6182,7 +6056,6 @@ function hideStepTip() {
 }
 
 function openStepNodeModal(detail, payload, node) {
-  const m = node.metrics || {};
   const zipUrl = `/api/experiments/${encodeURIComponent(detail.experiment_id)}/steps/${encodeURIComponent(node.node_id)}/source.zip`;
   const body = el(
     "div",
@@ -6191,22 +6064,7 @@ function openStepNodeModal(detail, payload, node) {
       "table",
       { class: "kv" },
       kvRow("节点", node.node_id),
-      node.session_key ? kvRow("会话", sessionLabel(node.session_key)) : null,
-      kvRow(
-        "验证收益",
-        el("span", { class: signCls(m.total_return) }, fmtPct(m.total_return)),
-      ),
-      kvRow("多头收益", fmtPct(m.long_return)),
-      kvRow(
-        "Sharpe",
-        m.sharpe === undefined || m.sharpe === null
-          ? "—"
-          : Number(m.sharpe).toFixed(2),
-      ),
-      kvRow("最大回撤", fmtPct(m.max_drawdown)),
-      kvRow("记录时间", fmtTs(node.created_at)),
-      node.registered ? kvRow("定版", "本节点是定版产物") : null,
-      node.status === "failed" ? kvRow("失败原因", node.error || "—") : null,
+      ...stepNodeFacts(node).map(([k, v, cls]) => kvRow(k, cls ? el("span", { class: cls }, v) : v)),
       kvRow("附件", (node.attachments || []).join("、") || "—"),
       kvRow("revision", el("code", {}, String(node.strategy_ref || "—"))),
     ),
@@ -6218,10 +6076,6 @@ function openStepNodeModal(detail, payload, node) {
   if (node.has_snapshot)
     buttons.push(el("a", { class: "btn", href: zipUrl }, "下载源码 + 结果"));
   showModal("Step 节点详情", body, buttons);
-}
-
-function kvRow(key, value) {
-  return el("tr", {}, el("td", {}, key), el("td", {}, value));
 }
 
 /* Per-year breakdown of one replay (stats.sub_windows): the same
@@ -6522,12 +6376,6 @@ function ordersNode(experimentId, result) {
 
 let memoryView = null;
 
-function fmtBytes(value) {
-  const bytes = Number(value);
-  if (!Number.isFinite(bytes)) return "—";
-  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
-}
-
 function memoryLibraryPath() {
   const curated = (memoryView && memoryView.payload.curated) || {};
   return curated.library || "configs/skill_library";
@@ -6540,19 +6388,8 @@ function sameSelection(left, right) {
 async function renderMemoryPage() {
   const hash = location.hash;
   memoryView = null;
-  $main.replaceChildren(pageSkeleton("split"));
-  $topbarRight.replaceChildren();
-  let payload;
-  try {
-    payload = await api("/api/memory");
-  } catch (error) {
-    if (navigatedAway(hash)) return;
-    $main.replaceChildren(
-      el("div", { class: "empty" }, `加载失败：${error.message}`),
-    );
-    return;
-  }
-  if (navigatedAway(hash)) return;
+  const payload = await loadPage("split", () => api("/api/memory"));
+  if (!payload) return;
   memoryView = {
     payload,
     filter: "",
@@ -7481,13 +7318,6 @@ function tradingBadge(state, error = null) {
   return el("span", { class: `badge state-${badgeState}`, title: error || null }, label);
 }
 
-function fmtAmountOpt(value) {
-  const number = Number(value);
-  return value === null || value === undefined || !Number.isFinite(number)
-    ? "—"
-    : fmtAmount(number);
-}
-
 const SHARES_FMT = new Intl.NumberFormat("en-US");
 
 /* Share counts with separators, as the Paper orders sheet prints them. */
@@ -7574,34 +7404,25 @@ function skippedChip(skipped) {
   );
 }
 
-function bookHash(env, book) {
-  return `#/trading/${env}/${encodeURIComponent(book)}`;
+function bookHash(book) {
+  return `#/trading/paper/${encodeURIComponent(book)}`;
 }
 
 /* #/trading/paper is the books overview; #/trading/paper/<book> one book. */
-async function renderTradingPage(env, book) {
-  $main.replaceChildren(pageSkeleton(book ? "stack" : "grid"));
-  $topbarRight.replaceChildren();
+async function renderTradingPage(book) {
   // fillDay and fillDrafts keep the session being recorded and what was typed
   // into its form, so a poll that rebuilds the page never loses either.
-  tradingView = { env, book, signature: "", openDays: new Set(), fillDay: null, fillDrafts: {} };
-  const hash = book ? bookHash(env, book) : `#/trading/${env}`;
-  const load = book ? () => fetchBookBundle(env, book) : () => api(`/api/trading/${env}/books`);
+  tradingView = { book, signature: "", openDays: new Set(), fillDay: null, fillDrafts: {} };
+  const hash = book ? bookHash(book) : "#/trading/paper";
+  const load = book ? () => fetchBookBundle(book) : () => api("/api/trading/paper/books");
   const render = book ? renderBookBundle : renderBooksOverview;
   // After a write: read again now instead of at the next poll.
   tradingView.refresh = async () => {
     const fresh = await load();
     if (tradingView && !navigatedAway(hash)) render(fresh);
   };
-  let bundle;
-  try {
-    bundle = await load();
-  } catch (error) {
-    if (navigatedAway(hash)) return;
-    $main.replaceChildren(el("div", { class: "empty" }, `加载失败：${error.message}`));
-    return;
-  }
-  if (navigatedAway(hash)) return;
+  const bundle = await loadPage(book ? "stack" : "grid", load);
+  if (!bundle) return;
   render(bundle);
   pollTimer = pagePoll(async () => {
     if (!tradingView || navigatedAway(hash)) return;
@@ -7626,7 +7447,7 @@ function redrawTrading(payload, build) {
    only where its verdict stands rides along; artifact, start and initial cash
    belong to the page head that spells it out in full. */
 function bookCard(row) {
-  const href = bookHash(tradingView.env, row.book_id);
+  const href = bookHash(row.book_id);
   const card = el("div", {
     class: "card clickable",
     onclick: () => {
@@ -7713,8 +7534,8 @@ function renderBooksOverview(payload) {
 
 /* One book's reads, one per panel, issued together: api() throws inside
    Promise.all, so one missing route blanks the page. */
-async function fetchBookBundle(env, book) {
-  const base = `/api/trading/${env}/books/${encodeURIComponent(book)}`;
+async function fetchBookBundle(book) {
+  const base = `/api/trading/paper/books/${encodeURIComponent(book)}`;
   const [status, identity, signal, history, performance, snapshot, pnl, fills] = await Promise.all([
     api(`${base}/status`),
     api(`${base}/book`),
@@ -7789,7 +7610,7 @@ function paperHead(status, payload) {
     el(
       "h2",
       {},
-      el("a", { class: "exp-back", href: `#/trading/${tradingView.env}` }, "← 模拟账户"),
+      el("a", { class: "exp-back", href: "#/trading/paper" }, "← 模拟账户"),
       el("span", { class: "exp-name" }, status.book_id),
       tradingBadge(status.state),
     ),
@@ -7805,12 +7626,24 @@ function paperHead(status, payload) {
   );
 }
 
+/* A Paper panel with nothing to draw: its head over the read's error when the
+   book's file is unreadable, else over the empty line. */
+function panelState(head, payload, emptyText = "暂无") {
+  return el(
+    "div",
+    { class: "panel section-gap" },
+    head,
+    payload.state === "unreadable"
+      ? el("div", { class: "hint warn" }, payload.error)
+      : el("div", { class: "empty" }, emptyText),
+  );
+}
+
 /* The Paper verdict the morning run stored (paper/verdict.py), read as
    written: where the book stands, and the reading of its active return. */
 function paperVerdictPanel(payload) {
   const title = "模拟验证";
-  if (payload.state === "unreadable")
-    return el("div", { class: "panel section-gap" }, panelHead(title), el("div", { class: "hint warn" }, payload.error));
+  if (payload.state === "unreadable") return panelState(panelHead(title), payload);
   const verdict = payload.verdict;
   if (!verdict) return null;
   const [badgeState, statusLabel] = VERDICT_STATUS[verdict.status] || ["unknown", verdict.status];
@@ -7886,7 +7719,7 @@ function consistencyDifference(check) {
       : first.level === "fills" && paper && replay
         ? `：${paper.symbol} 模拟账户 ${paper.status} @ ${fmtPrice(paper.price)}，回放 ${replay.status} @ ${fmtPrice(replay.price)}`
         : first.level === "close"
-          ? `：现金差 ${fmtAmountOpt(row.cash_delta)}，总资产差 ${fmtAmountOpt(row.equity_delta)}（回放减模拟账户）`
+          ? `：现金差 ${fmtAmount(row.cash_delta)}，总资产差 ${fmtAmount(row.equity_delta)}（回放减模拟账户）`
           : "";
   const restated = (first.restated || []).length ? `；决策后修订的数据：${first.restated.join("、")}` : "";
   const cause =
@@ -7957,8 +7790,8 @@ function paperConsistencyPanel(payload) {
             mark(row.orders),
             mark(row.fills),
             mark(row.close),
-            fmtAmountOpt(row.cash_delta),
-            fmtAmountOpt(row.equity_delta),
+            fmtAmount(row.cash_delta),
+            fmtAmount(row.equity_delta),
           ]),
         ),
       ),
@@ -7970,14 +7803,6 @@ function paperConsistencyPanel(payload) {
 /* The scale of a holdings table's weight bars: its largest weight. */
 function largestWeight(rows) {
   return Math.max(0, ...rows.map((row) => Number(row.weight) || 0));
-}
-
-/* The batches of a sheet, each placed at one sitting in its own window, in
-   placement order. A payload without them is one batch of every order. */
-function sheetGroups(sheet) {
-  return sheet.groups && sheet.groups.length
-    ? sheet.groups
-    : [{ window: null, title: "", how: "", orders: sheet.orders.map((_, index) => index) }];
 }
 
 /* The rows of one batch an operator executes by hand: what to do, where, on
@@ -8003,7 +7828,7 @@ function paperOrdersTable(sheet, rows) {
       row.name,
       fmtShares(row.quantity),
       fmtPrice(row.reference_price),
-      fmtAmountOpt(row.notional),
+      fmtAmount(row.notional),
       weightCell(weights.has(row.symbol) ? weights.get(row.symbol) : 0, largest),
     ]),
   );
@@ -8026,7 +7851,9 @@ function batchFlows(group) {
    change, so the holdings stay in 当前持仓 alone. */
 function paperSheetBody(sheet) {
   if (!sheet.orders.length) return [el("div", { class: "empty" }, "无订单 · 持仓不变")];
-  const groups = sheetGroups(sheet);
+  // The batches, each placed at one sitting in its own window, in placement
+  // order; the server groups every sheet's orders.
+  const groups = sheet.groups;
   const largest = largestWeight([...sheet.target, { weight: sheet.cash_weight }]);
   return [
     groups.length > 1
@@ -8061,7 +7888,7 @@ function paperSheetBody(sheet) {
       "div",
       { class: "meta-line section-gap batch-cash" },
       "成交后现金 ",
-      fmtAmountOpt(sheet.cash_after),
+      fmtAmount(sheet.cash_after),
       " ",
       weightCell(sheet.cash_weight, largest).value || "",
     ),
@@ -8089,11 +7916,11 @@ function paperSheetBody(sheet) {
             row.name,
             fmtShares(row.quantity),
             fmtPrice(row.reference_price),
-            fmtAmountOpt(row.value),
+            fmtAmount(row.value),
             weightCell(row.weight, largestWeight(sheet.target)),
           ]),
         )
-      : el("div", { class: "meta-line" }, `空仓 · 现金 ${fmtAmountOpt(sheet.cash_after)}`),
+      : el("div", { class: "meta-line" }, `空仓 · 现金 ${fmtAmount(sheet.cash_after)}`),
   ];
 }
 
@@ -8101,7 +7928,7 @@ function paperSheetBody(sheet) {
    window, one tab-separated line per order that names it again: what a manual
    execution needs and nothing else. */
 function orderClipboardText(sheet) {
-  return sheetGroups(sheet)
+  return sheet.groups
     .map((group) =>
       [
         group.title ? `【${group.title}】` : null,
@@ -8174,15 +8001,7 @@ function copyOrdersButton(sheet) {
    order sheet — the same calculation the printed 订单单 reads. */
 function paperSignalPanel(payload, identity) {
   const signal = payload.signal;
-  if (!signal)
-    return el(
-      "div",
-      { class: "panel section-gap" },
-      panelHead("今日信号"),
-      payload.state === "unreadable"
-        ? el("div", { class: "hint warn" }, payload.error)
-        : el("div", { class: "empty" }, "暂无决策"),
-    );
+  if (!signal) return panelState(panelHead("今日信号"), payload, "暂无决策");
   const lastFit = identity.last_fit_date;
   return el(
     "div",
@@ -8233,7 +8052,7 @@ function recordText(row) {
 
 async function postFills(book, body) {
   try {
-    const result = await api(`/api/trading/${tradingView.env}/books/${encodeURIComponent(book)}/fills`, {
+    const result = await api(`/api/trading/paper/books/${encodeURIComponent(book)}/fills`, {
       method: "POST",
       body: JSON.stringify(body),
     });
@@ -8272,7 +8091,7 @@ function confirmRealFills(book) {
           class: "btn primary",
           onclick: async () => {
             try {
-              await api(`/api/trading/${tradingView.env}/books/${encodeURIComponent(book)}/fills/enable`, {
+              await api(`/api/trading/paper/books/${encodeURIComponent(book)}/fills/enable`, {
                 method: "POST",
               });
               closeModal();
@@ -8358,7 +8177,7 @@ function fillRow(row, draft, settled) {
 
 /* A trade the sheet did not ask for, on the session in view. */
 function offSheetForm(day, book) {
-  const draft = { time: "09:30", action: "buy" };
+  const draft = {};
   const clock = el("input", { type: "time", value: "10:00", step: "60" });
   const clockField = el("div", { class: "field" }, el("label", {}, "成交时间"), clock);
   clockField.hidden = true;
@@ -8508,8 +8327,7 @@ function fillSessionLabel(session) {
 function paperFillsPanel(payload, book) {
   if (!payload) return null;
   const title = "成交记录";
-  if (payload.state === "unreadable")
-    return el("div", { class: "panel section-gap" }, panelHead(title), el("div", { class: "hint warn" }, payload.error));
+  if (payload.state === "unreadable") return panelState(panelHead(title), payload);
   if (payload.mode === "off")
     return el(
       "div",
@@ -8647,8 +8465,8 @@ function reconciliationTable(rows) {
         outcomeText(row.simulated),
         outcomeText(row.real),
         Number.isFinite(row.price_bp) ? `${row.price_bp > 0 ? "+" : ""}${row.price_bp.toFixed(1)} bp` : "—",
-        { value: fmtAmountOpt(row.price_cost), cls: row.price_cost > 0 ? "neg" : "" },
-        { value: fmtAmountOpt(row.fee_cost), cls: row.fee_cost > 0 ? "neg" : "" },
+        { value: fmtAmount(row.price_cost), cls: row.price_cost > 0 ? "neg" : "" },
+        { value: fmtAmount(row.fee_cost), cls: row.fee_cost > 0 ? "neg" : "" },
         el("span", { class: `stat-chip ${cls}`.trim() }, label),
       ];
     }),
@@ -8702,8 +8520,8 @@ function paperHistoryDay(day) {
               row.symbol,
               actionCell(row.action),
               Number.isFinite(row.quantity) ? `${row.quantity > 0 ? "+" : ""}${fmtShares(row.quantity)}` : "—",
-              { value: fmtAmountOpt(row.cash), cls: signCls(row.cash) },
-              { value: fmtAmountOpt(row.realized_pnl), cls: row.realized_pnl ? signCls(row.realized_pnl) : "" },
+              { value: fmtAmount(row.cash), cls: signCls(row.cash) },
+              { value: fmtAmount(row.realized_pnl), cls: row.realized_pnl ? signCls(row.realized_pnl) : "" },
             ]),
           ),
         ]
@@ -8733,7 +8551,7 @@ function paperHistoryDay(day) {
             actionCell(row.action),
             fmtShares(row.quantity),
             fmtPrice(row.price),
-            fmtAmountOpt(row.cost),
+            fmtAmount(row.cost),
             {
               value: FILL_STATUS_LABELS[row.status] || row.status,
               cls: row.status === "rejected" ? "neg" : "",
@@ -8750,22 +8568,9 @@ function paperHistoryDay(day) {
    that morning and what filled. A poll keeps the days the reader opened. */
 function paperHistoryPanel(payload) {
   const days = payload.days || [];
-  const panel = el(
-    "div",
-    { class: "panel section-gap" },
-    panelHead(
-      "历史信号",
-      days.length ? el("span", { class: "mode-note" }, `${days.length} 日`) : null,
-    ),
-  );
-  if (payload.state === "unreadable") {
-    panel.append(el("div", { class: "hint warn" }, payload.error));
-    return panel;
-  }
-  if (!days.length) {
-    panel.append(el("div", { class: "empty" }, "暂无"));
-    return panel;
-  }
+  const head = panelHead("历史信号", days.length ? el("span", { class: "mode-note" }, `${days.length} 日`) : null);
+  if (payload.state === "unreadable" || !days.length) return panelState(head, payload);
+  const panel = el("div", { class: "panel section-gap" }, head);
   const list = el("div", { class: "history-list" });
   for (const day of days) {
     const filled = day.fills.filter((row) => row.status === "filled").length;
@@ -8857,15 +8662,7 @@ function paperEquityPanel(payload, pnl) {
     "收益曲线",
     stats ? el("span", { class: "mode-note" }, `模拟账户 ${stats.days} 个交易日`) : null,
   );
-  if (payload.state !== "ok")
-    return el(
-      "div",
-      { class: "panel section-gap" },
-      head,
-      payload.state === "unreadable"
-        ? el("div", { class: "hint warn" }, payload.error)
-        : el("div", { class: "empty" }, "暂无"),
-    );
+  if (payload.state !== "ok") return panelState(head, payload);
   if (stats.days < payload.min_days)
     head.querySelector(".mode-note").title =
       `年化、Sharpe 与最大回撤自第 ${payload.min_days} 个交易日起给出`;
@@ -8948,9 +8745,9 @@ function paperPositionsPanel(payload) {
         "div",
         { class: "meta-line" },
         [
-          `总资产 ${fmtAmountOpt(account.equity)}`,
-          `现金 ${fmtAmountOpt(account.cash)}`,
-          `持仓市值 ${fmtAmountOpt(account.market_value)}`,
+          `总资产 ${fmtAmount(account.equity)}`,
+          `现金 ${fmtAmount(account.cash)}`,
+          `持仓市值 ${fmtAmount(account.market_value)}`,
           account.pending_order_count ? `待成交 ${account.pending_order_count} 笔` : null,
         ]
           .filter(Boolean)
@@ -8975,8 +8772,8 @@ function paperPositionsPanel(payload) {
               fmtShares(row.available_quantity),
               fmtPrice(row.average_cost),
               fmtPrice(row.last_price),
-              fmtAmountOpt(row.market_value),
-              { value: fmtAmountOpt(row.pnl), cls: signCls(row.pnl) },
+              fmtAmount(row.market_value),
+              { value: fmtAmount(row.pnl), cls: signCls(row.pnl) },
               weightCell(row.weight, largestWeight(positions)),
             ]),
             { box: "limit section-gap" },
@@ -9003,16 +8800,9 @@ function paperPnlPanel(payload) {
       ? el("span", { class: "mode-note" }, `按 ${fmtDate(payload.mark_date)} 收盘价`)
       : null,
   );
+  if (payload.state !== "ok") return panelState(head, payload);
   const panel = el("div", { class: "panel section-gap" }, head);
-  if (payload.state !== "ok") {
-    panel.append(
-      payload.state === "unreadable"
-        ? el("div", { class: "hint warn" }, payload.error)
-        : el("div", { class: "empty" }, "暂无"),
-    );
-    return panel;
-  }
-  const signed = (value) => ({ value: fmtAmountOpt(value), cls: value ? signCls(value) : "" });
+  const signed = (value) => ({ value: fmtAmount(value), cls: value ? signCls(value) : "" });
   panel.append(
     el(
       "div",
@@ -9055,7 +8845,7 @@ function paperPnlPanel(payload) {
         row.quantity ? fmtShares(row.quantity) : "已清仓",
         fmtPrice(row.average_cost),
         fmtPrice(row.last_price),
-        fmtAmountOpt(row.market_value),
+        fmtAmount(row.market_value),
         signed(row.unrealized_pnl),
         signed(row.realized_pnl),
         fmtAmount(row.commission),
@@ -9084,7 +8874,6 @@ function paperPnlPanel(payload) {
 }
 
 function renderQmtPage() {
-  tradingView = null;
   $topbarRight.replaceChildren();
   const unavailable = el(
     "span",

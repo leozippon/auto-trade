@@ -65,7 +65,7 @@ def step_tree_view(experiment_dir: Path) -> dict[str, object]:
             except (KeyError, ValueError):
                 public["session_key"] = None
         nodes.append(public)
-    return {"current_node_id": tree.current_node_id, "nodes": nodes}
+    return {"nodes": nodes}
 
 
 def node_export_dir(experiment_dir: Path, node_id: str) -> Path:

@@ -87,7 +87,6 @@ from autotrade.paper.verdict import VERDICT_NAME
 
 from .public_identity import omit_private_paths
 
-TRADING_ENVS = ("paper",)
 # A snapshot older than this is served but flagged: the account data is the
 # last one the engine wrote, not the current one. The book writes once per
 # weekday before the open, so a weekend gap (~72 h) is normal and four days
@@ -100,16 +99,10 @@ STALE_CHECK_DAYS = 8
 MIN_STATISTICS_DAYS = 20
 
 
-def env_dir(repo_root: Path, env: str) -> Path:
-    if env not in TRADING_ENVS:
-        raise KeyError(f"unknown trading environment: {env}")
-    return Path(repo_root) / PAPER_STATE_DIR
-
-
-def book_dir(repo_root: Path, book: str, env: str = "paper") -> Path:
+def book_dir(repo_root: Path, book: str) -> Path:
     """One book's directory; anything that is not a book under the root is unknown."""
     try:
-        directory = env_dir(repo_root, env) / validate_book_id(book)
+        directory = Path(repo_root) / PAPER_STATE_DIR / validate_book_id(book)
     except ValueError as exc:
         raise KeyError(f"unknown Paper account: {book}") from exc
     if not (directory / BOOK_NAME).is_file():
@@ -197,11 +190,11 @@ def _today(state: dict[str, object] | None) -> dict[str, object]:
 
 # ---------------------------------------------------------------- book
 
-def book_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, object]:
+def book_payload(repo_root: Path, book: str) -> dict[str, object]:
     """The book's frozen identity and where its calendar stands, with the
     Paper verdict ``run_paper`` last stored, as written (None before the first
     run); the console reads it and never computes one."""
-    root = book_dir(repo_root, book, env)
+    root = book_dir(repo_root, book)
     record, error = _read_json(root / BOOK_NAME)
     state, state_error = _read_json(root / PAPER_STATE_NAME)
     verdict, verdict_error = _read_json(root / VERDICT_NAME)
@@ -219,7 +212,6 @@ def book_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, ob
     state = state or {}
     warnings = state.get("warnings")
     return {
-        "env": env,
         "state": status,
         "error": error or state_error,
         "book": identity,
@@ -347,17 +339,17 @@ def _sheet(root: Path, state: dict[str, object], trade_date: str) -> dict[str, o
     }
 
 
-def signal_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, object]:
+def signal_payload(repo_root: Path, book: str) -> dict[str, object]:
     """The latest decision: its orders and the holdings once they fill."""
-    root = book_dir(repo_root, book, env)
+    root = book_dir(repo_root, book)
     state, error = _read_json(root / PAPER_STATE_NAME)
     try:
         transition = terminal_transition(root)
         if transition is not None and transition["status"] == "killed":
             if state is None or error:
-                return {"env": env, "state": "unreadable", "error": error or "Paper account state is missing", "signal": None}
+                return {"state": "unreadable", "error": error or "Paper account state is missing", "signal": None}
             holdings = exit_holdings(state)
-            return {"env": env, "state": "ok", "error": error, "signal": {
+            return {"state": "ok", "error": error, "signal": {
                 "instruction": "exit", "trade_date": cn_today(),
                 "transition": {key: _text(transition.get(key)) for key in ("status", "date", "reason")},
                 "orders": [], "groups": [],
@@ -367,18 +359,18 @@ def signal_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, 
                 "cash_after": None, "cash_weight": None, "skipped_lines": 0,
             }}
     except (OSError, KeyError, TypeError, ValueError) as exc:
-        return {"env": env, "state": "unreadable", "error": str(exc), "signal": None}
+        return {"state": "unreadable", "error": str(exc), "signal": None}
     health = _snapshot_status(root)
     if health["state"] in {"unreadable", "export_error"}:
-        return {"env": env, "state": health["state"], "error": health["error"], "signal": None}
+        return {"state": health["state"], "error": health["error"], "signal": None}
     decided = _decision_dates(state)
     if error or not decided:
-        return {"env": env, "state": "unreadable" if error else "absent", "error": error, "signal": None}
+        return {"state": "unreadable" if error else "absent", "error": error, "signal": None}
     try:
         signal = _sheet(root, state, decided[-1])
     except (KeyError, TypeError, ValueError) as exc:
-        return {"env": env, "state": "unreadable", "error": f"decision {decided[-1]}: {exc}", "signal": None}
-    return {"env": env, "state": "ok", "error": None, "signal": signal}
+        return {"state": "unreadable", "error": f"decision {decided[-1]}: {exc}", "signal": None}
+    return {"state": "ok", "error": None, "signal": signal}
 
 
 def _fill(row: dict[str, object], names: dict[str, str | None]) -> dict[str, object]:
@@ -538,13 +530,13 @@ def _awaiting_sessions(root: Path, state: dict[str, object] | None) -> list[str]
     return _awaiting(_open_sessions(root, state, records))
 
 
-def fills_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, object]:
+def fills_payload(repo_root: Path, book: str) -> dict[str, object]:
     """Whether the book follows real fills, and the record behind it: the
     sessions still to record, every settled one key by key against its
     simulated fill, and what manual execution has cost in total."""
-    root = book_dir(repo_root, book, env)
+    root = book_dir(repo_root, book)
     base: dict[str, object] = {
-        "env": env, "state": "ok", "error": None, "mode": "off", "after": None, "enabled_at": None,
+        "state": "ok", "error": None, "mode": "off", "after": None, "enabled_at": None,
         "awaiting": [], "sessions": [], "totals": None, "skipped_lines": 0,
     }
     state, error = _read_json(root / PAPER_STATE_NAME)
@@ -591,15 +583,15 @@ def fills_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, o
     }
 
 
-def history_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, object]:
+def history_payload(repo_root: Path, book: str) -> dict[str, object]:
     """Every trading day the book has acted on, newest first: that morning's
     order sheet — its orders and the holdings they fill into — and the fills it
     settled into (both keyed by the session). The latest decision is the signal
     panel's until its fills exist."""
-    root = book_dir(repo_root, book, env)
+    root = book_dir(repo_root, book)
     state, error = _read_json(root / PAPER_STATE_NAME)
     if error:
-        return {"env": env, "state": "unreadable", "error": error, "days": []}
+        return {"state": "unreadable", "error": error, "days": []}
     decided = _decision_dates(state)
     days = sorted(set(decided[:-1]) | set(journal_dates(root, EXECUTIONS_PREFIX)), reverse=True)
     # A real-fill book's settled sessions, key by key against the simulator,
@@ -619,7 +611,7 @@ def history_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str,
         try:
             sheet = _sheet(root, state, day) if day in decided else None
         except (KeyError, TypeError, ValueError) as exc:
-            return {"env": env, "state": "unreadable", "error": f"decision {day}: {exc}", "days": []}
+            return {"state": "unreadable", "error": f"decision {day}: {exc}", "days": []}
         orders = sheet["orders"] if sheet else []
         names = {**all_names, **{row["symbol"]: row["name"] for row in orders if row["symbol"]}}
         executed, skipped = read_jsonl(root / journal_name(EXECUTIONS_PREFIX, day))
@@ -643,7 +635,7 @@ def history_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str,
             "corrections": booked.get(day, []),
             "skipped_lines": skipped + (sheet["skipped_lines"] if sheet else 0),
         })
-    return {"env": env, "state": "ok" if rows else "absent", "error": None, "days": rows}
+    return {"state": "ok" if rows else "absent", "error": None, "days": rows}
 
 
 # ---------------------------------------------------------- performance
@@ -740,11 +732,11 @@ def _simulated_returns(rows: list[dict[str, object]], initial: float) -> list[tu
     return result
 
 
-def performance_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, object]:
+def performance_payload(repo_root: Path, book: str) -> dict[str, object]:
     """The book's return against its benchmark over the same settled days, its
     end-of-day equity and cash on those days, the replay statistics, and the
     source experiment's out-of-sample curve the book's own days continue."""
-    root = book_dir(repo_root, book, env)
+    root = book_dir(repo_root, book)
     record, error = _read_json(root / BOOK_NAME)
     initial = finite_number(as_mapping(as_mapping(record).get("profile")).get("initial_cash"))
     rows, _skipped = read_jsonl(root / EQUITY_JOURNAL_NAME)
@@ -756,7 +748,7 @@ def performance_payload(repo_root: Path, book: str, env: str = "paper") -> dict[
         if (day := _text(row.get("trade_date"))) and _valid_date(day)
         and (equity := finite_number(row.get("equity"))) is not None
     ]
-    base = {"env": env, "min_days": MIN_STATISTICS_DAYS}
+    base = {"min_days": MIN_STATISTICS_DAYS}
     source, source_error = _source_history(root)
     if record and not error:
         try:
@@ -922,11 +914,10 @@ def _snapshot_status(directory: Path) -> dict[str, object]:
     return {"state": "ok", "error": None, **base}
 
 
-def snapshot_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, object]:
-    status = _snapshot_status(book_dir(repo_root, book, env))
+def snapshot_payload(repo_root: Path, book: str) -> dict[str, object]:
+    status = _snapshot_status(book_dir(repo_root, book))
     raw = status["raw"]
     return {
-        "env": env,
         "state": status["state"],
         "error": status["error"],
         "generated_at": status["generated_at"],
@@ -1003,7 +994,7 @@ def _names(root: Path) -> dict[str, str]:
     return names
 
 
-def pnl_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, object]:
+def pnl_payload(repo_root: Path, book: str) -> dict[str, object]:
     """The account's profit and loss since the book opened, and each traded
     name's share of it, all from the Broker's own bookkeeping.
 
@@ -1020,13 +1011,13 @@ def pnl_payload(repo_root: Path, book: str, env: str = "paper") -> dict[str, obj
     no name (no interest), so it is zero unless a journal and the checkpoint
     disagree. A journal that cannot be read in full withholds the per-name view
     with its reason; the account total does not depend on it."""
-    root = book_dir(repo_root, book, env)
+    root = book_dir(repo_root, book)
     record, error = _read_json(root / BOOK_NAME)
     state, state_error = _read_json(root / PAPER_STATE_NAME)
     initial = finite_number(as_mapping(as_mapping(record).get("profile")).get("initial_cash"))
     mark_date = _text(as_mapping(state).get("settled_through"))
     base: dict[str, object] = {
-        "env": env, "state": "ok", "error": None, "mark_date": mark_date, "initial_cash": initial,
+        "state": "ok", "error": None, "mark_date": mark_date, "initial_cash": initial,
         "equity": None, "total_pnl": None, "total_return": None,
         "instruments": None, "instruments_error": None, "instruments_pnl": None, "residual": None,
     }
@@ -1091,9 +1082,9 @@ def _environment_state(snapshot: str, state_error: str | None, latest: str | Non
     return "no_snapshot" if snapshot == "no_snapshot" else "absent"
 
 
-def book_status(repo_root: Path, book: str, env: str = "paper") -> dict[str, object]:
-    root = book_dir(repo_root, book, env)
-    snapshot = snapshot_payload(repo_root, book, env)
+def book_status(repo_root: Path, book: str) -> dict[str, object]:
+    root = book_dir(repo_root, book)
+    snapshot = snapshot_payload(repo_root, book)
     state, state_error = _read_json(root / PAPER_STATE_NAME)
     latest = max(
         [*journal_dates(root, ORDERS_PREFIX)[-1:], *journal_dates(root, EXECUTIONS_PREFIX)[-1:]], default=None
@@ -1105,7 +1096,6 @@ def book_status(repo_root: Path, book: str, env: str = "paper") -> dict[str, obj
     # unreadable one; the last run's error stays in ``error`` beside it.
     awaiting = _awaiting_sessions(root, state) if environment != "unreadable" else []
     return {
-        "env": env,
         "book_id": book,
         "state": "awaiting_fills" if awaiting else environment,
         "awaiting_fills": awaiting,
@@ -1121,20 +1111,20 @@ def book_status(repo_root: Path, book: str, env: str = "paper") -> dict[str, obj
     }
 
 
-def books_payload(repo_root: Path, env: str = "paper") -> dict[str, object]:
+def books_payload(repo_root: Path) -> dict[str, object]:
     """The overview: one row per book, each figure read off that book's panels."""
     rows = []
-    for book in list_books(env_dir(repo_root, env)):
-        identity = book_payload(repo_root, book, env)
-        signal = signal_payload(repo_root, book, env)["signal"]
-        performance = performance_payload(repo_root, book, env)
+    for book in list_books(Path(repo_root) / PAPER_STATE_DIR):
+        identity = book_payload(repo_root, book)
+        signal = signal_payload(repo_root, book)["signal"]
+        performance = performance_payload(repo_root, book)
         statistics = performance["statistics"] or {}
         chart = performance["chart"]
-        account = snapshot_payload(repo_root, book, env)["snapshot"] or {}
+        account = snapshot_payload(repo_root, book)["snapshot"] or {}
         # The lines the book's own 当前持仓 panel lists; absent, not zero, when
         # no snapshot has been written yet.
         positions = account.get("positions")
-        status = book_status(repo_root, book, env)
+        status = book_status(repo_root, book)
         rows.append({
             "book_id": book,
             "experiment_id": (identity["book"] or {}).get("experiment_id"),
@@ -1159,5 +1149,5 @@ def books_payload(repo_root: Path, env: str = "paper") -> dict[str, object]:
             "state": status["state"],
             "error": status["error"],
         })
-    return {"env": env, "state": "ok" if rows else "absent", "error": None, "books": rows}
+    return {"state": "ok" if rows else "absent", "error": None, "books": rows}
 

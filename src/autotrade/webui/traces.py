@@ -258,10 +258,7 @@ def project_trace_blocks(events: object) -> list[dict[str, object]]:
                 {
                     "kind": "user",
                     "ts": _event_ts(event),
-                    "text": _clip(
-                        _first_text(event, "content", "text", "message"),
-                        _BLOCK_TEXT_CHARS,
-                    ),
+                    "text": _clip(event.get("content"), _BLOCK_TEXT_CHARS),
                 }
             )
             continue
@@ -482,7 +479,6 @@ def _compaction_block(event: dict[str, object]) -> dict[str, object]:
         "replaced_call_range": replaced,
         "dropped_messages": _as_int(event.get("dropped_messages")),
         "summary": _clip(event.get("summary"), _BLOCK_TEXT_CHARS),
-        "summary_chars": _as_int(event.get("summary_chars")),
         "error": _clip(event.get("error"), _BLOCK_ERROR_CHARS),
     }
 
@@ -589,8 +585,8 @@ def _scan(path: Path) -> _TraceAggregate:
                 aggregate.llm_total_tokens += _as_int(usage.get("total_tokens"))
                 aggregate.prompt_tokens += _as_int(usage.get("prompt_tokens"))
                 aggregate.completion_tokens += _as_int(usage.get("completion_tokens"))
-                if _is_main_agent_llm_call(event):
-                    aggregate.last_main_prompt_tokens = _as_int(usage.get("prompt_tokens"))
+                # Only the main session emits llm_call; sub-agents emit subagent_llm.
+                aggregate.last_main_prompt_tokens = _as_int(usage.get("prompt_tokens"))
     aggregate.offset += tail
     if len(_STATS_CACHE) >= 32 and key not in _STATS_CACHE:
         _STATS_CACHE.pop(next(iter(_STATS_CACHE)))
@@ -696,17 +692,6 @@ def _decode_event(raw: bytes) -> dict[str, object]:
     except json.JSONDecodeError:
         return {"raw": text}
     return value if isinstance(value, dict) else {"raw": text}
-
-
-def _is_main_agent_llm_call(event: dict[str, object]) -> bool:
-    """Parent-session ``llm_call`` rows; sub-agent child calls carry a task id."""
-
-    if str(event.get("event_type") or "") != TraceEvent.LLM_CALL:
-        return False
-    if _subagent_event_task_id(event) is not None:
-        return False
-    task_id = event.get("task_id")
-    return not (isinstance(task_id, str) and task_id.strip())
 
 
 def _subagent_event_task_id(event: dict[str, object]) -> str | None:
@@ -1079,11 +1064,8 @@ def _event_model(event: dict[str, object]) -> str:
 
 
 def _reasoning_chars(event: dict[str, object]) -> int:
-    for field in ("reasoning_content", "reasoning"):
-        value = event.get(field)
-        if isinstance(value, str) and value.strip():
-            return len(value.strip())
-    return 0
+    value = event.get("reasoning_content")
+    return len(value.strip()) if isinstance(value, str) else 0
 
 
 def _tool_name(event: dict[str, object]) -> str:
@@ -1092,11 +1074,8 @@ def _tool_name(event: dict[str, object]) -> str:
 
 
 def _call_key(event: dict[str, object]) -> str | None:
-    for field in ("tool_call_id", "call_id"):
-        value = event.get(field)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
+    value = event.get("tool_call_id")
+    return (value.strip() or None) if isinstance(value, str) else None
 
 
 def _tool_outcome(event: dict[str, object]) -> str:
@@ -1127,14 +1106,6 @@ def _tool_summary(event: dict[str, object]) -> str:
 
 def _event_ts(event: dict[str, object]) -> object:
     return event.get("ts")
-
-
-def _first_text(event: dict[str, object], *fields: str) -> object:
-    for field in fields:
-        value = event.get(field)
-        if isinstance(value, str) and value.strip():
-            return value
-    return ""
 
 
 def _clip(value: object, limit: int) -> str:

@@ -253,7 +253,6 @@ _FIELDS: list[dict[str, object]] = [
         "label": "财务数据集子集",
         "type": "multi",
         "optional": True,
-        "default": [],
         "advanced": True,
         "choices": list(SELECTABLE_DATASETS["fundamentals"]),
         "choice_labels": {
@@ -273,7 +272,6 @@ _FIELDS: list[dict[str, object]] = [
         "label": "宏观数据集子集",
         "type": "multi",
         "optional": True,
-        "default": [],
         "advanced": True,
         "choices": list(SELECTABLE_DATASETS["macro"]),
         "choice_labels": {
@@ -293,7 +291,6 @@ _FIELDS: list[dict[str, object]] = [
         "label": "事件数据集子集",
         "type": "multi",
         "optional": True,
-        "default": [],
         "advanced": True,
         "choices": list(SELECTABLE_DATASETS["events"]),
         "choice_labels": {
@@ -313,7 +310,6 @@ _FIELDS: list[dict[str, object]] = [
         "label": "文本数据集子集",
         "type": "multi",
         "optional": True,
-        "default": [],
         "advanced": True,
         "choices": list(SELECTABLE_DATASETS["text"]),
         "choice_labels": {
@@ -357,7 +353,6 @@ _FIELDS: list[dict[str, object]] = [
         "label": "板块范围",
         "type": "multi",
         "optional": True,
-        "default": [],
         "wide": False,
         "choices": ["main", "gem", "star", "bj"],
         "choice_labels": {"main": "主板", "gem": "创业板", "star": "科创板", "bj": "北交所"},
@@ -698,7 +693,6 @@ def parameter_schema() -> dict[str, object]:
         entry["required"] = PARAMETERS[str(entry["key"])].required
         groups[str(entry.pop("group"))].append(entry)
     return {
-        "schema_version": 6,
         # What each ``mandate_paired`` field defaults to on either side of the
         # tracking mandate's switch. Only the beta band travels with the cap;
         # drawdowns keep a static placeholder and are not in this map.

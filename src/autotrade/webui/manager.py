@@ -62,7 +62,12 @@ from autotrade.pipelines.ledger import research_over
 from autotrade.pipelines.skills import create_skill_library_snapshot
 
 from .public_identity import PublicIdentity
-from .registry import experiment_state, read_ledger_records, worker_log_ref
+from .registry import (
+    experiment_directories,
+    experiment_state,
+    read_ledger_records,
+    worker_log_ref,
+)
 
 # Running-experiment limits, one rule for create and resume: a start is refused when
 # MAX_RUNNING_EXPERIMENTS experiments already run, or when the experiment is a local one
@@ -338,13 +343,10 @@ class ExperimentManager:
         self.worker_script = (
             self.repo_root / "scripts/experiments/run_interactive_experiment.py"
         )
-        # One mutation lock per experiment, not one for the console. Mutating
-        # calls that touch the SAME experiment's worker, control state or
-        # directory still serialize, but terminate and restart wait out a
+        # One mutation lock per experiment, not one for the console: calls on
+        # the same experiment serialize, while terminate and restart wait out a
         # SIGTERM grace (10 s / 30 s) and delete can spend minutes escalating a
-        # stuck rmtree through docker; under a console-wide lock every one of
-        # those waits blocked every other experiment's create, start, pause,
-        # resume and set_directive.
+        # stuck rmtree through docker without blocking any other experiment.
         self._experiment_locks: dict[str, threading.RLock] = {}
         self._locks_guard = threading.Lock()
         # The one genuinely console-wide invariant left: the running-experiment
@@ -440,12 +442,7 @@ class ExperimentManager:
             write_json_atomic(
                 hitl / "status.json", {"schema_version": 1, "state": ExperimentState.CREATED}
             )
-            spawn = (
-                self.start_worker(experiment_id)
-                if self.worker_script.is_file()
-                else {"spawned": False}
-            )
-            return {"experiment_id": experiment_id, **spawn}
+            return {"experiment_id": experiment_id, **self.start_worker(experiment_id)}
 
     def _discard_half_created(self, directory: Path) -> None:
         """Leave no half-created experiment, and never mask why it failed.
@@ -558,19 +555,18 @@ class ExperimentManager:
         """Experiments whose hitl/status.json cannot be read (corrupt JSON or
         a foreign schema_version). They are excluded from every running roster
         by construction; /api/health surfaces them so a broken control plane
-        degrades the reported status instead of hiding behind a green check."""
+        degrades the reported status instead of hiding behind a green check.
+        Health is a pathless contract and the read error names the file, so
+        each is reported by its exception category and a fixed phrase."""
         broken: list[dict[str, object]] = []
-        if not self.experiments_root.is_dir():
-            return broken
-        for entry in sorted(self.experiments_root.iterdir()):
-            if not entry.is_dir() or entry.name.startswith("."):
-                continue
+        for entry in experiment_directories(self.experiments_root):
             state = experiment_state(entry)
             if state.get("state") == ExperimentState.UNREADABLE:
+                category = str(state["error"]).partition(": ")[0]
                 broken.append(
                     {
                         "experiment_id": entry.name,
-                        "error": str(state.get("error") or ""),
+                        "error": f"{category}: HITL control plane is unreadable",
                     }
                 )
         return broken
@@ -615,9 +611,8 @@ class ExperimentManager:
                     # running when it was asked for; this one is already new.
                     control.restart_pending = False
                     write_control(control_path, control)
-            # A worker that dies on an unhandled traceback used to write it to
-            # /dev/null, leaving the run unexplainable. Append both streams to a
-            # per-experiment file under the ignored logs/ tree instead; the
+            # Both streams append to a per-experiment file under the ignored
+            # logs/ tree, so a worker that dies on a traceback leaves it; the
             # parent closes its handle immediately, the detached child keeps it.
             # Unbuffered, so a killed worker loses none of what it printed.
             log_ref = worker_log_ref(experiment_id)
@@ -651,6 +646,9 @@ class ExperimentManager:
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
+            # Reaped the moment it exits: a zombie keeps its pid and start
+            # time, which the liveness check would go on reading as live.
+            threading.Thread(target=process.wait, daemon=True).start()
             write_json_atomic(
                 status_path,
                 {
@@ -775,7 +773,7 @@ class ExperimentManager:
                 }
             if action == "resume":
                 state = experiment_state(directory)
-                if not state["worker_alive"] and state["resumable"] and self.worker_script.is_file():
+                if not state["worker_alive"] and state["resumable"]:
                     return {**response, **self.start_worker(experiment_id)}
             return response
 
@@ -856,8 +854,6 @@ class ExperimentManager:
                 control.directives.pop(session_key, None)  # type: ignore[arg-type]
             else:
                 control.directives[session_key] = str(directive)  # type: ignore[index]
-        else:
-            raise ManagerError(f"unknown control action: {action!r}")
 
     @staticmethod
     def _require_pending_research_session(
@@ -917,15 +913,12 @@ class ExperimentManager:
         the control state and the live worker re-executes itself once the
         session it is running has been recorded, so a code swap costs no session.
 
-        Escalating rather than refusing: a worker that ignores SIGTERM is
+        It escalates rather than refuses: a worker that ignores SIGTERM is
         almost always inside a model call, which routinely outlasts any grace
-        worth blocking a request on, so refusing only handed the researcher the
-        same force-terminate-then-resume by hand. Forcing it is no less safe
-        than that manual path, which has always ended in the same SIGKILL:
-        ledger records are appended under an exclusive lock and fsynced,
-        status and control writes are atomic, and the restarted worker
-        re-derives its position from the ledger, rerunning the interrupted
-        session whole."""
+        worth blocking a request on. The SIGKILL is safe: ledger records are
+        appended under an exclusive lock and fsynced, status and control writes
+        are atomic, and the restarted worker re-derives its position from the
+        ledger, rerunning the interrupted session whole."""
         if at is not None and at not in {"immediate", "session_boundary"}:
             raise ManagerError("restart at must be immediate or session_boundary")
         status_path = directory / HITL_DIR_NAME / STATUS_NAME
@@ -946,15 +939,12 @@ class ExperimentManager:
                 "restart_pending": True,
             }
         escalated = False
-        # The slot lock spans the terminate AND the respawn, because the
-        # terminate below frees this experiment's own running slot: taking it
-        # only in start_worker let a concurrent create claim that slot while
-        # the old worker was exiting, and the restart then failed on a
-        # running-experiment limit, leaving the experiment stopped. The price is
-        # that a create or start begun during a restart waits out its grace;
-        # control actions on other experiments still take no slot lock. Lock
-        # order stays experiment -> slots: control() already holds this
-        # experiment's lock.
+        # The slot lock spans the terminate AND the respawn: the terminate
+        # frees this experiment's own running slot, and a concurrent create
+        # must not claim it while the old worker exits. A create or start begun
+        # during a restart therefore waits out its grace; control actions on
+        # other experiments take no slot lock. Lock order stays experiment ->
+        # slots: control() already holds this experiment's lock.
         with self._slots:
             if status_pid_alive(status):
                 pid = int(status["pid"])
@@ -990,39 +980,15 @@ class ExperimentManager:
                     "sandbox image; delete the account before the experiment"
                 )
             removed_work_root: str | None = None
-            # Deletion does not depend on params.json being readable: a failed
-            # worker can leave it corrupt or inaccessible. The lenient reader
-            # falls back to the deployment-derived sandbox path and, crucially,
-            # never adopts an unreadable file's explicit work_root.
-            params = read_json_object_or_empty(directory / HITL_DIR_NAME / PARAMS_NAME)
-            work_root = params.get("work_root")
-            # work_root is the shared sandbox root: the worker runs this
-            # experiment under work_root/<experiment_id> (pipelines.worker), and
-            # relative values resolve against the repository there. Apply the
-            # same derivation here, then remove that directory only when it is
-            # the validated per-experiment dir under <repo>/.runtime/sandboxes —
-            # never the shared root itself and never a sibling experiment. A
-            # missing or unreadable params.json falls back to that same path.
+            # The worker runs under <work_root>/<experiment_id>, so this
+            # repository's sandbox tree named by the experiment is its own,
+            # whatever root params.json names; only that validated subtree
+            # goes, never the shared root or a sibling.
             expected = _derived_sandbox_tree(self.repo_root, experiment_id)
             if expected is not None:
-                try:
-                    if work_root:
-                        configured = Path(str(work_root))
-                        if not configured.is_absolute():
-                            configured = self.repo_root / configured
-                        work_path = (configured / experiment_id).resolve()
-                    else:
-                        work_path = expected
-                except (OSError, RuntimeError) as exc:
-                    raise ManagerDeleteError(
-                        f"cannot validate configured sandbox path: {type(exc).__name__}: {exc}"
-                    ) from exc
-                if work_path == expected:
-                    if not _remove_sandbox_tree(expected):
-                        raise ManagerDeleteError(
-                            f"sandbox 目录未能完全删除：{expected}"
-                        )
-                    removed_work_root = str(expected)
+                if not _remove_sandbox_tree(expected):
+                    raise ManagerDeleteError(f"sandbox 目录未能完全删除：{expected}")
+                removed_work_root = str(expected)
             # The experiment's own image tags, before the state file naming
             # them goes with the directory.
             removed_image_refs = reclaim_experiment_sandbox_images(directory)

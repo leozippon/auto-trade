@@ -60,7 +60,6 @@ from autotrade.pipelines.config import (
     RESEARCH_PHASE,
     AcceptanceRules,
     acceptance_for,
-    experiment_default,
 )
 from autotrade.pipelines.experiment import validation_statistics
 from autotrade.pipelines.experiment_params import PARAMETERS, read_param
@@ -200,24 +199,23 @@ def worker_log_ref(experiment_id: str) -> str:
     return f"{WORKER_LOG_DIR}/{experiment_id}.log"
 
 
-def worker_log_for(experiment_dir: Path, repo_root: Path | None = None) -> str:
+def worker_log_for(experiment_dir: Path) -> str:
     """The worker log for this experiment, when it exists on disk.
 
     The manager writes ``worker_log`` into the transient ``launching`` status
     and the worker's own first status write replaces it, so deriving it from
     the experiment id keeps every state diagnosable; the file has to exist, so a
-    never-launched experiment still advertises nothing.
+    never-launched experiment still advertises nothing. The console's
+    experiments root is the repository's ``experiments/``, so the repository
+    is the experiment directory's grandparent.
     """
 
     directory = Path(experiment_dir)
-    root = Path(repo_root) if repo_root is not None else directory.parents[1]
     ref = worker_log_ref(directory.name)
-    return ref if (root / ref).is_file() else ""
+    return ref if (directory.parents[1] / ref).is_file() else ""
 
 
-def experiment_state(
-    experiment_dir: Path, *, repo_root: Path | None = None
-) -> dict[str, object]:
+def experiment_state(experiment_dir: Path) -> dict[str, object]:
     """Effective lifecycle state combining status.json and pid liveness.
 
     A missing/empty status.json reads as "created" — the pre-first-spawn
@@ -258,7 +256,7 @@ def experiment_state(
             elif state in ACTIVE_STATES and not alive:
                 state = ExperimentState.INTERRUPTED
             result = {"kind": "hitl", "state": state, "worker_alive": alive, "status": status}
-        log_ref = worker_log_for(experiment_dir, repo_root)
+        log_ref = worker_log_for(experiment_dir)
         if log_ref:
             result["worker_log"] = log_ref
     result["resumable"] = result["state"] in RESUMABLE_STATES
@@ -600,9 +598,7 @@ def _budget_totals(params: Mapping[str, object]) -> dict[str, object]:
         "inference_seconds": minutes * 60.0 if minutes is not None else None,
         "llm_calls": calls,
         "null_controls": finite_number(effective.get("max_null_controls")),
-        "api_spend_usd": finite_number(
-            effective.get("max_api_spend_usd", experiment_default("max_api_spend_usd"))
-        ),
+        "api_spend_usd": finite_number(effective.get("max_api_spend_usd")),
         "subagent_calls": (
             float(session_role_quotas(int(calls))[0]) if calls is not None and calls > 0 else None
         ),
@@ -856,12 +852,8 @@ def _listing(
     one would prune the summary cache while the other fills it.
     """
 
-    if not root.is_dir():
-        return [], set(), "", 0
     with _LISTING_LOCK:
-        directories = [
-            path for path in root.iterdir() if path.is_dir() and not path.name.startswith(".")
-        ]
+        directories = experiment_directories(root)
         shelved = {path.name for path in directories if experiment_is_archived(path)}
         rows: list[dict[str, object]] = []
         fresh: set[str] = set()
@@ -1222,7 +1214,7 @@ def _experiment_forward_records(root: Path) -> list[tuple[str, Mapping[str, obje
     left out here; the listing flags its experiment unreadable."""
 
     found: list[tuple[str, Mapping[str, object]]] = []
-    for directory in sorted(path for path in root.iterdir() if path.is_dir()):
+    for directory in experiment_directories(root):
         ledger = directory / "ledgers" / "experiment_ledger.jsonl"
         if not ledger.is_file():
             continue
@@ -1687,15 +1679,13 @@ def _order_stats(orders: list[dict[str, object]]) -> dict[str, object]:
             continue
         reason = str(row.get("reason") or "unknown")
         reject_reasons[reason] = reject_reasons.get(reason, 0) + 1
-    daily: dict[str, list[float]] = {}
+    daily: dict[str, float] = {}
     for row in filled:
         day = _order_trade_date(row)
         if not day:
             continue
         amount = (finite_number(row.get("price")) or 0.0) * (finite_number(row.get("quantity")) or 0.0)
-        entry = daily.setdefault(day, [0.0, 0.0])
-        entry[0] += 1
-        entry[1] += amount
+        daily[day] = daily.get(day, 0.0) + amount
     return {
         "orders": len(orders),
         "filled": len(filled),
@@ -1705,10 +1695,7 @@ def _order_stats(orders: list[dict[str, object]]) -> dict[str, object]:
         ),
         "by_action": by_action,
         "reject_reasons": dict(sorted(reject_reasons.items(), key=lambda item: -item[1])[:6]),
-        "daily": [
-            {"trade_date": day, "filled_count": int(count), "amount": amount}
-            for day, (count, amount) in sorted(daily.items())
-        ],
+        "daily": [{"trade_date": day, "amount": amount} for day, amount in sorted(daily.items())],
     }
 
 

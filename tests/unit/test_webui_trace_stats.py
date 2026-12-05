@@ -51,7 +51,6 @@ def test_trace_stats_counts_unique_subagent_tasks_not_calls(tmp_path: Path) -> N
             {"event_type": "subagent_llm", "task_id": "agent_b"},
             {
                 "event_type": "llm_call",
-                "task_id": "agent_a",
                 "usage": {
                     "total_tokens": 9,
                     "prompt_tokens": 6,
@@ -71,7 +70,7 @@ def test_trace_stats_counts_unique_subagent_tasks_not_calls(tmp_path: Path) -> N
     assert stats["llm_total_tokens"] == 9
     assert stats["llm_prompt_tokens"] == 6
     assert stats["llm_completion_tokens"] == 3
-    assert stats["last_llm_prompt_tokens"] == 0
+    assert stats["last_llm_prompt_tokens"] == 6
     assert stats["compact_ops"] == 0
 
 
@@ -185,11 +184,6 @@ def test_trace_stats_last_main_llm_prompt_ignores_subagent_calls(
         [
             {
                 "event_type": "llm_call",
-                "task_id": "agent_a",
-                "usage": {"prompt_tokens": 6, "completion_tokens": 1, "total_tokens": 7},
-            },
-            {
-                "event_type": "llm_call",
                 "usage": {
                     "prompt_tokens": 12000,
                     "completion_tokens": 20,
@@ -204,11 +198,16 @@ def test_trace_stats_last_main_llm_prompt_ignores_subagent_calls(
                     "total_tokens": 8010,
                 },
             },
+            {
+                "event_type": "subagent_llm",
+                "task_id": "agent_a",
+                "usage": {"prompt_tokens": 6, "completion_tokens": 1, "total_tokens": 7},
+            },
         ],
     )
     stats = trace_stats(path)
     assert stats["last_llm_prompt_tokens"] == 8000
-    assert stats["llm_prompt_tokens"] == 20006
+    assert stats["llm_prompt_tokens"] == 20000
 
 
 def test_the_stats_chips_read_only_fields_the_stats_route_serves(tmp_path: Path) -> None:
@@ -646,7 +645,7 @@ def test_project_unknown_bad_payload_and_clips_long_text() -> None:
                 "tool": "shell",
                 "result": {"ok": False, "error": long_summary},
             },
-            {"event_type": "user_message", "message": long_text},
+            {"event_type": "user_message", "content": long_text},
             {
                 "event_type": "subagent",
                 "task_id": "t1",
@@ -725,7 +724,6 @@ def test_project_compaction_and_notice_blocks() -> None:
         "replaced_call_range": [1, 12],
         "dropped_messages": 40,
         "summary": "strategy state and open threads",
-        "summary_chars": 900,
         "error": "",
     }
     assert (blocks[3]["trigger"], blocks[3]["status"], blocks[3]["error"]) == ("runtime", "error", "provider timeout")
@@ -1583,6 +1581,10 @@ function el(tag, attrs = {}, ...children) {
       for (const item of items.flat())
         if (item !== null && item !== undefined) this.children.push(item);
     },
+    replaceChildren(...items) {
+      this.children = [];
+      this.append(...items);
+    },
     get childNodes() { return this.children; },
   };
   node.append(...children);
@@ -1739,3 +1741,36 @@ console.log(String(runningSubagentDock(blocks.slice(0, 2), detail, "run_1")));
     # The card's head row is a button carrying the same action.
     assert lines[5] == "button head subagent-head 打开子代理 Trace function"
     assert lines[6] == "null"
+
+
+def test_the_subagent_trace_modal_owns_its_timers(tmp_path: Path) -> None:
+    """The modal's clock and refresh are not the page's: the experiment page
+    clears its live timers on every re-read (a new validate, a control
+    action) without closing the modal, which then froze. They stop on their
+    own once the modal closes."""
+
+    body = """
+const timers = new Map();
+let nextTimer = 0;
+globalThis.setInterval = (tick) => { timers.set(++nextTimer, tick); return nextTimer; };
+globalThis.clearInterval = (id) => { timers.delete(id); };
+let modalBody = null;
+const showModal = (title, body) => { modalBody = body; body.isConnected = true; };
+const closeModal = () => { modalBody.isConnected = false; };
+const api = async () => ({ header: { status: "running" }, blocks: [{ kind: "user" }] });
+const subagentTraceHead = () => el("div");
+const renderTraceBlocks = () => "";
+const isRunningSubagent = () => true;
+const tickElapsedClocks = () => {};
+await openSubagentTrace({ experiment_id: "exp" }, "run_1", { task_id: "agent_1", role: "developer" });
+console.log(`${liveTimers.length} ${timers.size}`);
+closeModal();
+for (const tick of [...timers.values()]) await tick();
+console.log(timers.size);
+"""
+    lines = _run_app_js_snippet(
+        tmp_path,
+        body,
+        heads=("function setPollInterval(", "async function openSubagentTrace("),
+    ).splitlines()
+    assert lines == ["0 2", "0"]

@@ -32,13 +32,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
 import autotrade
 from autotrade.common.records import write_json_atomic
 from autotrade.environment.identity import AgentRefStore
+from autotrade.environment.replay.style import MIN_REGRESSION_DAYS
 from autotrade.pipelines.config import DEFAULT_RESEARCH_GEOMETRY
+from autotrade.pipelines.experiment_params import read_param
 from autotrade.pipelines.hitl_state import (
     ARCHIVED_NAME,
     GPU_CLAIM_NAME,
@@ -49,11 +52,16 @@ from autotrade.pipelines.hitl_state import (
     read_control,
     write_control,
 )
+from autotrade.pipelines.pit_backend import required_release_raw_datasets
 from autotrade.webui import manager as manager_module
 from autotrade.webui.manager import ManagerError
 from autotrade.webui.server import create_app
 from tests.unit.support.acceptance_fixture import CREATE_RULES, NO_SEED, REQUIRED_RULES
 from tests.unit.support.gpu_probe import gpu_roster, stubbed_gpu_probe
+from tests.unit.support.research_release_fixture import (
+    BACKFILLED_HISTORY_START,
+    publish_release,
+)
 
 # Every test drives real worker processes, some through a real SIGTERM grace.
 pytestmark = pytest.mark.slow
@@ -517,6 +525,48 @@ class WorkerLifecycleTest(unittest.TestCase):
         self.assertEqual(Path(os.readlink(report)).parent, temp_root)
         self.assertFalse(stale.parent.exists())
 
+    def test_a_worker_that_exits_is_reaped_not_left_a_zombie(self) -> None:
+        """A zombie keeps its pid and start time, so the console would go on
+        reading an exited worker as live, holding its slot and its GPU."""
+        script = self.repo_root / "scripts/experiments/run_interactive_experiment.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("", encoding="utf-8")
+        pid = manager_module.ExperimentManager(
+            self.repo_root, self.experiments_root
+        ).start_worker("exp_ctl")["spawned_pid"]
+        proc = Path(f"/proc/{pid}")
+        deadline = time.monotonic() + 30
+        while proc.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(proc.exists(), "the exited worker lingers as a zombie")
+
+    def test_the_serving_console_reads_its_childrens_real_exit_codes(self) -> None:
+        """The console's own subprocess calls (nvidia-smi, the docker image
+        checks of a Paper open) branch on the exit code; under an ignored
+        SIGCHLD every child reads as exit 0."""
+        serve = textwrap.dedent(
+            """
+            import subprocess, sys
+            from pathlib import Path
+            from unittest.mock import patch
+
+            sys.path.insert(0, sys.argv[2])
+            from autotrade.webui import server
+
+            def serve(**options):
+                failing = [sys.executable, "-c", "raise SystemExit(3)"]
+                print(subprocess.run(failing).returncode)
+
+            with patch("uvicorn.run", serve):
+                server.run(Path(sys.argv[1]))
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", serve, str(self.repo_root), SRC_ROOT],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "3"), result.stderr)
+
     def test_deferred_restart_swaps_code_in_place_without_killing_the_session(
         self,
     ) -> None:
@@ -767,15 +817,16 @@ class CreatePreflightTest(unittest.TestCase):
         create-time 400 AND in the worker's own load of a params.json it
         already accepted. Two copies would diverge here.
 
-        Uses the real repository root because the worker's pass
-        (`preflight=False`) pins a research release and reads the trading
-        calendar -- the two steps the pre-flight skips.
+        The worker's pass (`preflight=False`) also pins a research release,
+        reads its trading calendar, opens the output template and resolves
+        each role's credential -- the steps the pre-flight skips -- so the
+        repository gets a published synthetic lake reaching the default
+        Held-out, the template and placeholder keys.
         """
         from autotrade.pipelines import worker as worker_module
 
-        repository = Path(autotrade.__file__).resolve().parents[2]
+        repository = self.repo_root
         manager = manager_module.ExperimentManager(repository, self.experiments_root)
-        self.assertTrue(manager.worker_script.is_file())
         payload = {
             "experiment_id": "shared_body",
             **DEFAULT_RESEARCH_GEOMETRY.to_record(), **CREATE_RULES, **NO_SEED,
@@ -784,6 +835,23 @@ class CreatePreflightTest(unittest.TestCase):
             created = manager.create_experiment(dict(payload))
         self.assertEqual(created, {"experiment_id": "shared_body", "spawned": False})
         directory = self.experiments_root / "shared_body"
+        params = json.loads((directory / "hitl/params.json").read_text(encoding="utf-8"))
+        template = repository / str(params["strategy_path"])
+        template.parent.mkdir(parents=True)
+        template.write_text("def generate_orders(context):\n    return []\n", encoding="utf-8")
+        (repository / str(read_param(params, "llm_env_file"))).write_text(
+            "LIGHTING_API_KEY=test-only\nDEEPSEEK_API_KEY=test-only\n", encoding="utf-8"
+        )
+        heldout = pd.bdate_range(
+            pd.Timestamp(DEFAULT_RESEARCH_GEOMETRY.heldout_start), periods=MIN_REGRESSION_DAYS
+        )
+        publish_release(
+            repository,
+            "synthetic",
+            datasets=required_release_raw_datasets(worker_module._snapshot_config(params)),
+            trading_days=[DEFAULT_RESEARCH_GEOMETRY.research_end, *heldout.strftime("%Y%m%d")],
+            history_start=BACKFILLED_HISTORY_START,
+        )
         # Baseline: what the console persisted survives the worker's stricter pass.
         worker_module.load_worker_options(directory, repo_root=repository)
 
