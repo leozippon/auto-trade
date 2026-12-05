@@ -52,7 +52,7 @@ CONSOLE_SESSION=autotrade-console
 ROUND_SESSION=autotrade-round
 # A `--fill` launcher repeats in a session of its own until its round has
 # nothing pending, so a later `run` of another round neither kills it nor
-# waits for it; FILL_INTERVAL is the local research-fill cron's period.
+# waits for it; FILL_INTERVAL is the pause between its passes, in seconds.
 FILL_SESSION=autotrade-fill
 FILL_INTERVAL=600
 HEALTH="http://127.0.0.1:$PORT/api/health"
@@ -322,7 +322,7 @@ prepare() {
     cd "$ROOT"
     export DEBIAN_FRONTEND=noninteractive
     # The Agent's typed grep tool runs rg on the host; the worker refuses an
-    # LLM experiment without it (7fdf506). rsync and tmux come from `dev bootstrap`.
+    # LLM experiment without it. rsync and tmux come from `dev bootstrap`.
     command -v rg >/dev/null || { echo "installing ripgrep"; apt-get -qq update && apt-get -qq install -y ripgrep; }
     if [ ! -x "$VENV/bin/python" ]; then
         [ -x "$BOX_PYTHON" ] || die "no interpreter at $BOX_PYTHON to create the venv from"
@@ -391,9 +391,9 @@ round() {
     require_venv
     [ -f "$round_file" ] || die "$round_file is not on the instance: deploy first"
     # One `--fill` pass creates what the free slots and cards allow and leaves
-    # the rest pending (scripts/experiments/_round.py); nothing on the instance
-    # repeats it the way the local cron does, so a fill that is not a dry run
-    # loops in FILL_SESSION, holding each pass while the storage floor is not free.
+    # the rest pending (scripts/experiments/_round.py) and nothing on the
+    # instance repeats it, so a fill that is not a dry run loops in
+    # FILL_SESSION, holding each pass while the storage floor is not free.
     local session=$ROUND_SESSION fill=0 dry=0 prefix="" arg
     for arg in "$@"; do
         case "$arg" in --fill) fill=1 ;; --dry-run) dry=1 ;; esac
