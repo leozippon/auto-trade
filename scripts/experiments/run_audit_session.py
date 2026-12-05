@@ -20,9 +20,12 @@ cannot carry is a flag: the trusted executor instead of Docker
 for this session alone (``--directive-file``). The research session then runs
 directly instead of the session loop; the forward replay never runs here.
 
-The console lists the experiment as created, like one whose worker has not
-started yet: resuming it there runs the rest of the experiment as a console
-worker, so do that only once this session has ended.
+While the session runs, this process publishes itself in the experiment's
+status the way a worker does (``hitl_state.StatusReporter``, its own process
+id), so the console shows the experiment live and starts no second worker on
+it. Once the process has ended the console reads the experiment as
+interrupted, and resuming it there runs the rest of the experiment as a
+console worker.
 
 A request states its own budget; the console's default is a week. For example,
 ``audit.json``::
@@ -65,7 +68,13 @@ from autotrade.environment.sandbox import DEFAULT_IMAGE, GpuMode
 from autotrade.pipelines import ExperimentLedger
 from autotrade.pipelines.experiment import SessionContext
 from autotrade.pipelines.experiment_params import console_request
-from autotrade.pipelines.hitl_state import WEB_CREATE_DEFAULTS, select_gpus
+from autotrade.pipelines.hitl_state import (
+    HITL_DIR_NAME,
+    STATUS_NAME,
+    WEB_CREATE_DEFAULTS,
+    StatusReporter,
+    select_gpus,
+)
 from autotrade.pipelines.worker import (
     build_experiment_pipeline,
     load_worker_options,
@@ -130,41 +139,46 @@ def main(argv: list[str] | None = None) -> int:
     # own loader, so a resumed or console-inspected run sees exactly this
     # configuration.
     create_experiment_record(experiment_dir, params, repo_root=REPO_ROOT)
-    options = load_worker_options(experiment_dir, repo_root=REPO_ROOT)
-    # No console claims cards for a run started here, so a run that asks for
-    # GPUs takes them for its duration from the same selection, and every
-    # container it starts attaches them.
-    spec = options.agent_sandbox
-    if spec.gpu == GpuMode.AUTO:
-        devices = select_gpus(experiment_dir.parent, spec.gpu_count, require_name=spec.gpu_name_filter)
-        options = replace(options, agent_sandbox=replace(spec, gpu=tuple(devices)))
+    reporter = StatusReporter(experiment_dir / HITL_DIR_NAME / STATUS_NAME)
+    reporter.start()
+    try:
+        options = load_worker_options(experiment_dir, repo_root=REPO_ROOT)
+        # No console claims cards for a run started here, so a run that asks for
+        # GPUs takes them for its duration from the same selection, and every
+        # container it starts attaches them.
+        spec = options.agent_sandbox
+        if spec.gpu == GpuMode.AUTO:
+            devices = select_gpus(experiment_dir.parent, spec.gpu_count, require_name=spec.gpu_name_filter)
+            options = replace(options, agent_sandbox=replace(spec, gpu=tuple(devices)))
 
-    # The console's own assembly, so a session audited here is configured
-    # exactly like the same session run by the worker. Only the driving loop
-    # differs, and with it the two things a single audited session has no place
-    # for: the worker's per-experiment image (this entrypoint takes
-    # ``--sandbox-image`` instead) and its smoke-test command runner.
-    pipeline = build_experiment_pipeline(
-        options,
-        ledger=ExperimentLedger(options.experiment.ledger_path),
-        store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
-    ).pipeline
-    record = pipeline.run_research_session(
-        session_context=SessionContext(directive=directive) if directive else None,
-    )
-    registered = record.get("registered")
-    result = {
-        "status": "ok",
-        "experiment_id": options.experiment_id,
-        "session_key": record["session_key"],
-        "run_id": record["run_id"],
-        "outcome": record["outcome"],
-        "validations": len(record.get("steps") or ()),
-        "registered_strategy_artifact_id": (
-            registered.get("artifact_id") if isinstance(registered, dict) else None
-        ),
-        "experiment_dir": str(options.experiment_dir),
-    }
+        # The console's own assembly, so a session audited here is configured
+        # exactly like the same session run by the worker. Only the driving loop
+        # differs, and with it the two things a single audited session has no place
+        # for: the worker's per-experiment image (this entrypoint takes
+        # ``--sandbox-image`` instead) and its smoke-test command runner.
+        pipeline = build_experiment_pipeline(
+            options,
+            ledger=ExperimentLedger(options.experiment.ledger_path),
+            store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
+        ).pipeline
+        record = pipeline.run_research_session(
+            session_context=SessionContext(directive=directive) if directive else None,
+        )
+        registered = record.get("registered")
+        result = {
+            "status": "ok",
+            "experiment_id": options.experiment_id,
+            "session_key": record["session_key"],
+            "run_id": record["run_id"],
+            "outcome": record["outcome"],
+            "validations": len(record.get("steps") or ()),
+            "registered_strategy_artifact_id": (
+                registered.get("artifact_id") if isinstance(registered, dict) else None
+            ),
+            "experiment_dir": str(options.experiment_dir),
+        }
+    finally:
+        reporter.stop()
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0
 

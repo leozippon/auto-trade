@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,7 +12,9 @@ from autotrade.common.records import read_json_object
 from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
 from autotrade.environment.sandbox import SandboxSpec
 from autotrade.pipelines import worker as worker_module
+from autotrade.pipelines.hitl_state import proc_start_ticks
 from autotrade.webui import manager as manager_module
+from autotrade.webui.registry import experiment_state
 from scripts.experiments import run_audit_session
 
 
@@ -97,9 +100,9 @@ def test_an_audited_experiment_is_created_as_the_console_creates_it(
 ) -> None:
     """One parameter surface and one record: the request in the entrypoint's
     help, created by the console and by the audit, gives the same experiment
-    directory, the same `created` status and the same params.json, every default
-    and creation stamp alike. Only what a request cannot carry differs: the
-    executor and the session image the flags name."""
+    directory and the same params.json, every default and creation stamp alike.
+    Only what a request cannot carry differs: the executor and the session
+    image the flags name."""
 
     monkeypatch.setattr(manager_module, "utc_now", lambda mode: "2026-12-05T00:00:00+08:00")
     request = _documented_request()
@@ -126,7 +129,6 @@ def test_an_audited_experiment_is_created_as_the_console_creates_it(
     assert sorted(p.relative_to(audit) for p in audit.rglob("*")) == sorted(
         p.relative_to(console) for p in console.rglob("*")
     )
-    assert read_json_object(audit / "hitl/status.json") == read_json_object(console / "hitl/status.json")
     created, audited = read_json_object(console / "hitl/params.json"), read_json_object(audit / "hitl/params.json")
     # Where the console keeps its experiments, its mark on what it created, and the flags.
     own = {"experiments_root", "_creation_surface", "execution_mode", "agent_sandbox_image"}
@@ -164,6 +166,48 @@ def test_a_refused_request_or_an_existing_experiment_writes_nothing(
         assert message in capsys.readouterr().err
     assert [entry.name for entry in root.iterdir()] == ["audit_existing_test"]
     assert {path: path.read_bytes() for path in existing.iterdir()} == record
+
+
+def test_a_running_audit_is_a_live_worker_to_the_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the audited session runs, its process is the experiment's live
+    worker, published by the worker's own status reporter: the console offers
+    no resume, a resume request starts nothing and a start is refused, as for a
+    live detached worker. When the run ends the status is what the reporter
+    wrote last."""
+
+    root = tmp_path / "experiments"
+    request = _documented_request()
+    directory = root / str(request["experiment_id"])
+    manager = manager_module.ExperimentManager(run_audit_session.REPO_ROOT, root)
+
+    class SessionEnded(Exception):
+        pass
+
+    def session(*args: object, **kwargs: object) -> None:
+        # Asserted first, so a regression fails here instead of spawning a worker.
+        state = experiment_state(directory)
+        assert (state["worker_alive"], state["resumable"]) == (True, False)
+        assert "spawned" not in manager.control(directory.name, "resume")
+        with pytest.raises(manager_module.ManagerError, match="already has a live worker"):
+            manager.start_worker(directory.name)
+        raise SessionEnded
+
+    monkeypatch.setattr(run_audit_session, "EXPERIMENTS_ROOT", root)
+    monkeypatch.setattr(run_audit_session, "resolve_worker_options", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_audit_session, "load_worker_options", session)
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    with pytest.raises(SessionEnded):
+        run_audit_session.main(["--request", str(path), "--local-dev"])
+
+    status = read_json_object(directory / "hitl/status.json")
+    assert (status["state"], status["pid"], status["pid_start_ticks"]) == (
+        "initializing",
+        os.getpid(),
+        proc_start_ticks(os.getpid()),
+    )
 
 
 def test_the_one_assembly_builds_every_gateway_by_its_role(
