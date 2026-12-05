@@ -52,7 +52,8 @@ def resolve_trace_path(experiment_dir: Path, run_id: str) -> Path | None:
 
 
 def read_initial_prompt(path: Path) -> dict[str, object]:
-    """Return the redacted system/user messages recorded at session start."""
+    """Return the redacted system/user messages recorded at session start,
+    and when that was."""
 
     with Path(path).open("rb") as handle:
         for raw in handle:
@@ -65,12 +66,29 @@ def read_initial_prompt(path: Path) -> dict[str, object]:
                 break
             return {
                 "run_id": event.get("run_id"),
+                "started_at": event.get("ts"),
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": instruction},
                 ],
             }
     raise KeyError("trace contains no initial prompt")
+
+
+def first_initial_prompt(experiment_dir: Path) -> dict[str, object] | None:
+    """:func:`read_initial_prompt` of the experiment's earliest attempt that
+    reached the Agent, or None when none has: what its research session, the
+    one Agent session an experiment runs, was started with. Every later
+    attempt resumed that session and recorded its own start."""
+
+    prompts = []
+    for path in (Path(experiment_dir) / "artifacts/traces").glob("*.jsonl"):
+        try:
+            prompts.append(read_initial_prompt(path))
+        except KeyError:
+            continue
+    # Each stamp is the trace writer's UTC clock, so text order is time order.
+    return min(prompts, key=lambda prompt: str(prompt["started_at"]), default=None)
 
 
 def trace_writer_alive(experiment_dir: Path, run_id: str) -> bool:

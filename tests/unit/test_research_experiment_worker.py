@@ -436,7 +436,13 @@ def test_the_llm_research_session_tests_through_the_validation_year_step_by_step
     """
 
     from autotrade.environment.llm import ProviderResponse
-    from autotrade.pipelines.hitl_state import ControlState, read_control, write_control
+    from autotrade.pipelines.hitl_state import (
+        ControlState,
+        build_session_plan,
+        read_control,
+        write_control,
+    )
+    from autotrade.webui.prompt_preview import RUNTIME_PLACEHOLDER, build_prompt_preview
 
     repo, experiment = make_experiment(tmp_path, developer_mode="llm")
     # The assertions below read the session tree. A finished experiment otherwise deletes it.
@@ -445,6 +451,11 @@ def test_the_llm_research_session_tests_through_the_validation_year_step_by_step
     # The console's GPU allocation for the research session, one-shot.
     write_control(experiment / "hitl" / "control.json", ControlState(gpu_counts={"research": 3}))
     options = load_worker_options(experiment, repo_root=repo)
+    # The console previews a session the plan of record names, before it starts.
+    (experiment / "hitl" / "schedule.json").write_text(
+        json.dumps(build_session_plan(forward={})), encoding="utf-8"
+    )
+    previewed = prompt_facts(str(build_prompt_preview(experiment, "research", "", repo_root=repo)["prompt"]))
     llm = NominatingLLM(
         [
             *agent_then(VALIDATE_WORKING_COPY, roles=()),
@@ -481,11 +492,9 @@ def test_the_llm_research_session_tests_through_the_validation_year_step_by_step
         for message in call["messages"]
         if message.role == "system"
     ]
-    # The console preview is the prompt the session received, runtime facts aside.
-    from autotrade.webui.prompt_preview import RUNTIME_PLACEHOLDER, build_prompt_preview
-
+    # The preview taken before the start is the prompt the session received,
+    # runtime facts aside.
     received = prompt_facts(system_prompts[0])
-    previewed = prompt_facts(str(build_prompt_preview(experiment, "research", "", repo_root=repo)["prompt"]))
     assert set(previewed) == set(received)
     for block in ("budgets", "visible_timeline", "broker_replay"):
         assert set(previewed[block]) == set(received[block]), block
@@ -500,6 +509,8 @@ def test_the_llm_research_session_tests_through_the_validation_year_step_by_step
         key: value for key, value in received["budgets"].items() if key != "context_compaction"
     }
     assert previewed["identity"]["run_id"] == RUNTIME_PLACEHOLDER
+    # Once the session has started, the preview is its recorded opening verbatim.
+    assert system_prompts[0] in str(build_prompt_preview(experiment, "research", "", repo_root=repo)["prompt"])
 
     host_manifest = json.loads(
         (Path(research_row["run_manifest_ref"]).parent / "host_run_manifest.json").read_text(encoding="utf-8")

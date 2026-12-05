@@ -4654,8 +4654,9 @@ async function rereadDetail() {
   selectStep(detailView.selectedKey);
 }
 
-/* Assemble the session's system prompt (with the draft directive embedded)
-   for inspection before the session starts. */
+/* The session's system prompt and opening message: assembled with the draft
+   directive embedded while the session has not started, its first start as
+   recorded once it has. The server's note says which. */
 async function openPromptPreview(detail, session, directive) {
   let data;
   try {
