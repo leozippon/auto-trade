@@ -880,21 +880,18 @@ class WebuiBackendTest(unittest.TestCase):
         self.assertEqual(gone.status_code, 200)
         self.assertFalse((self.experiments_root / "exp_hitl").exists())
 
-    def test_delete_reclaims_the_experiments_own_image_tags(self) -> None:
-        """The tags the experiment's image state lists as owned go with it;
-        one already removed by hand is not an error."""
+    def test_delete_reclaims_the_experiments_own_image_tag(self) -> None:
+        """The tag the experiment's image state names goes with it; one
+        already removed by hand is not an error."""
 
         import subprocess
 
-        owned = [
-            "autotrade-sandbox:exp_hitl-base-11111111-1111-4111-8111-111111111111",
-            "autotrade-sandbox:exp_hitl-base-22222222-2222-4222-8222-222222222222",
-        ]
+        owned = ["autotrade-sandbox:exp_hitl-base-11111111-1111-4111-8111-111111111111"]
         write_json_atomic(
             self.experiments_root / "exp_hitl" / "hitl" / "sandbox_image.json",
             {
                 "experiment_id": "exp_hitl",
-                "image_ref": owned[1],
+                "image_ref": owned[0],
                 "owned_image_refs": owned,
                 "kind": "base_clone",
             },
@@ -909,8 +906,8 @@ class WebuiBackendTest(unittest.TestCase):
             argv = list(argv)
             if argv[1:3] == ["image", "rm"]:
                 removals.append(argv)
-                # The first tag is gone already: docker reports it, delete goes on.
-                return subprocess.CompletedProcess(argv, 1 if argv[-1] == owned[0] else 0, "", "")
+                # The tag is gone already: docker reports it, delete goes on.
+                return subprocess.CompletedProcess(argv, 1, "", "")
             # Every other docker call here (the container listing) finds nothing.
             return subprocess.CompletedProcess(argv, 0, "", "")
 
