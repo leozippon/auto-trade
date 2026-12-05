@@ -1,8 +1,7 @@
 """The experiment page's inject-message client logic, run under node.
 
 Backend enqueue/reject behaviour lives in test_agent_inbox.py; this file
-runs the console's enablement, payload, length check and inbox summary (which
-never carries a queued message's body).
+runs the console's enablement and the reason it gives when it refuses.
 """
 
 from __future__ import annotations
@@ -27,9 +26,6 @@ def test_inject_message_js_contract_via_node() -> None:
             js_const(script, "TERMINAL_INJECT_STATES"),
             js_function(script, "injectMessageEnabled"),
             js_function(script, "injectMessageDisableReason"),
-            js_function(script, "buildInjectMessagePayload"),
-            js_function(script, "validateInjectMessageText"),
-            js_function(script, "inboxQueueSummary"),
             """
 // `injectable` is the server's (registry.experiment_state): a live worker in
 // an Agent session. The page adds which session the message is for.
@@ -70,31 +66,6 @@ check("no session_key", injectMessageEnabled({
 check("no-agent reason", injectMessageDisableReason(live, {
   key: session.key, kind: "forward",
 }), "当前没有可接收消息的 Agent 会话。");
-check("payload false", buildInjectMessagePayload(session.key, "继续验证", false), {
-  action: "inject_message",
-  session_key: session.key,
-  text: "继续验证",
-  interrupt: false,
-});
-check("payload true", buildInjectMessagePayload(session.key, "停一下", true), {
-  action: "inject_message",
-  session_key: session.key,
-  text: "停一下",
-  interrupt: true,
-});
-check("empty", validateInjectMessageText(""), { ok: false, error: "消息不能为空" });
-check("blank", validateInjectMessageText("  \\n\\t"), { ok: false, error: "消息不能为空" });
-check("max", validateInjectMessageText("x".repeat(8192)).ok, true);
-check("over", validateInjectMessageText("x".repeat(8193)), {
-  ok: false,
-  error: "消息不能超过 8192 个字符",
-});
-check("inbox hides body", inboxQueueSummary({
-  pending_count: 1,
-  queued_ids: ["abc"],
-  text: "secret-body",
-  messages: [{ text: "secret-body" }],
-}), { pending_count: 1, queued_ids: ["abc"] });
 if (INJECT_MESSAGE_MAX_CHARS !== 8192) {
   cases.push({ name: "max const", got: INJECT_MESSAGE_MAX_CHARS, want: 8192 });
 }

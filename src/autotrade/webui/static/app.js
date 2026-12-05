@@ -4849,39 +4849,12 @@ function injectMessageDisableReason(detail, session) {
   return "当前没有可接收消息的 Agent 会话。";
 }
 
-function buildInjectMessagePayload(sessionKey, text, interrupt) {
-  return {
-    action: "inject_message",
-    session_key: sessionKey,
-    text,
-    interrupt: Boolean(interrupt),
-  };
-}
-
-function validateInjectMessageText(text) {
-  const value = String(text ?? "");
-  if (!value.trim()) return { ok: false, error: "消息不能为空" };
-  if ([...value].length > INJECT_MESSAGE_MAX_CHARS)
-    return {
-      ok: false,
-      error: `消息不能超过 ${INJECT_MESSAGE_MAX_CHARS} 个字符`,
-    };
-  return { ok: true, text: value };
-}
-
-function inboxQueueSummary(inbox) {
-  const pending = Number((inbox && inbox.pending_count) || 0);
-  const ids = Array.isArray(inbox && inbox.queued_ids)
-    ? inbox.queued_ids.map(String)
-    : [];
-  return { pending_count: pending, queued_ids: ids };
-}
-
 function injectMessagePanel(detail, session) {
   const enabled = injectMessageEnabled(detail, session);
   const reason = injectMessageDisableReason(detail, session);
   const draftKey = injectDraftKey(detail.experiment_id, session.key);
-  const queue = inboxQueueSummary(detail.inbox);
+  // Counts and ids only: the server never sends a queued message's body.
+  const queue = detail.inbox;
   const textarea = el("textarea", {
     class: "directive inject-input",
     maxlength: String(INJECT_MESSAGE_MAX_CHARS),
@@ -4917,18 +4890,18 @@ function injectMessagePanel(detail, session) {
     interruptBtn.disabled = locked;
   };
   setBusy(false);
+  // The textarea's maxlength bounds the length; the server checks it again.
   const submit = async (interrupt) => {
-    const checked = validateInjectMessageText(textarea.value);
-    if (!checked.ok) {
-      toast(checked.error, true);
+    const previous = textarea.value;
+    if (!previous.trim()) {
+      toast("消息不能为空", true);
       return;
     }
-    const previous = textarea.value;
     setBusy(true);
     injectDrafts.delete(draftKey);
     const ok = await sendControlAction(
       detail.experiment_id,
-      buildInjectMessagePayload(session.key, checked.text, interrupt),
+      { action: "inject_message", session_key: session.key, text: previous, interrupt },
       INJECT_MESSAGE_QUEUED_NOTE,
     );
     if (!ok) {
