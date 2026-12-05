@@ -72,7 +72,7 @@ _CONSOLE_CREATE_PRESET: dict[str, object] = {
     "gpu_count": 1,
     "include_intraday": False,
     "inference_time": "08:00",
-    "initial_cash": 1_000_000.0,
+    "initial_cash": 200_000.0,
     # The research session's budgets: minutes and calls, spent across every
     # attempt of the experiment's one session.
     "max_research_minutes": 10_080,
@@ -445,9 +445,7 @@ class DefaultsDriftTest(unittest.TestCase):
                 WEB_CREATE_DEFAULTS[field_obj.name], field_obj.default, field_obj.name
             )
         profile = BrokerProfile()
-        for key in ("initial_cash", "commission_bps", "slippage_bps"):
-            if key not in WEB_CREATE_DEFAULTS:
-                continue
+        for key in ("commission_bps", "slippage_bps"):
             self.assertEqual(WEB_CREATE_DEFAULTS[key], getattr(profile, key), key)
         rules = AcceptanceRules(**REQUIRED_RULES).to_record()
         # Drawdowns and the mandate switch stay empty so the form does not pin

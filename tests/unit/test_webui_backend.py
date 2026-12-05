@@ -1275,10 +1275,12 @@ class WebuiBackendTest(unittest.TestCase):
 
     def test_creation_stamps_the_boards_the_initial_cash_qualifies_for(self) -> None:
         """ChiNext from CNY 100,000, STAR and Beijing from 500,000, written into
-        params.json; a request that names the boards keeps its own."""
+        params.json; a request that names the boards keeps its own, and one
+        that names no cash opens the CNY 200,000 account every experiment runs."""
 
         manager = ExperimentManager(self.repo_root, self.experiments_root)
         for experiment_id, request, boards in (
+            ("exp_default", {}, ["main", "gem"]),
             ("exp_99999", {"initial_cash": 99_999}, ["main"]),
             ("exp_100000", {"initial_cash": 100_000}, ["main", "gem"]),
             ("exp_499999", {"initial_cash": 499_999}, ["main", "gem"]),
@@ -1296,6 +1298,7 @@ class WebuiBackendTest(unittest.TestCase):
                 (self.experiments_root / experiment_id / "hitl/params.json").read_text(encoding="utf-8")
             )
             with self.subTest(experiment=experiment_id):
+                self.assertEqual(written["initial_cash"], request.get("initial_cash", 200_000))
                 self.assertEqual(written["permitted_boards"], boards)
                 # So are the exchange's delisting rules, for every new experiment.
                 self.assertIs(written["delisting_rules"], True)
