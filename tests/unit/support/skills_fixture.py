@@ -27,7 +27,6 @@ def file_skill_feedback(directory: Path, **overrides: object) -> dict[str, objec
         "run_id": "run_raw",
         "kind": "research",
         "skill": CURATED,
-        "origin": "curated",
         "claim": "outdated",
         "evidence": EVIDENCE,
         **overrides,

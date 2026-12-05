@@ -22,7 +22,7 @@ experiments created afterwards.
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from autotrade.environment.runtime import (
@@ -135,13 +135,13 @@ class SkillFeedbackTool:
         self,
         path: str | Path,
         manifest: RunManifest,
-        mounted: Mapping[str, str],
+        mounted: Iterable[str],
     ) -> None:
         self.path = Path(path)
         self.manifest = manifest
-        # ``<source>/<name>`` -> origin, built from what this run actually
-        # mounted: the tool can only speak about entries the session can read.
-        self.mounted = dict(mounted)
+        # ``<source>/<name>`` of what this run actually mounted: the tool can
+        # only speak about entries the session can read.
+        self.mounted = frozenset(mounted)
         # The spec is non-mutating, so calls in one assistant turn may dispatch
         # in parallel. The set is per tool instance, which is per run: a retried
         # session is a new run and files its own reports.
@@ -163,8 +163,7 @@ class SkillFeedbackTool:
     def invoke(self, arguments: Mapping[str, object]) -> ToolResult:
         try:
             skill = str(arguments["skill"]).strip()
-            origin = self.mounted.get(skill)
-            if origin is None:
+            if skill not in self.mounted:
                 raise self._unknown_skill(skill)
             # The schema already enforced the claim enum and the length caps;
             # stripping can only shorten, so only the floor is checked again.
@@ -182,7 +181,6 @@ class SkillFeedbackTool:
                     "report_id": new_id("skillfb"),
                     **session_link_fields(self.manifest),
                     "skill": skill,
-                    "origin": origin,
                     "claim": claim,
                     "evidence": evidence,
                 }

@@ -154,11 +154,7 @@ def experiment_memory(experiments_root: Path, experiment_id: str) -> dict[str, o
                 "created_from": str(record.get("created_from") or ""),
                 "mode": str(record.get("mode") or ""),
                 "sources": [
-                    {
-                        "source": source.source,
-                        "origin": source.origin,
-                        "entries": list(source.entries),
-                    }
+                    source.to_record()
                     for source in snapshot_memory_sources(record, directory)
                 ],
             }
@@ -199,7 +195,6 @@ def experiment_memory_entry(
     return {
         "experiment_id": experiment_id,
         "source": mount_source,
-        "origin": "curated",
         "name": entry_name,
         "title": str(listed["title"]),
         "summary": str(listed["summary"]),

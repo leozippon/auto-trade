@@ -260,7 +260,7 @@ def _skill_title_summary(text: str) -> tuple[str, str]:
     return title, " ".join(summary_lines)[:500]
 
 
-def _index_entries(tree: Path, *, directory: str, origin: str) -> list[dict[str, object]]:
+def _index_entries(tree: Path, *, directory: str) -> list[dict[str, object]]:
     entries: list[dict[str, object]] = []
     for item in sorted(tree.iterdir(), key=lambda path: path.name):
         files: list[dict[str, object]] = []
@@ -287,7 +287,6 @@ def _index_entries(tree: Path, *, directory: str, origin: str) -> list[dict[str,
             "path": f"{directory}/{item.name}/{SKILL_FILENAME}",
             "files": files,
             "bytes": item_bytes,
-            "origin": origin,
         }
         entries.append(entry)
     return entries
@@ -298,8 +297,8 @@ def build_skills_index(root: str | Path) -> dict[str, object]:
 
     ``count``/``files``/``bytes`` describe the writable tree alone, because they
     are the published generation's ledger fields; the read-only entries are a
-    separate list, each carrying its ``origin`` (``curated``) and its
-    ``source``, so a session can tell what it may rewrite from what it may not.
+    separate list, each carrying its ``source``, so a session can tell what it
+    may rewrite from what it may not.
     """
 
     tree = Path(root)
@@ -314,12 +313,11 @@ def build_skills_index(root: str | Path) -> dict[str, object]:
             for entry in _index_entries(
                 source,
                 directory=f"{SKILL_LIBRARY_DIRNAME}/{source.name}",
-                origin="curated",
             ):
                 entry["source"] = source.name
                 memory.append(entry)
     return {
-        "skills": _index_entries(tree, directory=SKILLS_DIRNAME, origin="session"),
+        "skills": _index_entries(tree, directory=SKILLS_DIRNAME),
         "skill_library": memory,
         "count": stats.count,
         "files": stats.files,
@@ -328,7 +326,7 @@ def build_skills_index(root: str | Path) -> dict[str, object]:
 
 
 # What a session's ``inputs/skills_index.json`` says of each entry: where it is
-# and what it is about. Sizes, file lists and origin tags are the console's
+# and what it is about. Sizes, file lists and sources are the console's
 # (``build_skills_index``); the list an entry is in and its path say whether
 # the session may rewrite it.
 SKILLS_INDEX_ENTRY_KEYS = ("name", "path", "title", "summary")
@@ -382,33 +380,29 @@ class MemorySource:
     """One mounted knowledge source: where it came from and what it carries."""
 
     source: str
-    origin: str
     root: Path
     entries: tuple[str, ...]
 
     def to_record(self) -> dict[str, object]:
         return {
             "source": self.source,
-            "origin": self.origin,
             "entries": list(self.entries),
         }
 
 
 def mounted_skill_refs(
     sources: Sequence[MemorySource],
-) -> dict[str, str]:
-    """Every mounted entry as ``<source>/<name>`` -> origin.
+) -> frozenset[str]:
+    """Every mounted entry as ``<source>/<name>``.
 
     The same reference the skills index publishes and ``validate_memory_entry_ref``
     parses, so the Agent, the mount and ``skill_feedback`` name one entry the
     same way.
     """
 
-    return {
-        f"{source.source}/{name}": source.origin
-        for source in sources
-        for name in source.entries
-    }
+    return frozenset(
+        f"{source.source}/{name}" for source in sources for name in source.entries
+    )
 
 
 def skill_library_entries(library: str | Path) -> tuple[str, ...]:
@@ -443,7 +437,7 @@ def curated_memory_source(repo_root: str | Path | None) -> MemorySource | None:
     entries = skill_library_entries(library)
     if not entries:
         return None
-    return MemorySource(CURATED_MEMORY_SOURCE, "curated", library, entries)
+    return MemorySource(CURATED_MEMORY_SOURCE, library, entries)
 
 
 def skill_library_snapshot_root(experiment_dir: str | Path) -> Path:
@@ -517,7 +511,7 @@ def create_skill_library_snapshot(
         "created_at": utc_now("auto"),
         "created_from": created_from,
         "entries": [
-            {"origin": source.origin, "source": source.source, "name": name}
+            {"source": source.source, "name": name}
             for source in sources
             for name in source.entries
         ],
@@ -575,15 +569,14 @@ def snapshot_memory_sources(
     for entry in record.get("entries") or ():  # type: ignore[union-attr]
         if not isinstance(entry, Mapping):
             raise ValueError("skill library snapshot entry must be an object")
-        origin = str(entry.get("origin") or "")
         name = validate_skill_name(str(entry.get("name") or ""))
-        if origin != "curated" or entry.get("source") != CURATED_MEMORY_SOURCE:
+        if entry.get("source") != CURATED_MEMORY_SOURCE:
             raise ValueError("skill library snapshot entry is invalid")
         names.append(name)
     if not names:
         return ()
     root = skill_library_snapshot_root(experiment_dir) / CURATED_MEMORY_SOURCE
-    return (MemorySource(CURATED_MEMORY_SOURCE, "curated", root, tuple(sorted(names))),)
+    return (MemorySource(CURATED_MEMORY_SOURCE, root, tuple(sorted(names))),)
 
 
 def install_skill_library(

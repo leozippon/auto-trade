@@ -44,13 +44,12 @@ from tests.unit.support.skills_fixture import (
 OTHER_CURATED = "curated/validation-readings"
 
 
-def _mounted() -> dict[str, str]:
+def _mounted() -> frozenset[str]:
     """The mount map exactly as the session builds it from its own sources."""
 
     return mounted_skill_refs(
         (
             MemorySource(
-                "curated",
                 "curated",
                 Path("memory/curated"),
                 ("offline-readings", "validation-readings"),
@@ -102,7 +101,7 @@ def test_the_example_evidence_clears_the_floor_this_channel_is_built_on() -> Non
     assert example["skill"] in _mounted() or "/" in str(example["skill"])
 
 
-def test_a_report_is_one_redacted_line_carrying_the_entry_and_its_origin(
+def test_a_report_is_one_redacted_line_carrying_the_entry(
     tmp_path: Path,
 ) -> None:
     tool, manifest, experiment_dir = _session(tmp_path)
@@ -115,7 +114,6 @@ def test_a_report_is_one_redacted_line_carrying_the_entry_and_its_origin(
     assert record["schema_version"] == SKILL_FEEDBACK_SCHEMA_VERSION
     assert record["recorded_at"] == result.value["recorded_at"]
     assert record["skill"] == CURATED
-    assert record["origin"] == "curated"
     assert record["claim"] == "outdated"
     for key, value in {
         "experiment_id": "expA",
@@ -270,7 +268,6 @@ def test_the_listing_splits_the_reference_labels_the_session_and_scrubs_paths(
     assert labelled["skill"] == CURATED
     assert labelled["source"] == "curated"
     assert labelled["name"] == "offline-readings"
-    assert labelled["origin"] == "curated"
     assert labelled["session_label"] == SESSION_KEY
     assert "/Data2" not in str(labelled["evidence"])
     assert "[host_path]" in str(labelled["evidence"])
@@ -286,18 +283,17 @@ def test_the_listing_splits_the_reference_labels_the_session_and_scrubs_paths(
 
 
 def test_a_claim_or_entry_no_code_can_label_is_named_unreadable(tmp_path: Path) -> None:
-    """A line that passed the version gate but carries a claim, an origin or a
-    mount source no code can label is corruption, and is named rather than
-    guessed at. The rest of the page and the resolver are shared with
+    """A line that passed the version gate but carries a claim or a mount
+    source no code can label is corruption, and is named rather than guessed
+    at. The rest of the page and the resolver are shared with
     ``report_issue`` and tested there on both channels."""
 
     experiments = tmp_path / "experiments"
     file_skill_feedback(_console_experiment(experiments, "expA"), claim="confirmed")
-    file_skill_feedback(_console_experiment(experiments, "expB"), origin="graduated")
     file_skill_feedback(
-        _console_experiment(experiments, "expC"),
+        _console_experiment(experiments, "expB"),
         skill="momentum_20260101/same-window-parent-control",
     )
     payload = feedback.skill_feedback(experiments)
     assert payload["reports"] == []
-    assert [item["experiment_id"] for item in payload["unreadable"]] == ["expA", "expB", "expC"]
+    assert [item["experiment_id"] for item in payload["unreadable"]] == ["expA", "expB"]

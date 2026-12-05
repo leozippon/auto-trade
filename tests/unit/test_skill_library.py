@@ -100,7 +100,7 @@ def test_a_new_experiment_mounts_the_curated_library(tmp_path: Path) -> None:
     mounted = {entry["name"]: entry for entry in index["skill_library"]}
     assert set(mounted) == set(skill_library_entries(LIBRARY))
     entry = mounted["offline-readings"]
-    # Where it is and what it is about; sizes and origin tags are the console's.
+    # Where it is and what it is about; sizes and sources are the console's.
     assert set(entry) == {"name", "path", "title", "summary"}
     assert entry["path"] == f"memory/{CURATED_MEMORY_SOURCE}/offline-readings/SKILL.md"
     assert (workspace / entry["path"]).read_bytes() == (
@@ -143,10 +143,9 @@ def test_a_snapshot_entry_that_is_not_the_curated_librarys_is_refused(tmp_path: 
     assert [(source.source, source.entries) for source in snapshot_memory_sources(record, experiment)] == [
         (CURATED_MEMORY_SOURCE, ("pit-read-budget",))
     ]
-    for origin, source in (("graduated", "adopted"), ("session", CURATED_MEMORY_SOURCE), ("curated", "adopted")):
-        unknown = {**record, "entries": [*record["entries"], {"origin": origin, "source": source, "name": "x"}]}
-        with pytest.raises(ValueError, match="snapshot entry is invalid"):
-            snapshot_memory_sources(unknown, experiment)
+    unknown = {**record, "entries": [*record["entries"], {"source": "adopted", "name": "x"}]}
+    with pytest.raises(ValueError, match="snapshot entry is invalid"):
+        snapshot_memory_sources(unknown, experiment)
 
 
 def test_mode_none_mounts_nothing(tmp_path: Path) -> None:
@@ -190,7 +189,7 @@ def test_snapshotting_and_mounting_each_refuse_an_unusable_request(
         install_skill_library(other, tmp_path / "never-created")
 
 
-def test_the_index_lists_every_source_tagged_by_origin(tmp_path: Path) -> None:
+def test_the_index_lists_every_source(tmp_path: Path) -> None:
     workspace, _ = _workspace(tmp_path, mode="curated", repo_root=REPO_ROOT)
     write = WriteSkillTool(SafeWorkspace(workspace))
     assert write.invoke(
@@ -202,9 +201,7 @@ def test_the_index_lists_every_source_tagged_by_origin(tmp_path: Path) -> None:
     ).ok
     index = build_skills_index(workspace / "skills")
     assert [entry["name"] for entry in index["skills"]] == ["fold-notes"]
-    assert [entry["origin"] for entry in index["skills"]] == ["session"]
     memory = {entry["name"]: entry for entry in index["skill_library"]}
-    assert memory["offline-readings"]["origin"] == "curated"
     assert memory["offline-readings"]["source"] == CURATED_MEMORY_SOURCE
     assert (
         memory["offline-readings"]["path"]
