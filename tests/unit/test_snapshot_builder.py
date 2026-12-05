@@ -1439,6 +1439,46 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertEqual(fundamentals["business_key"].tolist(), ["k2"])
             self.assertIn("available_at", fundamentals.columns)
 
+    def test_a_fundamentals_subset_publishes_only_its_own_columns(self):
+        # Every partition of the PIT store carries the union schema of all its
+        # datasets, so income_vip rows arrive with balancesheet_vip's columns,
+        # empty. A view of income_vip alone holds income_vip's columns; a value
+        # in a column income_vip does not declare is still refused, not dropped.
+        def union_partition(month: str, stamp: str, total_assets: float | None = None) -> None:
+            write(
+                events_root / "income_vip" / f"available_month={month}.parquet",
+                pd.DataFrame([{
+                    "dataset": "income_vip", "ts_code": "000001.SZ", "available_at": stamp,
+                    "available_at_rule": "source:f_ann_date_or_ann_date", "available_month": month,
+                    "business_key": month, "source_path": "x", "source_write_id": "w", "source_row_id": 0,
+                    "basic_eps": 0.5, "total_assets": total_assets, "first_seen_at": stamp,
+                }]),
+            )
+
+        own = [
+            "dataset", "ts_code", "available_at", "available_at_rule", "available_month",
+            "business_key", "source_path", "source_write_id", "source_row_id", "basic_eps",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "raw"
+            events_root = Path(tmp) / "fund_events"
+            build_raw(raw)
+            build_fundamental_events(events_root)
+            status_path = Path(tmp) / "fundamental_events_status.json"
+            write_fundamental_status(status_path)
+            union_partition("202109", "2021-09-10T18:00:00+08:00")
+            union_partition("202110", "2021-10-08T18:00:00+08:00")
+            anchor = datetime(2021, 10, 7, 23, 59, 59, tzinfo=CN_TZ)
+            builder = SnapshotBuilder(raw, events_root, status_path)
+            view, slot = Path(tmp) / "decision", Path(tmp) / "replay"
+            builder.build_decision_snapshot(anchor, view, CONFIG)
+            builder.build_replay_slot("20211008", "20211011", slot, label="valid", config=CONFIG, available_from=anchor)
+            self.assertEqual(list(pd.read_parquet(view / "fundamentals.parquet").columns), own)
+            self.assertEqual(list(pd.read_parquet(slot / "fundamentals.parquet").columns), [*own, "first_seen_at"])
+            union_partition("202109", "2021-09-10T18:00:00+08:00", total_assets=1.0)
+            with self.assertRaisesRegex(ValueError, "does not attribute.*total_assets"):
+                builder.build_decision_snapshot(anchor, Path(tmp) / "refused", CONFIG)
+
     def test_macro_domain_dedups_overlapping_range_partitions(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
