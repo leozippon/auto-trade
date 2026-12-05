@@ -2818,12 +2818,13 @@ class NullControlTool(SessionTimeBudgetAware):
         example={"node_id": NODE_REFERENCE_EXAMPLE},
     )
 
-    def __init__(self, backtest: SessionValidations, *, max_calls: int) -> None:
+    def __init__(self, backtest: SessionValidations, *, max_calls: int, used: int = 0) -> None:
         if isinstance(max_calls, bool) or not isinstance(max_calls, int) or max_calls <= 0:
             raise ValueError("run_null_control max_calls must be a positive integer")
         self.backtest = backtest
         self.max_calls = max_calls
-        self.used = 0
+        # What an interrupted attempt of the session already spent.
+        self.used = used
         # Successful blocks by node id, exactly as the ledger records them.
         self.blocks: dict[str, dict[str, object]] = {}
         self.spec = replace(self.spec, description=_null_control_description(max_calls))

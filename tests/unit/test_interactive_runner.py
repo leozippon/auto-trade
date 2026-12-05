@@ -232,7 +232,7 @@ class InteractiveRunnerTest(RunnerTestCase):
         with self.assertRaises(RegisteredArtifactMutated):
             self.runner(PLAN[:1], executor, session_max_attempts=3).run()
         self.assertEqual(len(executor.calls), 1)
-        self.assertEqual(len(self.ledger.read("forward")), 1)
+        self.assertEqual([row["record_type"] for row in self.ledger.read()], ["forward"])
         self.assertEqual(read_status(self.status)["state"], "failed")
 
     def test_resume_refuses_a_flagged_integrity_record_without_new_rows(self) -> None:

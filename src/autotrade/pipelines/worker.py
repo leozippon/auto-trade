@@ -1161,8 +1161,6 @@ def _required_text(params: dict[str, object], key: str) -> str:
     return value.strip()
 
 
-
-
 def _gpu_count(value: object) -> int:
     count = nonnegative_int(value, "gpu_count")
     if count > MAX_GPU_COUNT:

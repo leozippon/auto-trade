@@ -974,12 +974,13 @@ class LLMResearchDeveloper:
             ),
         ]
         null_control_tool = (
-            NullControlTool(backtest, max_calls=request.max_null_controls)
+            NullControlTool(
+                backtest, max_calls=request.max_null_controls, used=int(used.null_controls)
+            )
             if request.max_null_controls > 0
             else None
         )
         if null_control_tool is not None:
-            null_control_tool.used = int(used.null_controls)
             tools.append(null_control_tool)
         tools.append(
             StepRollbackTool(tree, output_dir, models_dir, session_ref=session_ref)
@@ -1652,7 +1653,7 @@ def _completed_candidate(finish: Mapping[str, object]) -> str:
 
 
 _WORKSPACE_STARTER_DIR = "starter"
-_REFERENCE_SKIP_NAMES = frozenset({".git", "__pycache__", "node_modules", ".venv"})
+_REFERENCE_SKIP_NAMES = frozenset({"__pycache__", "node_modules"})
 _REFERENCE_PDF_MAX_BYTES = 256 * 1024
 
 
@@ -1709,8 +1710,6 @@ def _resolve_workspace_reference(
         if repo_root is None:
             raise FileNotFoundError(f"workspace_reference does not exist: {raw}")
         seed = Path(repo_root) / seed
-    if not seed.exists():
-        raise FileNotFoundError(f"workspace_reference does not exist: {raw}")
     try:
         seed = seed.resolve(strict=True)
     except FileNotFoundError as exc:
@@ -1794,7 +1793,7 @@ def install_workspace_reference(
     if dest.exists():
         raise FileExistsError(f"workspace refs directory already exists: {dest}")
     dest.mkdir()
-    _copy_workspace_reference_tree(seed, dest, seed_root=seed)
+    _copy_workspace_reference_tree(seed, dest)
     for relative, source in payload:
         target = dest / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1832,9 +1831,7 @@ def _skip_workspace_reference_name(name: str) -> bool:
     return name.startswith(".") or name in _REFERENCE_SKIP_NAMES
 
 
-def _copy_workspace_reference_tree(
-    source: Path, dest: Path, *, seed_root: Path
-) -> None:
+def _copy_workspace_reference_tree(source: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for child in source.iterdir():
         if _skip_workspace_reference_name(child.name):
@@ -1842,9 +1839,7 @@ def _copy_workspace_reference_tree(
         if child.is_symlink():
             continue
         if child.is_dir():
-            _copy_workspace_reference_tree(
-                child, dest / child.name, seed_root=seed_root
-            )
+            _copy_workspace_reference_tree(child, dest / child.name)
             continue
         if not child.is_file():
             continue
@@ -1852,12 +1847,6 @@ def _copy_workspace_reference_tree(
             child.suffix.lower() == ".pdf"
             and child.stat().st_size > _REFERENCE_PDF_MAX_BYTES
         ):
-            continue
-        try:
-            resolved = child.resolve(strict=True)
-        except OSError:
-            continue
-        if resolved != seed_root and seed_root not in resolved.parents:
             continue
         shutil.copy2(child, dest / child.name, follow_symlinks=False)
 
