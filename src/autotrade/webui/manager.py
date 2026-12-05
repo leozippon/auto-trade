@@ -592,14 +592,9 @@ class ExperimentManager:
         with self._experiment_lock(experiment_id), self._slots:
             directory = self._experiment_dir(experiment_id)
             _open_ref_store(directory)
-            # Archived is finished for good: the prunes may already have taken
-            # the views and release a worker would run on.
-            if experiment_is_archived(directory):
-                raise ManagerError(
-                    f"experiment {experiment_id!r} is archived: an archived experiment is never run again"
-                )
             status_path = directory / HITL_DIR_NAME / STATUS_NAME
             status = read_json_object_or_empty(status_path)
+            _require_unfinished(experiment_id, directory, status)
             if _worker_live(status):
                 raise ManagerError(
                     f"experiment {experiment_id!r} already has a live worker"
@@ -937,6 +932,9 @@ class ExperimentManager:
             raise ManagerError("restart at must be immediate or session_boundary")
         status_path = directory / HITL_DIR_NAME / STATUS_NAME
         status = read_json_object_or_empty(status_path)
+        # Before any signal: a worker that has just written its completion is
+        # still releasing the experiment's trees.
+        _require_unfinished(experiment_id, directory, status)
         if at == "session_boundary":
             # Only a live worker can consume the flag; without one the
             # researcher would watch a request that never applies.
@@ -1033,6 +1031,24 @@ class ExperimentManager:
         ):
             raise ManagerError(f"unknown experiment: {experiment_id}")
         return directory
+
+
+def _require_unfinished(experiment_id: str, directory: Path, status: Mapping[str, object]) -> None:
+    """Refuse to run an experiment that is finished for good. Archived: the
+    prunes may already have taken the views and release a worker would run on.
+    Completed: its verdict is final and its worker has released its workspace and
+    views, so a worker started on it can only rewrite its record, and one whose
+    options no longer resolve (a reference workspace since removed) overwrites
+    ``completed`` with ``failed``."""
+
+    if experiment_is_archived(directory):
+        raise ManagerError(
+            f"experiment {experiment_id!r} is archived: an archived experiment is never run again"
+        )
+    if status.get("state") == ExperimentState.COMPLETED:
+        raise ManagerError(
+            f"experiment {experiment_id!r} is completed: a completed experiment is never run again"
+        )
 
 
 def _worker_live(status: Mapping[str, object]) -> bool:
