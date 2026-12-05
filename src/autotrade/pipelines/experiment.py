@@ -40,7 +40,7 @@ from autotrade.environment.step_tree import node_handle
 from autotrade.environment.strategy_loader import validate_strategy_package
 from autotrade.environment.trace import agent_trace_path
 
-from .agent_inbox import expire_experiment_session_inbox
+from .agent_inbox import expire_session_inbox, inbox_path
 from .calendar import FULL_SPAN, VALIDATION_SPAN, Slot
 from .config import (
     DEFAULT_MAX_RESEARCH_MINUTES,
@@ -475,8 +475,8 @@ class ExperimentPipeline:
                 "run_wall_seconds": round(max(0.0, time.monotonic() - run_started), 1),
             }
             run.append(record)
-            expire_experiment_session_inbox(
-                self.config.experiment_dir, SessionKind.RESEARCH, expired_by=run_id
+            expire_session_inbox(
+                inbox_path(self.config.experiment_dir), SessionKind.RESEARCH, expired_by=run_id
             )
             # Every revision a Validation recorded stays: it is the experiment's
             # artifact history, and the store shares the bytes between

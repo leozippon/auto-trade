@@ -10,7 +10,7 @@ import json
 import os
 import uuid
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from autotrade.common.time import utc_now
@@ -25,7 +25,14 @@ CONSUMED_EVENT = "consumed"
 EXPIRED_EVENT = "expired"
 REOPENED_EVENT = "reopened"
 SESSION_EXPIRED_EVENT = "session_expired"
-SESSION_OPENED_EVENT = "session_opened"
+# The non-blank string fields each event's record carries beside ``session_key``.
+_EVENT_FIELDS: dict[str, tuple[str, ...]] = {
+    QUEUED_EVENT: ("message_id", "created_at"),
+    CONSUMED_EVENT: ("message_id", "consumed_at", "consumed_by"),
+    EXPIRED_EVENT: ("message_id", "expired_at", "expired_by"),
+    REOPENED_EVENT: ("message_id", "reopened_at"),
+    SESSION_EXPIRED_EVENT: ("expired_at", "expired_by"),
+}
 CONSUMED = "consumed"
 ALREADY_CONSUMED = "already_consumed"
 _SUCCESS_RECORD_TYPES = frozenset({"research_session"})
@@ -37,7 +44,6 @@ class InboxError(ValueError):
 
 @dataclass(frozen=True)
 class InboxMessage:
-    schema_version: int
     message_id: str
     session_key: str
     text: str
@@ -82,7 +88,7 @@ def enqueue_inbox_message(
     }
     with control_lock(target):
         state = _load_state(target)
-        if message_id in state.messages or message_id in state.consumed:
+        if message_id in state.messages:
             raise InboxError("inbox message_id collision")
         if key in state.expired_sessions:
             raise InboxError("inbox session is expired")
@@ -108,8 +114,8 @@ def list_unconsumed_messages(
 ) -> tuple[InboxMessage, ...]:
     """Return this session's unconsumed messages in enqueue order.
 
-    Phase 2B Runner entry point. Missing files are empty; other sessions are
-    omitted. Worker restart re-reads this view and will not see consumed ids.
+    Missing files are empty; other sessions are omitted. Worker restart
+    re-reads this view and will not see consumed ids.
     """
 
     key = _require_token(session_key, "session_key")
@@ -134,9 +140,9 @@ def consume_inbox_message(
 ) -> str:
     """Atomically mark one message consumed for ``session_key``.
 
-    Phase 2B Runner entry point. Returns ``consumed`` or ``already_consumed``.
-    A reread or worker restart that repeats the same id is idempotent. A
-    message belonging to another session is refused and left untouched.
+    Returns ``consumed`` or ``already_consumed``. A reread or worker restart
+    that repeats the same id is idempotent. A message belonging to another
+    session is refused and left untouched.
     """
 
     target = Path(path)
@@ -213,21 +219,6 @@ def expire_session_inbox(
                 },
             )
     return tuple(expired_ids)
-
-
-def expire_experiment_session_inbox(
-    experiment_dir: str | Path,
-    session_key: str,
-    *,
-    expired_by: str,
-) -> tuple[str, ...]:
-    key = str(session_key or "").strip()
-    actor = str(expired_by or "").strip()
-    if not key or not actor:
-        return ()
-    return expire_session_inbox(
-        inbox_path(experiment_dir), key, expired_by=actor
-    )
 
 
 def reopen_uncommitted_inbox(
@@ -318,7 +309,6 @@ def bind_session_inbox(
     *,
     session_key: str,
     run_id: str,
-    committed_run_ids: Collection[str] | None = None,
 ) -> SessionInbox | None:
     """Reopen uncommitted consumes and return a runner hook, or None."""
 
@@ -327,25 +317,9 @@ def bind_session_inbox(
     if not key or not actor:
         return None
     path = inbox_path(experiment_dir)
-    committed = (
-        frozenset(str(item).strip() for item in committed_run_ids if str(item).strip())
-        if committed_run_ids is not None
-        else committed_session_run_ids(experiment_dir, key)
+    reopen_uncommitted_inbox(
+        path, key, committed_run_ids=committed_session_run_ids(experiment_dir, key)
     )
-    reopen_uncommitted_inbox(path, key, committed_run_ids=committed)
-    with control_lock(path):
-        state = _load_state(path)
-        if key in state.expired_sessions:
-            _append_record(
-                path,
-                {
-                    "schema_version": INBOX_SCHEMA_VERSION,
-                    "event": SESSION_OPENED_EVENT,
-                    "session_key": key,
-                    "opened_at": utc_now("auto"),
-                    "opened_by": actor,
-                },
-            )
     return SessionInbox(path=path, session_key=key, run_id=actor)
 
 
@@ -366,18 +340,14 @@ def inbox_public_view(
 @dataclass
 class _InboxState:
     messages: dict[str, InboxMessage]
-    consumed: dict[str, tuple[str, str]]
     expired_sessions: set[str]
 
 
 def _load_state(path: Path) -> _InboxState:
     messages: dict[str, InboxMessage] = {}
-    consumed: dict[str, tuple[str, str]] = {}
     expired_sessions: set[str] = set()
     if not path.exists():
-        return _InboxState(
-            messages=messages, consumed=consumed, expired_sessions=expired_sessions
-        )
+        return _InboxState(messages=messages, expired_sessions=expired_sessions)
     text = path.read_text(encoding="utf-8")
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -392,22 +362,16 @@ def _load_state(path: Path) -> _InboxState:
         if event == SESSION_EXPIRED_EVENT:
             expired_sessions.add(str(record["session_key"]))
             continue
-        if event == SESSION_OPENED_EVENT:
-            expired_sessions.discard(str(record["session_key"]))
-            continue
         message_id = str(record["message_id"])
         if event == QUEUED_EVENT:
             if message_id in messages:
                 raise InboxError(f"duplicate inbox message_id in {path}")
             messages[message_id] = InboxMessage(
-                schema_version=INBOX_SCHEMA_VERSION,
                 message_id=message_id,
                 session_key=str(record["session_key"]),
                 text=str(record["text"]),
                 interrupt=bool(record["interrupt"]),
                 created_at=str(record["created_at"]),
-                consumed_at=None,
-                consumed_by=None,
             )
             continue
         if message_id not in messages:
@@ -415,55 +379,25 @@ def _load_state(path: Path) -> _InboxState:
         if messages[message_id].session_key != record["session_key"]:
             raise InboxError(f"consume record session mismatch in {path}")
         queued = messages[message_id]
+        # The first record of a kind stands: an expired message stays expired
+        # and a consumed one keeps its consumer until it is reopened.
         if event == REOPENED_EVENT:
-            if queued.expired_at is not None:
-                continue
-            consumed.pop(message_id, None)
-            messages[message_id] = InboxMessage(
-                schema_version=queued.schema_version,
-                message_id=queued.message_id,
-                session_key=queued.session_key,
-                text=queued.text,
-                interrupt=queued.interrupt,
-                created_at=queued.created_at,
+            if queued.expired_at is None:
+                messages[message_id] = replace(queued, consumed_at=None, consumed_by=None)
+        elif event == EXPIRED_EVENT:
+            if queued.expired_at is None:
+                messages[message_id] = replace(
+                    queued,
+                    expired_at=str(record["expired_at"]),
+                    expired_by=str(record["expired_by"]),
+                )
+        elif queued.consumed_at is None:
+            messages[message_id] = replace(
+                queued,
+                consumed_at=str(record["consumed_at"]),
+                consumed_by=str(record["consumed_by"]),
             )
-            continue
-        if event == EXPIRED_EVENT:
-            if queued.expired_at is not None:
-                continue
-            messages[message_id] = InboxMessage(
-                schema_version=queued.schema_version,
-                message_id=queued.message_id,
-                session_key=queued.session_key,
-                text=queued.text,
-                interrupt=queued.interrupt,
-                created_at=queued.created_at,
-                consumed_at=queued.consumed_at,
-                consumed_by=queued.consumed_by,
-                expired_at=str(record["expired_at"]),
-                expired_by=str(record["expired_by"]),
-            )
-            continue
-        if message_id in consumed:
-            continue
-        consumed_at = str(record["consumed_at"])
-        consumed_by = str(record["consumed_by"])
-        consumed[message_id] = (consumed_at, consumed_by)
-        messages[message_id] = InboxMessage(
-            schema_version=queued.schema_version,
-            message_id=queued.message_id,
-            session_key=queued.session_key,
-            text=queued.text,
-            interrupt=queued.interrupt,
-            created_at=queued.created_at,
-            consumed_at=consumed_at,
-            consumed_by=consumed_by,
-            expired_at=queued.expired_at,
-            expired_by=queued.expired_by,
-        )
-    return _InboxState(
-        messages=messages, consumed=consumed, expired_sessions=expired_sessions
-    )
+    return _InboxState(messages=messages, expired_sessions=expired_sessions)
 
 
 def _parse_record(payload: object, path: Path) -> dict[str, object]:
@@ -473,62 +407,15 @@ def _parse_record(payload: object, path: Path) -> dict[str, object]:
     if type(version) is not int or version != INBOX_SCHEMA_VERSION:
         raise InboxError(f"incompatible agent inbox in {path}")
     event = payload.get("event")
-    if event not in {
-        QUEUED_EVENT,
-        CONSUMED_EVENT,
-        EXPIRED_EVENT,
-        REOPENED_EVENT,
-        SESSION_EXPIRED_EVENT,
-        SESSION_OPENED_EVENT,
-    }:
+    fields = _EVENT_FIELDS.get(event) if isinstance(event, str) else None
+    if fields is None or any(
+        not isinstance(payload.get(name), str) or not payload[name].strip()
+        for name in ("session_key", *fields)
+    ):
         raise InboxError(f"corrupt agent inbox in {path}")
-    session_key = payload.get("session_key")
-    if not isinstance(session_key, str) or not session_key.strip():
-        raise InboxError(f"corrupt agent inbox in {path}")
-    if event == SESSION_EXPIRED_EVENT:
-        if not isinstance(payload.get("expired_at"), str) or not payload["expired_at"]:
-            raise InboxError(f"corrupt agent inbox in {path}")
-        if not isinstance(payload.get("expired_by"), str) or not str(
-            payload["expired_by"]
-        ).strip():
-            raise InboxError(f"corrupt agent inbox in {path}")
-        return payload
-    if event == SESSION_OPENED_EVENT:
-        if not isinstance(payload.get("opened_at"), str) or not payload["opened_at"]:
-            raise InboxError(f"corrupt agent inbox in {path}")
-        if not isinstance(payload.get("opened_by"), str) or not str(
-            payload["opened_by"]
-        ).strip():
-            raise InboxError(f"corrupt agent inbox in {path}")
-        return payload
-    message_id = payload.get("message_id")
-    if not isinstance(message_id, str) or not message_id.strip():
-        raise InboxError(f"corrupt agent inbox in {path}")
-    if event == QUEUED_EVENT:
-        if type(payload.get("interrupt")) is not bool:
-            raise InboxError(f"corrupt agent inbox in {path}")
-        if not isinstance(payload.get("text"), str):
-            raise InboxError(f"corrupt agent inbox in {path}")
-        if not isinstance(payload.get("created_at"), str) or not payload["created_at"]:
-            raise InboxError(f"corrupt agent inbox in {path}")
-        return payload
-    if event == EXPIRED_EVENT:
-        if not isinstance(payload.get("expired_at"), str) or not payload["expired_at"]:
-            raise InboxError(f"corrupt agent inbox in {path}")
-        if not isinstance(payload.get("expired_by"), str) or not str(
-            payload["expired_by"]
-        ).strip():
-            raise InboxError(f"corrupt agent inbox in {path}")
-        return payload
-    if event == REOPENED_EVENT:
-        if not isinstance(payload.get("reopened_at"), str) or not payload["reopened_at"]:
-            raise InboxError(f"corrupt agent inbox in {path}")
-        return payload
-    if not isinstance(payload.get("consumed_at"), str) or not payload["consumed_at"]:
-        raise InboxError(f"corrupt agent inbox in {path}")
-    if not isinstance(payload.get("consumed_by"), str) or not str(
-        payload["consumed_by"]
-    ).strip():
+    if event == QUEUED_EVENT and (
+        type(payload.get("interrupt")) is not bool or not isinstance(payload.get("text"), str)
+    ):
         raise InboxError(f"corrupt agent inbox in {path}")
     return payload
 

@@ -426,12 +426,7 @@ def test_uncommitted_consume_is_reopened_committed_consume_stays(tmp_path: Path)
     assert reopened == (mid,)
     pending = list_unconsumed_messages(path, SESSION_A)
     assert [item.text for item in pending] == ["引导减仓"]
-    hook = bind_session_inbox(
-        tmp_path,
-        session_key=SESSION_A,
-        run_id="run_live",
-        committed_run_ids=(),
-    )
+    hook = bind_session_inbox(tmp_path, session_key=SESSION_A, run_id="run_live")
     assert hook is not None
     assert hook.consume(mid) == CONSUMED
     assert list_unconsumed_messages(path, SESSION_A) == ()
@@ -489,20 +484,10 @@ def test_pending_cap_excludes_expired_messages(tmp_path: Path) -> None:
         path, session_key=SESSION_B, text="new-session"
     )
     assert new_session["status"] == "queued"
-    bind_session_inbox(
-        tmp_path,
-        session_key=SESSION_A,
-        run_id="run_next",
-        committed_run_ids={"run_done"},
-    )
-    legal = enqueue_inbox_message(path, session_key=SESSION_A, text="reopened-session")
-    assert legal["status"] == "queued"
     assert [item.text for item in list_unconsumed_messages(path, SESSION_B)] == [
         "new-session"
     ]
-    assert [item.text for item in list_unconsumed_messages(path, SESSION_A)] == [
-        "reopened-session"
-    ]
+    assert list_unconsumed_messages(path, SESSION_A) == ()
 
 
 def test_expire_then_enqueue_is_rejected(tmp_path: Path) -> None:
@@ -527,6 +512,27 @@ def test_expire_then_enqueue_is_rejected(tmp_path: Path) -> None:
     assert list_unconsumed_messages(path, SESSION_A) == ()
     other = enqueue_inbox_message(path, session_key=SESSION_B, text="别的会话")
     assert other["status"] == "queued"
+
+
+@pytest.mark.parametrize(
+    ("record", "message"),
+    [
+        ({"schema_version": 2, "event": "session_expired"}, "incompatible agent inbox"),
+        # No session is opened again once it expired: the event is not one of the inbox's.
+        ({"event": "session_opened", "opened_at": "t", "opened_by": "run"}, "corrupt agent inbox"),
+        ({"event": "consumed", "message_id": "m", "consumed_at": "t"}, "corrupt agent inbox"),
+        ({"event": "queued", "message_id": "m", "created_at": "t", "text": "x"}, "corrupt agent inbox"),
+    ],
+)
+def test_a_record_the_inbox_does_not_write_is_refused(
+    tmp_path: Path, record: dict[str, object], message: str
+) -> None:
+    path = tmp_path / INBOX_NAME
+    path.write_text(
+        json.dumps({"schema_version": 1, "session_key": SESSION_A, **record}) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(InboxError, match=message):
+        list_unconsumed_messages(path, SESSION_A)
 
 
 def test_enqueue_then_expire_covers_the_message(tmp_path: Path) -> None:

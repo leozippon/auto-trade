@@ -25,6 +25,7 @@ from autotrade.pipelines.agent_inbox import (
     inbox_path,
     list_unconsumed_messages,
 )
+from autotrade.pipelines.ledger import ExperimentLedger
 from autotrade.webui.traces import project_trace_blocks
 from tests.unit.support.agent_fixture import TerminalTool, make_engine, make_runner
 from tests.unit.support.llm_fixture import ScriptedLLM
@@ -367,12 +368,8 @@ def test_session_inbox_hook_isolates_sessions_and_run_ids(tmp_path: Path) -> Non
     path = inbox_path(tmp_path)
     enqueue_inbox_message(path, session_key=SESSION_A, text="只给 A")
     enqueue_inbox_message(path, session_key=SESSION_B, text="只给 B")
-    hook_a = bind_session_inbox(
-        tmp_path, session_key=SESSION_A, run_id="run_a", committed_run_ids=()
-    )
-    hook_b = bind_session_inbox(
-        tmp_path, session_key=SESSION_B, run_id="run_b", committed_run_ids=()
-    )
+    hook_a = bind_session_inbox(tmp_path, session_key=SESSION_A, run_id="run_a")
+    hook_b = bind_session_inbox(tmp_path, session_key=SESSION_B, run_id="run_b")
     assert hook_a is not None and hook_b is not None
     assert [item.text for item in hook_a.pending()] == ["只给 A"]
     assert [item.text for item in hook_b.pending()] == ["只给 B"]
@@ -398,20 +395,32 @@ def test_session_inbox_hook_isolates_sessions_and_run_ids(tmp_path: Path) -> Non
     assert [item.text for item in list_unconsumed_messages(path, SESSION_B)] == ["只给 B"]
 
 
-def test_bind_none_without_identity_and_same_run_does_not_repeat(tmp_path: Path) -> None:
+def test_bind_none_without_identity_and_a_recorded_run_does_not_repeat(tmp_path: Path) -> None:
     assert bind_session_inbox(tmp_path, session_key="", run_id="run") is None
     assert bind_session_inbox(tmp_path, session_key=SESSION_A, run_id="") is None
     path = inbox_path(tmp_path)
     queued = enqueue_inbox_message(path, session_key=SESSION_A, text="一次即可")
-    hook = bind_session_inbox(
-        tmp_path, session_key=SESSION_A, run_id="run_1", committed_run_ids=()
-    )
+    hook = bind_session_inbox(tmp_path, session_key=SESSION_A, run_id="run_1")
     assert hook is not None
     assert hook.consume(str(queued["message_id"])) == "consumed"
     assert hook.pending() == ()
-    again = bind_session_inbox(
-        tmp_path, session_key=SESSION_A, run_id="run_1", committed_run_ids={"run_1"}
+    # A run that never recorded its session gives the message back to the next
+    # attempt; one whose session is in the ledger keeps it.
+    retried = bind_session_inbox(tmp_path, session_key=SESSION_A, run_id="run_2")
+    assert retried is not None
+    assert [item.text for item in retried.pending()] == ["一次即可"]
+    assert retried.consume(str(queued["message_id"])) == "consumed"
+    ExperimentLedger(tmp_path / "ledgers" / "experiment_ledger.jsonl").append(
+        {
+            "record_type": "research_session",
+            "experiment_id": "exp",
+            "epoch_id": "research",
+            "fold_id": SESSION_A,
+            "run_id": "run_2",
+            "session_key": SESSION_A,
+        }
     )
+    again = bind_session_inbox(tmp_path, session_key=SESSION_A, run_id="run_3")
     assert again is not None
     assert again.pending() == ()
 
