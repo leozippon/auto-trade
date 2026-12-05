@@ -32,13 +32,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
 import autotrade
 from autotrade.common.records import write_json_atomic
 from autotrade.environment.identity import AgentRefStore
+from autotrade.environment.replay.style import MIN_REGRESSION_DAYS
 from autotrade.pipelines.config import DEFAULT_RESEARCH_GEOMETRY
+from autotrade.pipelines.experiment_params import read_param
 from autotrade.pipelines.hitl_state import (
     ARCHIVED_NAME,
     GPU_CLAIM_NAME,
@@ -49,11 +52,16 @@ from autotrade.pipelines.hitl_state import (
     read_control,
     write_control,
 )
+from autotrade.pipelines.pit_backend import required_release_raw_datasets
 from autotrade.webui import manager as manager_module
 from autotrade.webui.manager import ManagerError
 from autotrade.webui.server import create_app
 from tests.unit.support.acceptance_fixture import CREATE_RULES, NO_SEED, REQUIRED_RULES
 from tests.unit.support.gpu_probe import gpu_roster, stubbed_gpu_probe
+from tests.unit.support.research_release_fixture import (
+    BACKFILLED_HISTORY_START,
+    publish_release,
+)
 
 # Every test drives real worker processes, some through a real SIGTERM grace.
 pytestmark = pytest.mark.slow
@@ -809,15 +817,16 @@ class CreatePreflightTest(unittest.TestCase):
         create-time 400 AND in the worker's own load of a params.json it
         already accepted. Two copies would diverge here.
 
-        Uses the real repository root because the worker's pass
-        (`preflight=False`) pins a research release and reads the trading
-        calendar -- the two steps the pre-flight skips.
+        The worker's pass (`preflight=False`) also pins a research release,
+        reads its trading calendar, opens the output template and resolves
+        each role's credential -- the steps the pre-flight skips -- so the
+        repository gets a published synthetic lake reaching the default
+        Held-out, the template and placeholder keys.
         """
         from autotrade.pipelines import worker as worker_module
 
-        repository = Path(autotrade.__file__).resolve().parents[2]
+        repository = self.repo_root
         manager = manager_module.ExperimentManager(repository, self.experiments_root)
-        self.assertTrue(manager.worker_script.is_file())
         payload = {
             "experiment_id": "shared_body",
             **DEFAULT_RESEARCH_GEOMETRY.to_record(), **CREATE_RULES, **NO_SEED,
@@ -826,6 +835,23 @@ class CreatePreflightTest(unittest.TestCase):
             created = manager.create_experiment(dict(payload))
         self.assertEqual(created, {"experiment_id": "shared_body", "spawned": False})
         directory = self.experiments_root / "shared_body"
+        params = json.loads((directory / "hitl/params.json").read_text(encoding="utf-8"))
+        template = repository / str(params["strategy_path"])
+        template.parent.mkdir(parents=True)
+        template.write_text("def generate_orders(context):\n    return []\n", encoding="utf-8")
+        (repository / str(read_param(params, "llm_env_file"))).write_text(
+            "LIGHTING_API_KEY=test-only\nDEEPSEEK_API_KEY=test-only\n", encoding="utf-8"
+        )
+        heldout = pd.bdate_range(
+            pd.Timestamp(DEFAULT_RESEARCH_GEOMETRY.heldout_start), periods=MIN_REGRESSION_DAYS
+        )
+        publish_release(
+            repository,
+            "synthetic",
+            datasets=required_release_raw_datasets(worker_module._snapshot_config(params)),
+            trading_days=[DEFAULT_RESEARCH_GEOMETRY.research_end, *heldout.strftime("%Y%m%d")],
+            history_start=BACKFILLED_HISTORY_START,
+        )
         # Baseline: what the console persisted survives the worker's stricter pass.
         worker_module.load_worker_options(directory, repo_root=repository)
 
