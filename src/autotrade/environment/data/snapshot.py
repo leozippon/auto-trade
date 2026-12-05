@@ -599,7 +599,7 @@ class SnapshotBuilder:
         self,
         decision_time: datetime,
         output_dir: str | Path,
-        config: SnapshotConfig | None = None,
+        config: SnapshotConfig,
     ) -> dict[str, object]:
         with self._raw_lake_guard() as raw_generation:
             manifest = self._build_decision_snapshot_impl(
@@ -614,10 +614,9 @@ class SnapshotBuilder:
         self,
         decision_time: datetime,
         output_dir: str | Path,
-        config: SnapshotConfig | None,
+        config: SnapshotConfig,
         raw_generation: dict[str, object] | None,
     ) -> dict[str, object]:
-        config = config or SnapshotConfig()
         decision_time = decision_time if decision_time.tzinfo else decision_time.replace(tzinfo=CN_TZ)
         decision_time = decision_time.astimezone(CN_TZ)
         daily_window_start = config.window_start_for(decision_time, "daily")
@@ -971,8 +970,8 @@ class SnapshotBuilder:
         output_dir: str | Path,
         *,
         label: str,
-        config: SnapshotConfig | None = None,
-        available_from: datetime | None = None,
+        config: SnapshotConfig,
+        available_from: datetime,
     ) -> dict[str, object]:
         """Replay region data: daily bars plus the events/text/minutes/macro/
         fundamentals published inside the period, every domain carrying row-level
@@ -998,36 +997,30 @@ class SnapshotBuilder:
         end_date: str,
         output_dir: str | Path,
         label: str,
-        config: SnapshotConfig | None,
+        config: SnapshotConfig,
         raw_generation: dict[str, object] | None,
-        available_from: datetime | None = None,
+        available_from: datetime,
     ) -> dict[str, object]:
-        config = config or SnapshotConfig()
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         start_key, end_key = yyyymmdd(start_date), yyyymmdd(end_date)
-        period_start = pd.Timestamp(start_key, tz=CN_TZ)
         period_end = pd.Timestamp(end_key, tz=CN_TZ) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
-        anchor = pd.Timestamp(available_from) if available_from is not None else None
-        if anchor is not None and anchor.tzinfo is None:
+        anchor = pd.Timestamp(available_from)
+        if anchor.tzinfo is None:
             anchor = anchor.tz_localize(CN_TZ)
         # Availability floor for the published-inside-the-period domains:
         # strictly after the anchor. The decision snapshot already carries
         # every row with available_at <= anchor and the Timeview unions it
         # with this slot, so an inclusive floor published every anchor-stamped
         # row twice.
-        window_floor = anchor + pd.Timedelta(nanoseconds=1) if anchor is not None else period_start
+        window_floor = anchor + pd.Timedelta(nanoseconds=1)
         domains: dict[str, dict[str, object]] = {}
         profiles: dict[str, dict[str, object]] = {}
         total_started = time.perf_counter()
 
         # Same screened set the agent's decision snapshot used: anchored strictly
         # BEFORE the period, frozen across it (no intra-period re-screening).
-        screen_anchor = (
-            anchor.to_pydatetime() if anchor is not None
-            else period_start.to_pydatetime() - timedelta(seconds=1)
-        )
-        screened = self._screened_codes(screen_anchor, config) if config.screening_active() else None
+        screened = self._screened_codes(anchor.to_pydatetime(), config)
 
         def build_daily(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
             started = time.perf_counter()
@@ -1190,7 +1183,7 @@ class SnapshotBuilder:
             "created_at": utc_now("auto"),
             "period_start": start_key,
             "period_end": end_key,
-            "available_from": anchor.isoformat() if anchor is not None else None,
+            "available_from": anchor.isoformat(),
             "domains": domains,
             "raw_generation": _raw_generation_identity(raw_generation),
             "build_profile": {

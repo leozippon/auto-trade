@@ -29,6 +29,7 @@ from autotrade.environment.data.snapshot import (
     load_snapshot_manifest,
 )
 from autotrade.environment.replay.timeview import ReplayRows, Timeview
+from autotrade.pipelines.calendar import anchor_before
 from autotrade.pipelines.pit_views_seed import assert_seed_views_share_types
 from tests.unit.support.snapshot_fixture import (
     build_fundamental_events,
@@ -850,7 +851,9 @@ class SnapshotBuilderTest(unittest.TestCase):
 
             # The replay slot freezes the SAME pre-period set.
             slot = Path(tmp) / "slot"
-            slot_manifest = builder.build_replay_slot("20211008", "20211011", slot, label="valid", config=config)
+            slot_manifest = builder.build_replay_slot(
+                "20211008", "20211011", slot, label="valid", config=config, available_from=anchor_before("20211008")
+            )
             self.assertTrue(slot_manifest["domains"]["universe_screen"]["active"])
             slot_daily = pd.read_parquet(slot / "daily.parquet")
             self.assertTrue(set(slot_daily["ts_code"].astype(str)) <= {"000001.SZ"})
@@ -906,12 +909,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertIn(8.0, amounts)  # strictly after the anchor: first pre-open refresh
             self.assertNotIn(9.0, amounts)  # at the anchor: frozen snapshot only
             self.assertEqual(floored["available_from"], anchor.isoformat())
-
-            builder.build_replay_slot(
-                "20211008", "20211011", Path(tmp) / "no_anchor", label="valid", config=CONFIG,
-            )
-            events_plain = pd.read_parquet(Path(tmp) / "no_anchor" / "events.parquet")
-            self.assertNotIn(8.0, set(events_plain.get("net_mf_amount", pd.Series(dtype=float)).dropna()))
 
     def test_timeview_union_of_snapshot_and_replay_slot_has_no_duplicate_rows(self):
         # The decision snapshot keeps available_at <= anchor and the replay slot
@@ -1108,7 +1105,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             # would duplicate every row in the agent's backtest view.
             slot = Path(tmp) / "slot"
             SnapshotBuilder(raw, events_root, status_path).build_replay_slot(
-                "20211008", "20211011", slot, label="valid", config=config
+                "20211008", "20211011", slot, label="valid", config=config, available_from=anchor_before("20211008")
             )
             slot_macro = pd.read_parquet(slot / "macro.parquet")
             self.assertTrue(slot_macro.empty or slot_macro[slot_macro["dataset"] == "fut_basic"].empty)
@@ -1381,10 +1378,15 @@ class SnapshotBuilderTest(unittest.TestCase):
             write_dividend_history(events_root)
             builder = SnapshotBuilder(raw, events_root)
             with self.assertRaisesRegex(FundamentalCoverageError, r"income_vip \(1 of 1, first 202110\)"):
-                builder.build_replay_slot("20211007", "20211011", Path(tmp) / "refused", label="valid", config=CONFIG)
+                builder.build_replay_slot(
+                    "20211007", "20211011", Path(tmp) / "refused", label="valid", config=CONFIG,
+                    available_from=anchor_before("20211007"),
+                )
             # Built without events, the month is a zero-row marker and reads empty.
             write_event_month_markers(events_root, "income_vip", ("202110",))
-            manifest = builder.build_replay_slot("20211007", "20211011", out, label="valid", config=CONFIG)
+            manifest = builder.build_replay_slot(
+                "20211007", "20211011", out, label="valid", config=CONFIG, available_from=anchor_before("20211007")
+            )
             daily = pd.read_parquet(out / "daily.parquet")
             self.assertEqual(sorted(daily["trade_date"].unique()), ["20211008"])
             # Every replay domain now carries a row-level available_at for the Timeview;
@@ -1426,7 +1428,9 @@ class SnapshotBuilderTest(unittest.TestCase):
             write_dividend_history(events_root)
             out = Path(tmp) / "replay"
             builder = SnapshotBuilder(raw, events_root)
-            builder.build_replay_slot("20211007", "20211011", out, label="valid", config=CONFIG)
+            builder.build_replay_slot(
+                "20211007", "20211011", out, label="valid", config=CONFIG, available_from=anchor_before("20211007")
+            )
             macro = pd.read_parquet(out / "macro.parquet")
             self.assertEqual(set(macro["dataset"]), {"cn_gdp"})
             self.assertIn("available_at", macro.columns)
@@ -1535,7 +1539,10 @@ class SnapshotBuilderTest(unittest.TestCase):
 
             manifest = builder.build_decision_snapshot(DECISION, Path(tmp) / "snap", CONFIG)
             self.assertEqual(manifest["raw_generation"], identity)
-            replay_manifest = builder.build_replay_slot("20211007", "20211011", Path(tmp) / "replay", label="valid", config=CONFIG)
+            replay_manifest = builder.build_replay_slot(
+                "20211007", "20211011", Path(tmp) / "replay", label="valid", config=CONFIG,
+                available_from=anchor_before("20211007"),
+            )
             self.assertEqual(replay_manifest["raw_generation"], identity)
             from autotrade.common.records import HOST_PATH_RE
 
@@ -1633,7 +1640,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             write_event_month_markers(events_root, "income_vip", ("202110",))
             out = Path(tmp) / "replay"
             manifest = SnapshotBuilder(raw, events_root).build_replay_slot(
-                "20211007", "20211011", out, label="valid", config=CONFIG
+                "20211007", "20211011", out, label="valid", config=CONFIG, available_from=anchor_before("20211007")
             )
             actions = pd.read_parquet(out / "corporate_actions.parquet")
             self.assertEqual(len(actions), 1)
