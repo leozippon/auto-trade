@@ -855,7 +855,6 @@ def run(
     host: str = "127.0.0.1",
     port: int = 38888,
     uds: Path | None = None,
-    experiments_root: Path | None = None,
 ) -> None:
     import uvicorn
     from uvicorn.config import LOGGING_CONFIG
@@ -878,7 +877,7 @@ def run(
     # on, propagates to uvicorn.
     log_config["loggers"]["uvicorn"]["handlers"].append("file")
     options: dict[str, object] = {
-        "app": create_app(repo_root, experiments_root),
+        "app": create_app(repo_root),
         "access_log": False,
         "log_level": "warning",
         "log_config": log_config,

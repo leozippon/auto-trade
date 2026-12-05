@@ -200,24 +200,23 @@ def worker_log_ref(experiment_id: str) -> str:
     return f"{WORKER_LOG_DIR}/{experiment_id}.log"
 
 
-def worker_log_for(experiment_dir: Path, repo_root: Path | None = None) -> str:
+def worker_log_for(experiment_dir: Path) -> str:
     """The worker log for this experiment, when it exists on disk.
 
     The manager writes ``worker_log`` into the transient ``launching`` status
     and the worker's own first status write replaces it, so deriving it from
     the experiment id keeps every state diagnosable; the file has to exist, so a
-    never-launched experiment still advertises nothing.
+    never-launched experiment still advertises nothing. The console's
+    experiments root is the repository's ``experiments/``, so the repository
+    is the experiment directory's grandparent.
     """
 
     directory = Path(experiment_dir)
-    root = Path(repo_root) if repo_root is not None else directory.parents[1]
     ref = worker_log_ref(directory.name)
-    return ref if (root / ref).is_file() else ""
+    return ref if (directory.parents[1] / ref).is_file() else ""
 
 
-def experiment_state(
-    experiment_dir: Path, *, repo_root: Path | None = None
-) -> dict[str, object]:
+def experiment_state(experiment_dir: Path) -> dict[str, object]:
     """Effective lifecycle state combining status.json and pid liveness.
 
     A missing/empty status.json reads as "created" — the pre-first-spawn
@@ -258,7 +257,7 @@ def experiment_state(
             elif state in ACTIVE_STATES and not alive:
                 state = ExperimentState.INTERRUPTED
             result = {"kind": "hitl", "state": state, "worker_alive": alive, "status": status}
-        log_ref = worker_log_for(experiment_dir, repo_root)
+        log_ref = worker_log_for(experiment_dir)
         if log_ref:
             result["worker_log"] = log_ref
     result["resumable"] = result["state"] in RESUMABLE_STATES
