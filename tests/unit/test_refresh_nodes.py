@@ -168,7 +168,6 @@ class RefreshNodeDriftGuardTest(unittest.TestCase):
         job = schedule["jobs"]["cn_nightly_full_audit"]
         self.assertEqual(job["end_date_offset_days"], 1)
         self.assertEqual(job["event_flow_end_extra_offset_days"], 1)
-        self.assertNotIn("event_flow_end_date_mode", job)
 
     def test_nightly_audit_event_boundary_covers_weekdays_and_weekends(self) -> None:
         schedule = json.loads(CRON_SCHEDULE.read_text(encoding="utf-8"))

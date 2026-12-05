@@ -254,6 +254,7 @@ INTEGRATED_DOC_REFS = {
     "moneyflow_cnt_ths": "https://tushare.pro/document/2?doc_id=342",
     "cyq_perf": "https://tushare.pro/document/2?doc_id=293",
     "stk_auction": "https://tushare.pro/document/2?doc_id=369",
+    STK_MINS_BY_DATE_DATASET: "https://tushare.pro/document/2?doc_id=370",
     "margin": "https://tushare.pro/document/2?doc_id=58",
     "margin_detail": "https://tushare.pro/document/2?doc_id=59",
     "margin_secs": "https://tushare.pro/document/2?doc_id=326",

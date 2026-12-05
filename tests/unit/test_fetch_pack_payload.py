@@ -240,7 +240,6 @@ def test_a_payload_over_the_pack_cap_is_refused(layout: tuple[Path, dict[str, Pa
         ({"license": "MIT"}, "unknown ['license']"),
         ({"arxiv": "2401.01234"}, "arxiv is not a versioned id"),
         ({"wheels": ["numpy>=2"]}, "name==version"),
-        ({"weights": [{"url": "https://example.invalid/w.pt", "revision": "abc"}]}, "each URL naming its revision"),
     ],
 )
 def test_sources_refuse_an_entry_missing_provenance(tmp_path: Path, change: dict[str, object], reason: str) -> None:

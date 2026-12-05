@@ -803,7 +803,7 @@ def test_run_null_control_replays_scripted_nulls_and_reports_one_block():
     assert block["seed"] == 17
     assert block["matched"] == MATCHED_DECILE
     assert block["observed_excess"] == pytest.approx(
-        result.equity_curve[-1]["equity"] / 1_000_000.0 - 1.0 - benchmark_return, abs=1e-6
+        result.equity_curve[-1]["equity"] / PROFILE.initial_cash - 1.0 - benchmark_return, abs=1e-6
     )
     assert block["null_excess_p05"] <= block["null_excess_mean"] <= block["null_excess_p95"]
     assert 0.0 <= block["excess_percentile"] <= 1.0

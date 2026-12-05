@@ -406,7 +406,10 @@ class GrepTool(_SearchToolBase):
         ]
         if glob:
             _validate_relative_pattern(glob, label="glob")
-            args.extend(["--glob", glob])
+            # A name the glob matches passes ripgrep's hidden filter; the later
+            # negation wins, so hidden entries stay out as they do for glob and
+            # read_file.
+            args.extend(["--glob", glob, "--glob", "!.*"])
         if output_mode == "files":
             args.append("--files-with-matches")
         elif output_mode == "count":

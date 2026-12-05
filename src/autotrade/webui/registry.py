@@ -233,7 +233,6 @@ def experiment_state(experiment_dir: Path) -> dict[str, object]:
         status = read_status(path)
     except (OSError, ValueError) as exc:
         result = {
-            "kind": "hitl",
             "state": ExperimentState.UNREADABLE,
             "worker_alive": False,
             "error": f"{type(exc).__name__}: {exc}",
@@ -241,7 +240,6 @@ def experiment_state(experiment_dir: Path) -> dict[str, object]:
     else:
         if not status:
             result = {
-                "kind": "hitl",
                 "state": ExperimentState.CREATED,
                 "worker_alive": False,
                 "status": {},
@@ -254,7 +252,7 @@ def experiment_state(experiment_dir: Path) -> dict[str, object]:
                     state = ExperimentState.INTERRUPTED
             elif state in ACTIVE_STATES and not alive:
                 state = ExperimentState.INTERRUPTED
-            result = {"kind": "hitl", "state": state, "worker_alive": alive, "status": status}
+            result = {"state": state, "worker_alive": alive, "status": status}
         log_ref = worker_log_for(experiment_dir)
         if log_ref:
             result["worker_log"] = log_ref

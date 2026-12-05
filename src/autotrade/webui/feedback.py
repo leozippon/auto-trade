@@ -59,10 +59,7 @@ def _skill_fields(record: Mapping[str, object]) -> dict[str, object]:
     # The stored reference is the one fact; the mount's own parser splits it
     # so the page can never address an entry differently from the session.
     source, name = validate_memory_entry_ref(skill)
-    origin = str(record.get("origin") or "")
-    if origin != "curated":
-        raise ValueError(f"unknown skill feedback origin: {origin!r}")
-    return {"claim": claim, "skill": skill, "source": source, "name": name, "origin": origin}
+    return {"claim": claim, "skill": skill, "source": source, "name": name}
 
 
 def _session_label(identity: PublicIdentity, record: Mapping[str, object]) -> str:

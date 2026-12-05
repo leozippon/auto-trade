@@ -46,11 +46,9 @@ def apply_open_auction_correction(frame: pd.DataFrame) -> pd.DataFrame:
 
     out = frame.copy()
 
-    # Replay slots contain tens of millions of rows but only a few thousand
-    # distinct codes and a few hundred distinct minute stamps per partition.
-    # Factorize first, evaluate the scalar contract once per distinct value,
-    # then expand through integer indexing.  This avoids both per-row Python
-    # calls and full-column string normalization/allocation.
+    # A minute frame has millions of rows but only a few thousand distinct
+    # codes and a few hundred distinct stamps: the bucket and the open-bar test
+    # are evaluated once per distinct value and expanded by integer indexing.
     code_ids, unique_codes = pd.factorize(out["ts_code"], sort=False)
     unique_buckets = np.asarray([market_bucket(value) for value in unique_codes], dtype=object)
     bucket_values = np.full(len(out), "other", dtype=object)

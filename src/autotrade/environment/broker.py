@@ -74,7 +74,8 @@ def _permitted_boards(value: object) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class BrokerProfile:
-    initial_cash: float = 1_000_000.0
+    # Also the default of the experiment parameter (``BrokerParams``).
+    initial_cash: float = 200_000.0
     commission_bps: float = 1.0
     min_commission_cny: float = 5.0
     stamp_duty_sell_bps_before_cutover: float = 10.0

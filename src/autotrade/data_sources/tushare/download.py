@@ -196,15 +196,14 @@ def download_reference(args: argparse.Namespace) -> int:
 
     open_dates = download_trade_cal(client, raw_dir, args.start_date, trade_cal_end_date, should_force("trade_cal"), ledger=revision_ledger)
     open_dates = [trade_date for trade_date in open_dates if trade_date <= args.end_date]
-    if not args.skip_bak_basic:
-        download_bak_basic(
-            client,
-            raw_dir,
-            open_dates,
-            args.bak_start_date,
-            should_force("bak_basic"),
-            revision_ledger,
-        )
+    download_bak_basic(
+        client,
+        raw_dir,
+        open_dates,
+        args.bak_start_date,
+        should_force("bak_basic"),
+        revision_ledger,
+    )
     recent_since = None
     if args.namechange_recent_days:
         recent_since = format_yyyymmdd(parse_yyyymmdd(args.end_date) - timedelta(days=args.namechange_recent_days))
@@ -1783,7 +1782,7 @@ def download_selected_tier(args: argparse.Namespace) -> int:
     the runner as complete (``versions.report_complete``)."""
     set_download_defaults(args)
     tiers = {
-        "reference": (download_reference, lambda: [d for d in REFERENCE_DATASETS if not (d == "bak_basic" and args.skip_bak_basic)]),
+        "reference": (download_reference, lambda: REFERENCE_DATASETS),
         "daily": (download_daily, lambda: selected_daily_datasets(args)),
         "fundamental": (download_fundamental, lambda: selected_fundamental_datasets(args.datasets)),
         "event_flow": (download_event_flow, lambda: selected_event_flow_download_datasets(args)),
@@ -1941,7 +1940,6 @@ def add_download_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--datasets", nargs="+")
     parser.add_argument("--refresh-daily-datasets", nargs="+", choices=DAILY_DOWNLOAD_DATASETS, default=[])
     parser.add_argument("--revision-ledger", default=REVISION_EVENTS_PATH)
-    parser.add_argument("--skip-bak-basic", action="store_true")
     parser.add_argument("--refresh-reference-datasets", nargs="+", choices=REFERENCE_DATASETS, default=[])
     parser.add_argument(
         "--namechange-recent-days",
@@ -2083,7 +2081,6 @@ def add_update_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--union-output", default="data/raw/share_float_complete/share_float_complete.parquet")
     parser.add_argument("--share-float-process-output", help="Optional temporary process report path for share_float_complete.")
     parser.add_argument("--revision-ledger", default=REVISION_EVENTS_PATH)
-    parser.add_argument("--skip-bak-basic", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--page-limit", type=int)
     add_board_filter_args(parser)

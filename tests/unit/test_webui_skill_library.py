@@ -106,7 +106,6 @@ def _mounted_run(directory: Path, *, run_dir: str = RUN_ID, **overrides: object)
             "sources": [
                 {
                     "source": "curated",
-                    "origin": "curated",
                     "entries": ["output-dir-hygiene", "pit-read-budget"],
                 },
             ],
@@ -231,7 +230,6 @@ def test_the_block_lists_the_snapshot_this_experiment_froze(tmp_path: Path) -> N
     assert snapshot["sources"] == [
         {
             "source": "curated",
-            "origin": "curated",
             "entries": ["output-dir-hygiene", "pit-read-budget"],
         }
     ]
@@ -362,13 +360,11 @@ def test_the_snapshot_entry_route_serves_what_this_experiment_holds(
     assert {
         "experiment_id",
         "source",
-        "origin",
         "name",
         "title",
         "bytes",
         "content",
     } <= body.keys()
-    assert body["origin"] == "curated"
     assert body["content"].startswith("# PIT 读取预算")
 
     # The library moves; the frozen copy does not.

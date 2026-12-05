@@ -43,6 +43,7 @@ from .gpu import GpuUnavailableError, device_request, host_gpu_name
 from .pretrained import pretrained_pin, require_pretrained_store
 from .runtime import (
     ARTIFACT_TOP_LEVEL,
+    HOST_RUN_MANIFEST_NAME,
     RUNTIME_CACHE_DIR_NAMES,
     RUNTIME_CACHE_SUFFIXES,
     SandboxPaths,
@@ -570,7 +571,7 @@ class LocalSandbox:
             if source.exists():
                 _copy_path(source, dest_dir / name)
         if self.paths.host_run_manifest.exists():
-            _copy_path(self.paths.host_run_manifest, dest_dir / "host_run_manifest.json")
+            _copy_path(self.paths.host_run_manifest, dest_dir / HOST_RUN_MANIFEST_NAME)
         # ``workspace`` is collected best-effort — a single unreadable/special
         # file there is skipped and logged instead of aborting the collection.
         # A file over ARCHIVE_MAX_FILE_BYTES and the Pack copy in

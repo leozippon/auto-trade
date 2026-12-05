@@ -1,14 +1,10 @@
 """The client↔server route contract.
 
-A live 404 once reached production behind a wholly green suite: `app.js` called
-`/api/trading/{env}/executions` while the server registered `/deals`, and
-because `api()` throws inside `Promise.all`, the whole 模拟 route died. Nothing
-compared the two sides.
-
-This module generalises that check rather than pinning the one instance: every
-API path the SPA can request is parsed out of `app.js` and matched against the
-routes `create_app()` actually registers, and the payload keys the SPA reads
-are asserted against a real response.
+Every API path the SPA can request is parsed out of `app.js` and matched
+against the routes `create_app()` registers, and the payload keys the SPA reads
+are asserted against a real response. `api()` throws on a 404 and the Paper
+page loads its panels in one `Promise.all`, so a single path the server does
+not register blanks the whole page.
 """
 
 from __future__ import annotations

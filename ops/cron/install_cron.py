@@ -86,24 +86,34 @@ def validate_managed_markers(text: str, *, source: str, begin: str, end: str, re
 
 
 def strip_managed_block(current: str, *, begin: str, end: str) -> str:
-    """The crontab with this managed block removed and nothing else touched.
+    """The crontab with this managed block removed and nothing else touched
+    but the blank lines around it, which become one (none at either end).
 
     Pausing a managed job is the same transaction as installing one -- the
     lock, the backup and the post-write verification all still apply -- so it
     goes through the installer rather than a hand-edited `crontab -`."""
     validate_managed_markers(current, source="current crontab", begin=begin, end=end)
     kept: list[str] = []
+    gap: int | None = None
     skipping = False
     for line in current.splitlines():
         stripped = line.strip()
         if stripped == begin:
             skipping = True
+            gap = len(kept)
             continue
         if stripped == end:
             skipping = False
             continue
         if not skipping:
             kept.append(line)
+    if gap is not None:
+        start = stop = gap
+        while start and not kept[start - 1].strip():
+            start -= 1
+        while stop < len(kept) and not kept[stop].strip():
+            stop += 1
+        kept[start:stop] = [""] if start and stop < len(kept) else []
     result = "\n".join(kept).rstrip()
     return f"{result}\n" if result else ""
 
