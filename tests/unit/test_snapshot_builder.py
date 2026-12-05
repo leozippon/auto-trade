@@ -453,7 +453,18 @@ class SnapshotBuilderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             path = raw / "stk_auction" / "trade_date=20260713.parquet"
-            write(path, pd.DataFrame([{"trade_date": "20260713", "ts_code": "000001.SZ"}]))
+            write(
+                path,
+                pd.DataFrame(
+                    [
+                        {
+                            "trade_date": "20260713", "ts_code": "000001.SZ", "price": 10.0,
+                            "vol": 1000, "amount": 10000, "pre_close": 9.8,
+                            "turnover_rate": 0.1, "volume_ratio": 1.2, "float_share": 100000,
+                        }
+                    ]
+                ),
+            )
             path.with_suffix(".parquet.meta.json").write_text(
                 json.dumps(
                     {
@@ -465,10 +476,10 @@ class SnapshotBuilderTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            builder = SnapshotBuilder(raw, Path(tmp) / "missing_events")
+            auction, _ = SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction("20260713", "20260713")
             self.assertEqual(
-                builder._auction_partition_availability("20260713"),
-                ("2026-07-13T09:29:00+08:00", "official:latest_publish_time"),
+                auction[["available_at", "available_at_rule"]].values.tolist(),
+                [["2026-07-13T09:29:00+08:00", "official:latest_publish_time"]],
             )
 
     def test_auction_builder_materializes_recovered_price_and_no_trade_sentinel(self):
@@ -2881,11 +2892,8 @@ class SnapshotBuilderTest(unittest.TestCase):
                 return original_drop_duplicates(frame, *args, **kwargs)
 
             with patch.object(pd.DataFrame, "drop_duplicates", track_drop_duplicates):
-                events, meta = builder._build_events_domain(
-                    ("margin_secs",),
-                    DECISION,
-                    window_start,
-                    screen=None,
+                events, meta = builder._build_available_at_domain(
+                    ("margin_secs",), DECISION, window_start, forward_events=True
                 )
 
             self.assertEqual(

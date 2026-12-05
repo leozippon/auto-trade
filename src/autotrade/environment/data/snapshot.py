@@ -51,6 +51,8 @@ from autotrade.environment.data.auction import (
 )
 from autotrade.environment.data.contracts import (
     BOARD_TRADING_DATASETS,
+    DOMAIN_REPORT_TYPES,
+    DOMAIN_STATUS_FILES,
     FUNDAMENTAL_EVENT_DATASETS,
     MACRO_DATASET_CONTRACTS,
     SELECTABLE_DATASETS,
@@ -74,10 +76,6 @@ from autotrade.environment.data.pit import (
     yyyymmdd,
 )
 from autotrade.environment.data.quality import read_quality_report
-from autotrade.environment.data.research_release import (
-    DOMAIN_REPORT_TYPES,
-    DOMAIN_STATUS_FILES,
-)
 from autotrade.environment.data.units import (
     normalize_auction_units,
     normalize_daily_units,
@@ -161,8 +159,8 @@ FORWARD_EVENT_DATE_COLUMNS = {"share_float_complete": "float_date"}
 # capture pipeline landed it on time, and historical multi-day gaps were our
 # own script defects, not source unavailability — the user's explicit
 # decision is to backtest against the corrected world rather than replicate
-# pipeline outages. Observed landing times stay recorded in the sidecars as
-# operational evidence; they no longer influence visibility.
+# pipeline outages. Observed landing times stay in the sidecars as
+# operational evidence only.
 _AUCTION_PUBLISH_CLOCK = "09:29:00"
 # Columns that must never enter frozen research inputs. The raw lake keeps
 # them and the unit registry still classifies them for the data audit; they
@@ -716,10 +714,13 @@ class SnapshotBuilder:
 
         def build_events(_: Mapping[str, DomainBuildResult]) -> DomainBuildResult:
             started = time.perf_counter()
-            events, meta = self._build_events_domain(
+            # Cold-built from the release for every decision: an earlier
+            # decision's rows would miss revisions that kept their available_at.
+            events, meta = self._build_available_at_domain(
                 config.events_datasets,
                 decision_time,
                 events_window_start,
+                forward_events=True,
                 screen=screened,
             )
             meta = {**meta, "rows": len(events)}
@@ -835,8 +836,7 @@ class SnapshotBuilder:
         ("intraday_1min", DOMAIN_STATUS_FILES["intraday_1min"], True),
         # Raw financial data is input-critical only when fundamentals are
         # enabled: its completeness is enforced nowhere else (the PIT index
-        # gate audits the derived tree), and before the core/finance split a
-        # raw-finance error hard-failed every experiment via the daily gate.
+        # gate audits the derived tree).
         ("fundamentals_raw", DOMAIN_STATUS_FILES["fundamentals_raw"], True),
         ("events", DOMAIN_STATUS_FILES["events"], False),
         ("board_trading", DOMAIN_STATUS_FILES["board_trading"], False),
@@ -1297,12 +1297,9 @@ class SnapshotBuilder:
                 no_trade_rows=int(no_trade.sum()),
             )
             auction["session"] = "open"
-            availability = {
-                trade_date: self._auction_partition_availability(trade_date)
-                for trade_date in auction["trade_date"].astype(str).unique()
-            }
-            auction["available_at"] = [availability[str(day)][0] for day in auction["trade_date"]]
-            auction["available_at_rule"] = [availability[str(day)][1] for day in auction["trade_date"]]
+            day = auction["trade_date"].astype(str)
+            auction["available_at"] = day.str[:4] + "-" + day.str[4:6] + "-" + day.str[6:] + f"T{_AUCTION_PUBLISH_CLOCK}+08:00"
+            auction["available_at_rule"] = "official:latest_publish_time"
             # Quantities typed as the empty payload types them: a window whose
             # raw partitions hold no null reads ``vol`` as int64, and an int64
             # slot beside a double one cannot merge into one as-of part.
@@ -1325,14 +1322,6 @@ class SnapshotBuilder:
             metadata["coverage_start"] = visible_dates[0]
             metadata["coverage_end"] = visible_dates[-1]
         return auction, metadata
-
-    def _auction_partition_availability(self, trade_date: str) -> tuple[str, str]:
-        # See _AUCTION_PUBLISH_CLOCK: one official-publication constant for
-        # every partition, whatever the sidecar's landing evidence says.
-        return (
-            f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:]}T{_AUCTION_PUBLISH_CLOCK}+08:00",
-            "official:latest_publish_time",
-        )
 
     _CORPORATE_ACTION_COLUMNS = (
         "ts_code", "ex_date", "record_date", "pay_date", "div_listdate",
@@ -1466,12 +1455,11 @@ class SnapshotBuilder:
     ) -> tuple[dict[str, object], dict[str, object]]:
         """Prefetch daily transforms and append them in source order.
 
-        The prior replay path retained every daily frame and a second full
-        concatenated frame before writing.  Daily Parquet row groups preserve
-        the same single-file consumer contract.  A bounded pool overlaps source
-        reads, screening and auction correction; one writer still consumes the
-        transformed frames in sorted partition order, bounding working memory
-        to the prefetch window plus Arrow's write buffers.
+        Each daily partition becomes one row group of the single output file. A
+        bounded pool overlaps source reads, screening and auction correction;
+        one writer consumes the transformed frames in sorted partition order,
+        bounding working memory to the prefetch window plus Arrow's write
+        buffers.
         """
         paths = self._minute_partition_paths(start_key, end_key)
         tmp = output_path.with_suffix(output_path.suffix + ".tmp")
@@ -1696,30 +1684,6 @@ class SnapshotBuilder:
             },
         }
         return minute, meta
-
-    def _build_events_domain(
-        self,
-        datasets: tuple[str, ...],
-        decision_time: datetime,
-        window_start: pd.Timestamp,
-        *,
-        screen: frozenset[str] | None,
-    ) -> tuple[pd.DataFrame, dict[str, object]]:
-        """Build events from the immutable raw release for every decision.
-
-        Reusing a previous decision's rows misses historical revisions whose
-        ``available_at`` is unchanged, while joining the wide prior and delta
-        tables requires a pathological full-frame deduplication. The cold path
-        below preserves revision and window semantics and deduplicates each
-        narrow dataset before constructing the union.
-        """
-        return self._build_available_at_domain(
-            datasets,
-            decision_time,
-            window_start,
-            forward_events=True,
-            screen=screen,
-        )
 
     def _build_available_at_domain(
         self,
@@ -2664,10 +2628,6 @@ def _apply_fundamental_exclusions(
     return frame.drop(columns=[c for c in frame.columns if c in excluded]), kept
 
 
-# The raw-lake stamp also records the update transaction (host commands) and
-# the config identity (host interpreter path). The snapshot manifest is
-# mounted read-only into the Agent sandbox, so it keeps only the identity the
-# PIT contract checks; the full stamp stays in the lake's own record.
 _FINDING_DIGEST_LIMIT = 3
 
 
@@ -2691,6 +2651,10 @@ def _finding_digest(payload: Mapping[str, object], severity: str) -> str:
     return "; ".join(parts)
 
 
+# The raw-lake stamp also records the update transaction (host commands) and
+# the config identity (host interpreter path). The snapshot manifest is
+# mounted read-only into the Agent sandbox, so it keeps only the identity the
+# PIT contract checks; the full stamp stays in the lake's own record.
 _RAW_GENERATION_IDENTITY_KEYS = ("schema_version", "state", "generation_id", "completed_at")
 
 
