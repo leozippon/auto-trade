@@ -2593,6 +2593,15 @@ class TestTool(SessionTimeBudgetAware):
                         "entry": step_entry(leg_replay, leg_analysis, start=window[0], end=window[1]),
                     }
                 )
+            # A replicate registers on its bytes, one seed line from the
+            # candidate's; one whose book repeats the candidate's on every
+            # day of this replay is no other draw of the strategy.
+            book = series_pairs(analysis.get("strategy_daily"))
+            identical = [
+                name
+                for name, read in zip(names, analyses[1:], strict=True)
+                if read is not None and series_pairs(read.get("strategy_daily")) == book
+            ]
             # Every completed leg an earlier test replayed with the same
             # bytes, beside that replay: a reading, not a condition.
             compared = [
@@ -2662,6 +2671,7 @@ class TestTool(SessionTimeBudgetAware):
             "replay": {"start": steps.start, "end": test_horizon, "wall_seconds": round(time.perf_counter() - started, 1)},
             "whole_replay": {"active": active, "book": book_reading(analysis, evaluation.summary, detail=True)},
             "candidate_by_step": by_step,
+            **({"seed_replicates_identical_to_candidate": identical} if identical else {}),
             **(
                 {
                     "reproduction": [

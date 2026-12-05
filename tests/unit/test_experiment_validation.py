@@ -65,6 +65,8 @@ class _WindowEvaluator:
         self.raise_for = raise_for or {}
         self.validation_raise_for: dict[str, Exception] = {}
         self.drift: dict[str, str] = {}
+        # A strategy that ignores its seed line: every seed replays one book.
+        self.seedless = False
         self.requests: list[tuple[str, str, str | None]] = []
         # Each replay's source, card and (inference, fit) clocks as it ran.
         self.legs: list[tuple[str, tuple[int, ...] | None, tuple[float, float]]] = []
@@ -78,7 +80,8 @@ class _WindowEvaluator:
         for marker, error in {**self.raise_for, **(self.validation_raise_for if end_day else {})}.items():
             if marker in source:
                 raise error
-        seed = int(hashlib.sha256(source.encode()).hexdigest()[:8], 16)
+        drawn = source.partition("\n")[2] if self.seedless and source.startswith("SEED_BASE") else source
+        seed = int(hashlib.sha256(drawn.encode()).hexdigest()[:8], 16)
         end = min(request.end, end_day) if end_day else request.end
         days = [day.strftime("%Y%m%d") for day in pd.bdate_range(request.start, end)]
         rows = []
@@ -723,6 +726,22 @@ def test_the_readings_over_the_tested_steps_replay_after_the_research_replays_at
         legs.clear()
         assert harness.session.call("z").ok
         assert legs == [(_strategy("23"), None, base)] * 2
+
+
+def test_a_seed_replicate_whose_book_repeats_the_candidate_is_named_in_the_test_result() -> None:
+    """A replicate registers on its bytes, one seed line from the candidate's,
+    whatever the seed does. One whose book repeats the candidate's on every
+    day of the test's replay is no other draw of the strategy: the result
+    names it, and names none while the replicates differ."""
+
+    with TemporaryDirectory() as tmp:
+        harness = _Harness(Path(tmp))
+        nominee, second = (harness.seeded(name, seed) for name, seed in (("a", 1000), ("b", 2000)))
+        call = {"candidate": nominee, "seed_replicates": [second]}
+        assert "seed_replicates_identical_to_candidate" not in harness.test.invoke(call).value
+        harness.evaluator.seedless = True
+        value = harness.test.invoke(call).value
+        assert value["seed_replicates_identical_to_candidate"] == harness.backtest.named([second])
 
 
 def test_seed_replicates_are_replayed_beside_the_candidate_and_read_step_by_step() -> None:
