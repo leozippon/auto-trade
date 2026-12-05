@@ -759,7 +759,8 @@ class DailyBroker:
             return "missing_execution_price"
         if bool(bar.get("is_suspended", False)):
             return "suspended"
-        if _price(raw_price) is None:
+        price = _price(raw_price)
+        if price is None:
             return "missing_execution_price"
         if order.action == "buy":
             try:
@@ -772,18 +773,16 @@ class DailyBroker:
                 and len(self.positions) >= self.profile.max_total_holdings
             ):
                 return "max_holdings_reached"
-            return self._single_name_cap_reject(order.symbol, order.quantity, _price(raw_price))
+            return self._single_name_cap_reject(order.symbol, order.quantity, price)
         position = self.positions.get(order.symbol)
         if position is None or position.available_quantity < order.quantity:
             return "insufficient_available_position"
         return reduce_amount_reject(order.quantity, position.available_quantity, order.symbol)
 
-    def _single_name_cap_reject(self, symbol: str, shares: int, raw_price: float | None) -> str | None:
+    def _single_name_cap_reject(self, symbol: str, shares: int, raw_price: float) -> str | None:
         """Reject an opening order that would breach the single-name cap."""
         if self.profile.max_single_name_weight is None:
             return None
-        if raw_price is None or raw_price <= 0:
-            return "single_name_weight_cap"
         cap_notional = self.profile.max_single_name_weight * self.initial_equity
         position = self.positions.get(symbol)
         held_notional = position.quantity * raw_price if position is not None else 0.0
