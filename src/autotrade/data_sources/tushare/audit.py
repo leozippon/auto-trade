@@ -214,6 +214,13 @@ def audit_summary_line(name: str, status: str, **fields: object) -> str:
 TRAILING_ZERO_RUN_WARN_PARTITIONS = 60
 
 
+def looks_truncated(path: Path, rows: int, cap_rows) -> bool:
+    """Whether a partition holding exactly a page or vendor cap of rows looks
+    cut off. Paging stops only on a short page, so a partition whose sidecar
+    records more than one page holds every row served, whatever its count."""
+    return rows in cap_rows and not has_pagination_probe(path)
+
+
 def audit_trade_date_dataset(raw_dir: Path, spec: DatasetSpec, expected_dates: set[str], add) -> None:
     files = sorted((raw_dir / spec.api_name).glob("trade_date=*.parquet"))
     file_dates = {partition_value(path): path for path in files}
@@ -222,7 +229,7 @@ def audit_trade_date_dataset(raw_dir: Path, spec: DatasetSpec, expected_dates: s
     nonzero_dates = sorted(d for d, count in row_counts.items() if count > 0)
     missing = sorted(expected_dates - set(file_dates))
     extra = sorted(set(file_dates) - expected_dates)
-    exact_limit_dates = sorted(d for d, count in row_counts.items() if count in {5000, 6000, 7000, 8000, 10000} and not has_pagination_probe(file_dates[d]))
+    exact_limit_dates = sorted(d for d, count in row_counts.items() if looks_truncated(file_dates[d], count, {5000, 6000, 7000, 8000, 10000}))
     details = {
         "files": len(files),
         "rows": int(sum(row_counts.values())),
@@ -608,7 +615,7 @@ def audit_fundamental_dataset(raw_dir: Path, spec: DatasetSpec, expected: set[st
     # 6400/9000 are measured historical caps found pinned in the lake
     # (2026-08: cashflow_vip at exactly 6,400 for 23 periods; income_vip at
     # exactly 9,000 for 6 periods from the legacy limit-10000 era).
-    exact_limit_values = sorted(value for value, count in row_counts.items() if count in {5000, 6000, 6400, 7000, 8000, 9000, 10000})
+    exact_limit_values = sorted(value for value, count in row_counts.items() if looks_truncated(file_values[value], count, {5000, 6000, 6400, 7000, 8000, 9000, 10000}))
     details = {
         "strategy": spec.strategy,
         "partition_prefix": prefix,
@@ -1374,7 +1381,6 @@ class DomainAuditProfile:
 
     domain: str                    # check-name suffix: <api>_<domain>_partitions/_keys
     exact_limit_rows: frozenset    # row counts that look like a page-limit truncation
-    apply_pagination_probe: bool   # exclude partitions with a recorded pagination probe
     blank_mode: str                # "per_key_field" | "available_at_total" | "available_at_rows"
     partitions_message: str
     keys_message: str
@@ -1405,12 +1411,7 @@ def audit_domain_dataset(raw_dir: Path, spec, expected_paths: set[Path], add, pr
     orphan_meta = sorted(meta_set - parquet_meta)
     row_counts = {str(path): parquet_rows(path) for path in files}
     zero_files = [path for path, rows in row_counts.items() if rows == 0]
-    exact_limit_files = [
-        path
-        for path, rows in row_counts.items()
-        if rows in profile.exact_limit_rows
-        and not (profile.apply_pagination_probe and has_pagination_probe(Path(path)))
-    ]
+    exact_limit_files = [path for path, rows in row_counts.items() if looks_truncated(Path(path), rows, profile.exact_limit_rows)]
     has_error = bool(not files or missing_expected or missing_meta or orphan_meta)
     # zero_rows_ok suppresses the zero-row warning partition by partition, so a
     # discontinued feed can die silently (slb_len_mm published its last row on
@@ -1570,7 +1571,6 @@ def audit_text_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pat
         # (2000/400/500/1000/3000/1500), so the truncation signature could not
         # fire for a single text dataset; include the spec's own limit.
         exact_limit_rows=frozenset({spec.page_limit, 5000, 6000, 7000, 8000, 10000}),
-        apply_pagination_probe=False,
         blank_mode="available_at_total",
         partitions_message="text partition inventory",
         keys_message="text key and PIT checks",
@@ -1654,7 +1654,6 @@ def audit_macro_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pa
         # The spec's own limit joins the set so small-cap feeds (eco_cal 100)
         # are covered too.
         exact_limit_rows=frozenset({spec.page_limit, 1000, 2000, 3000, 4000, 5000, 8000, 10000}),
-        apply_pagination_probe=False,
         blank_mode="per_key_field",
         partitions_message="macro/global partition inventory",
         keys_message="key, PIT, and duplicate checks",
@@ -1831,7 +1830,6 @@ def audit_event_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pa
     audit_domain_dataset(raw_dir, spec, expected_paths, add, DomainAuditProfile(
         domain="event",
         exact_limit_rows=frozenset({spec.page_limit, 5000, 6000, 10000}),
-        apply_pagination_probe=True,
         blank_mode="per_key_field",
         partitions_message="event/flow partition inventory",
         keys_message="key, duplicate, and PIT checks",
@@ -1938,7 +1936,6 @@ def audit_board_dataset(raw_dir: Path, spec: DatasetSpec, expected_paths: set[Pa
     audit_domain_dataset(raw_dir, spec, expected_paths, add, DomainAuditProfile(
         domain="board",
         exact_limit_rows=frozenset({spec.page_limit}),
-        apply_pagination_probe=True,
         blank_mode="available_at_rows",
         partitions_message="board-trading partition inventory",
         keys_message="board-trading key and PIT checks",

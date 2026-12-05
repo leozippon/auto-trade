@@ -91,6 +91,42 @@ class AuditTest(LakeTestCase):
         self.assertEqual(findings[0][0], "warning")
         self.assertEqual(findings[0][3]["exact_common_limit_row_count_dates"], ["20200102"])
 
+    def test_a_partition_paged_past_its_first_page_is_never_a_truncation(self):
+        # Paging stops only on a short page, so a partition whose sidecar
+        # records more than one page holds every row served even at a round
+        # count, in every family; only the single-page partition is flagged.
+        def write(dataset, name, rows, pages):
+            path = self.raw_dir / dataset / name
+            tushare_io.write_parquet(
+                path, pd.DataFrame({"row": range(rows)}), api_name=dataset,
+                params={"pagination": {"page_limit": rows, "pages": pages}}, fields=["row"],
+            )
+            return path
+
+        news, shibor = specs.TEXT_SPECS["news"], specs.MACRO_SPECS["shibor"]
+        findings = audit.Findings()
+        audit.audit_text_dataset(self.raw_dir, news, {
+            write("news", "src=sina/date=20260701.parquet", news.page_limit, 2),
+            write("news", "src=sina/date=20260702.parquet", news.page_limit, 1),
+        }, findings)
+        audit.audit_macro_dataset(self.raw_dir, shibor, {
+            write("shibor", "year=2020.parquet", 5000, 2),
+            write("shibor", "year=2021.parquet", 5000, 1),
+        }, findings)
+        write("income_vip", "period=20200331.parquet", 5000, 2)
+        write("income_vip", "period=20200630.parquet", 5000, 1)
+        audit.audit_fundamental_dataset(self.raw_dir, specs.FUNDAMENTAL_SPECS["income_vip"], {"20200331", "20200630"}, "period", findings)
+        flagged = {
+            item["check"]: [Path(value).name for value in item["details"]["exact_limit_sample"]]
+            for item in findings
+            if item["check"].endswith("_partitions")
+        }
+        self.assertEqual(flagged, {
+            "news_text_partitions": ["date=20260702.parquet"],
+            "shibor_macro_partitions": ["year=2021.parquet"],
+            "income_vip_partitions": ["20200630"],
+        })
+
     def test_trailing_zero_run_warns_for_zero_tolerant_dataset(self):
         # zero_rows_ok suppresses per-partition zero warnings, so a feed that
         # stops publishing (slb_len_mm: one year of empty partitions) never
