@@ -23,9 +23,9 @@ from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.llm import LLMProxy, ProviderResponse, ToolCall
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.environment.step_tree import StepTree
 from autotrade.environment.tools.base import ToolRegistry, ToolResult, ToolSpec
+from tests.unit.support.llm_fixture import ScriptedLLM
 
 
 class TerminalTool:

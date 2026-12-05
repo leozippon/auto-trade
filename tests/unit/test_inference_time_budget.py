@@ -26,7 +26,6 @@ from autotrade.environment.llm import (
     token_prices,
 )
 from autotrade.environment.llm.model_profiles import MIMO_FLASH_MODEL
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.environment.runtime import RunManifest
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.step_tree import StepTree
@@ -56,6 +55,7 @@ from tests.unit.support.agent_fixture import (
     make_engine,
     make_runner,
 )
+from tests.unit.support.llm_fixture import ScriptedLLM
 from tests.unit.support.validate_session_fixture import _write_style_sidecar
 
 from .support.fixtures_sandbox import PassingModificationCheck
@@ -400,7 +400,7 @@ def test_api_spend_notices_then_one_wrap_up_before_the_cap_ends_the_session() ->
     time_budget = InferenceTimeBudget(duration_seconds=100_000.0)
     # The cap is what 100M uncached prompt tokens cost, so a reply's prompt
     # tokens in millions are its share of the cap in percent.
-    cap = 100_000_000 * token_prices("mimo", MIMO_FLASH_MODEL).uncached_prompt / 1e6
+    cap = 100_000_000 * token_prices(MIMO_FLASH_MODEL).uncached_prompt / 1e6
     shared = SessionCallBudget(
         max_calls=40, max_api_spend_usd=cap, time_budget=time_budget
     )

@@ -23,7 +23,6 @@ from autotrade.environment.llm import (
 )
 from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.llm.openai_compatible import OpenAICompatibleProxy
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.pipelines.config import DEFAULT_RESEARCH_GEOMETRY
 from autotrade.pipelines.hitl_state import (
@@ -42,6 +41,7 @@ from autotrade.pipelines.worker import load_worker_options
 from autotrade.webui.manager import ExperimentManager
 from tests.unit.support.acceptance_fixture import CREATE_RULES, NO_SEED
 from tests.unit.support.gpu_probe import stubbed_gpu_probe
+from tests.unit.support.llm_fixture import ScriptedLLM
 from tests.unit.support.synthetic_experiment import daily_experiment
 
 

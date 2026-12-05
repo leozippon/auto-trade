@@ -60,7 +60,6 @@ from autotrade.environment.llm.openai_compatible import (
     OpenAICompatibleConfig,
     OpenAICompatibleProxy,
 )
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.environment.tools.base import (
     CommandResult,
@@ -84,7 +83,7 @@ from tests.unit.support.agent_fixture import (
     make_engine,
     make_runner,
 )
-from tests.unit.support.llm_fixture import FakeTransport
+from tests.unit.support.llm_fixture import FakeTransport, ScriptedLLM
 
 _STRATEGY = "def generate_orders(context):\n    return []\n"
 

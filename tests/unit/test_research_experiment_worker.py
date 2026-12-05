@@ -19,7 +19,6 @@ from autotrade.environment.artifacts import (
     REVISION_MANIFEST_FILE,
     FilesystemArtifactStore,
 )
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.pipelines import experiment as experiment_module
 from autotrade.pipelines import pit_backend, worker
 from autotrade.pipelines.hitl_state import read_status
@@ -33,6 +32,7 @@ from autotrade.pipelines.ledger import (
 )
 from autotrade.pipelines.worker import load_worker_options, run_local_interactive_worker
 from tests.unit.support.agent_fixture import prompt_facts
+from tests.unit.support.llm_fixture import ScriptedLLM
 from tests.unit.support.synthetic_experiment import (
     GEOMETRY,
     RELEASE_END,

@@ -14,14 +14,13 @@ from autotrade.environment.llm import (
     billed_tokens,
     estimate_chat_request_tokens,
     model_profile,
-    token_prices,
 )
 from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL, MIMO_FLASH_MODEL
 from autotrade.environment.llm.pricing import FREE, TokenPrices
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.pipelines.config import BudgetUsed
 from autotrade.pipelines.research_session import SessionBudgetLLM, SessionCallBudget
+from tests.unit.support.llm_fixture import ScriptedLLM
 
 MESSAGES = (ChatMessage("system", "rules"), ChatMessage("user", "quote 600519.SH"))
 
@@ -190,7 +189,6 @@ def test_a_gateway_outside_the_catalog_is_refused_before_any_call():
             UnknownHosted([]),
             budget=SessionCallBudget(max_calls=4, time_budget=InferenceTimeBudget(duration_seconds=60)),
         )
-    assert token_prices(ScriptedLLM.provider, ScriptedLLM.model) == FREE
 
 
 def _priced(model: str, provider: str, responses):

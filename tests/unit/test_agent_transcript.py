@@ -17,7 +17,6 @@ import pytest
 from autotrade.agent.runner import AgentSessionBudgetExhausted, AgentSessionConfig
 from autotrade.environment import trace
 from autotrade.environment.llm import ProviderResponse, ToolCall
-from autotrade.environment.llm.proxy import ScriptedLLM
 from autotrade.environment.tools.base import ToolRegistry
 from autotrade.environment.tools.search import GrepTool, ReadFileTool, SearchRoots
 from autotrade.environment.tools.workspace import SafeWorkspace
@@ -35,6 +34,7 @@ from tests.unit.support.agent_fixture import (
     make_runner,
     shell_turns,
 )
+from tests.unit.support.llm_fixture import ScriptedLLM
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

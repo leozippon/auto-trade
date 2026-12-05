@@ -284,43 +284,6 @@ class LLMProxy(Protocol):
     ) -> ProviderResponse: ...
 
 
-class ScriptedLLM:
-    """Deterministic injected proxy for tests and offline orchestration."""
-
-    provider = "scripted"
-    model = "scripted"
-
-    def __init__(
-        self,
-        responses: Sequence[ProviderResponse],
-        *,
-        context_window_tokens: int | None = None,
-    ) -> None:
-        self._responses = list(responses)
-        self.calls: list[dict[str, object]] = []
-        self.context_window_tokens = context_window_tokens
-
-    def complete(
-        self,
-        messages: Sequence[ChatMessage],
-        *,
-        tools: Sequence[Mapping[str, object]] = (),
-        tool_choice: str | Mapping[str, object] = "auto",
-        max_tokens: int | None = None,
-    ) -> ProviderResponse:
-        self.calls.append(
-            {
-                "messages": tuple(messages),
-                "tools": tuple(dict(item) for item in tools),
-                "tool_choice": tool_choice,
-                "max_tokens": max_tokens,
-            }
-        )
-        if not self._responses:
-            raise RuntimeError("ScriptedLLM has no response remaining")
-        return self._responses.pop(0)
-
-
 def estimate_chat_request_tokens(
     messages: Sequence[ChatMessage],
     *,
