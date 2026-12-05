@@ -782,14 +782,6 @@ class ModificationConstraints:
             "max_model_artifact_bytes": self.max_model_artifact_bytes,
         }
 
-    @classmethod
-    def from_record(cls, record: dict[str, object]) -> ModificationConstraints:
-        """These limits from a ``to_record`` mapping, ignoring unknown keys, so
-        a manifest written when the diff ceilings existed still reads back."""
-
-        allowed = set(cls().to_record())
-        return cls(**{key: record[key] for key in allowed if key in record})
-
 
 def defined_function_names(main_py: Path) -> set[str]:
     try:
