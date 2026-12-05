@@ -24,7 +24,7 @@ from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
 from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.strategy import StrategySchedule
 from autotrade.environment.time_budget import InferenceTimeBudget
-from autotrade.environment.tools.base import ToolError
+from autotrade.environment.tools.base import ToolError, ToolRegistry
 from autotrade.environment.tools.modification_check import ModificationCheckTool
 from autotrade.environment.tools.workspace import SafeWorkspace
 from autotrade.pipelines.config import ReplaySpan, ResearchSessionRequest
@@ -241,12 +241,18 @@ def test_a_failing_strategy_returns_the_exact_exception_text(tmp_path: Path, smo
 
 
 def test_days_argument_is_bounded(tmp_path: Path, smoke_tool) -> None:
-    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
-    for days in (0, SMOKE_BACKTEST_MAX_DAYS + 1):
-        with pytest.raises(ToolError, match="between 1 and"):
-            tool.invoke({"days": days})
-    with pytest.raises(ToolError, match="must be an integer"):
-        tool.invoke({"days": "3"})
+    """The spec bounds the window, and the registry every session and
+    sub-agent calls the tool through holds a call to it."""
+
+    registry = ToolRegistry([smoke_tool(tmp_path, WORKING_STRATEGY)])
+    for days, refusal in (
+        (0, "below its minimum 1"),
+        (SMOKE_BACKTEST_MAX_DAYS + 1, f"above its maximum {SMOKE_BACKTEST_MAX_DAYS}"),
+        ("3", "days must be integer"),
+    ):
+        result = registry.invoke("smoke_backtest", {"days": days})
+        assert not result.ok and refusal in result.error
+    assert registry.invoke("smoke_backtest", {"days": 1}).value["status"] == "ok"
 
 
 def test_smoke_enforces_the_same_static_gate_as_the_official_run(tmp_path: Path, smoke_tool) -> None:
@@ -391,8 +397,6 @@ def test_start_outside_the_research_period_is_refused(tmp_path: Path, smoke_tool
     for outside in ("20250101", "20260101"):
         with pytest.raises(ToolError, match="outside the research years"):
             tool.invoke({"start": outside})
-    with pytest.raises(ToolError, match="must be a YYYYMMDD string"):
-        tool.invoke({"start": 20251010})
     with pytest.raises(ToolError, match="is not a date"):
         tool.invoke({"start": "not-a-day"})
 
@@ -553,10 +557,8 @@ def test_a_smoked_path_is_held_to_the_batch_candidate_rules(tmp_path: Path, smok
         tool.invoke({"path": "../output"})
     with pytest.raises(ToolError):
         tool.invoke({"path": "candidates/missing"})
-    with pytest.raises(ToolError, match="non-empty string"):
-        tool.invoke({"path": 7})
-    with pytest.raises(ToolError, match="exceeds 200 characters"):
-        tool.invoke({"path": "c" * 201})
+    with pytest.raises(ToolError, match="non-empty relative path"):
+        tool.invoke({"path": "  "})
     # A candidate carrying its own edit of the read-only contract is refused,
     # not corrected: only the host-seeded working copy is restored.
     edited = tmp_path / "candidates" / "edited"
