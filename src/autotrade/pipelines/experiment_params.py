@@ -262,20 +262,39 @@ class EnvironmentParams:
     work_root: str | None = _host(".runtime/sandboxes")
 
 
+# The retired keys that chose between behaviours of which one is left, each
+# with the value that chose it: every experiment replays the PIT research
+# release under the LLM Agent and compacts its context.
+_SURVIVING_VALUES: dict[str, object] = {
+    "data_backend": "pit",
+    "developer_mode": "llm",
+    "disable_context_compact": False,
+}
+
+
 @dataclass(frozen=True, kw_only=True)
 class RetiredParams:
     """Keys that set nothing and that nothing writes: params.json files created
     while each was a parameter carry them, so they are declared and those
-    files still read."""
+    files still read. A file that states a value whose behaviour is gone
+    (``_SURVIVING_VALUES``) asked for another experiment than the one it would
+    get, so it is refused."""
 
     initial_control_mode: str | None = _host()
     # A failed Validation always leaves its dead-end node.
     record_failed_attempts: bool | None = _host()
-    # Every experiment replays the PIT research release under the LLM Agent.
     data_backend: str | None = _host()
     developer_mode: str | None = _host()
-    # Every session compacts its context.
     disable_context_compact: bool | None = _host()
+
+    def __post_init__(self) -> None:
+        for name, surviving in _SURVIVING_VALUES.items():
+            value = getattr(self, name)
+            if value is not None and value != surviving:
+                raise ValueError(
+                    f"experiment parameter {name}={value!r} is no longer supported: "
+                    f"every experiment runs as {name}={surviving!r}"
+                )
 
 
 # The console's own value of each required acceptance rule
