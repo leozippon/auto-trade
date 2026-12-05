@@ -19,7 +19,6 @@ import threading
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import cast
 
@@ -73,6 +72,7 @@ from .turns import (
     llm_failure_fields,
     new_token_totals,
     observation,
+    run_tool_batch,
     tool_message,
     truncation_observation,
 )
@@ -1097,29 +1097,14 @@ class SubAgentEngine(SessionTimeBudgetAware):
         )
         if not can_parallel:
             return [run_one(index) for index in range(len(calls))]
-        results: list[tuple[ToolCall, dict[str, object], bool] | None] = [None] * len(
-            calls
-        )
-        interrupt: SessionInterrupt | None = None
-        with ThreadPoolExecutor(max_workers=min(len(calls), 8)) as executor:
-            futures = {
-                executor.submit(run_one, index): index for index in range(len(calls))
-            }
-            for future in as_completed(futures):
-                index = futures[future]
-                try:
-                    results[index] = future.result()
-                except SessionInterrupt as exc:
-                    interrupt = exc
-                except Exception as exc:  # noqa: BLE001 - one call must not drop its siblings
-                    results[index] = (
-                        calls[index],
-                        {"ok": False, "error": safe_error_summary(exc)},
-                        True,
-                    )
-        if interrupt is not None:
-            raise interrupt
-        return [item for item in results if item is not None]
+        return [
+            (call, {"ok": False, "error": safe_error_summary(outcome)}, True)
+            if isinstance(outcome, Exception)
+            else outcome
+            for call, outcome in zip(
+                calls, run_tool_batch(run_one, len(calls)), strict=True
+            )
+        ]
 
     def _deadline_reached(self) -> bool:
         """Whether this child must stop.

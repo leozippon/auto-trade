@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from autotrade.agent import subagent as subagent_module
+from autotrade.agent import turns as turns_module
 from autotrade.agent.prompts import (
     FILE_PATH_RULE,
     PATH_RULES_BULLET,
@@ -3544,7 +3544,7 @@ def test_child_cut_short_by_worker_shutdown_is_cancelled_not_failed(monkeypatch)
                 "cannot schedule new futures after interpreter shutdown"
             )
 
-    monkeypatch.setattr(subagent_module, "ThreadPoolExecutor", _ShutdownPool)
+    monkeypatch.setattr(turns_module, "ThreadPoolExecutor", _ShutdownPool)
     events: list[tuple[str, dict[str, object]]] = []
     child = ScriptedLLM(
         [

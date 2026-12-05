@@ -30,7 +30,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -90,6 +90,7 @@ from .turns import (
     llm_failure_fields,
     new_token_totals,
     observation,
+    run_tool_batch,
     tool_message,
     truncation_observation,
 )
@@ -989,29 +990,14 @@ class AgentSessionRunner:
             return call, record
 
         if self._is_parallel_batch(calls):
-            slots: list[tuple[ToolCall, dict[str, object]] | None] = [None] * len(
-                calls
-            )
-            interrupt: SessionInterrupt | None = None
-            with ThreadPoolExecutor(max_workers=min(len(calls), 8)) as executor:
-                futures = {
-                    executor.submit(run_one, index): index
-                    for index in range(len(calls))
-                }
-                for future in as_completed(futures):
-                    index = futures[future]
-                    try:
-                        slots[index] = future.result()
-                    except SessionInterrupt as exc:
-                        interrupt = exc
-                    except Exception as exc:  # noqa: BLE001 - one call must not drop its siblings
-                        slots[index] = (
-                            calls[index],
-                            {"ok": False, "error": safe_error_summary(exc)},
-                        )
-            if interrupt is not None:
-                raise interrupt
-            return [item for item in slots if item is not None], None
+            return [
+                (call, {"ok": False, "error": safe_error_summary(outcome)})
+                if isinstance(outcome, Exception)
+                else outcome
+                for call, outcome in zip(
+                    calls, run_tool_batch(run_one, len(calls)), strict=True
+                )
+            ], None
 
         results: list[tuple[ToolCall, dict[str, object]]] = []
         terminal_seen = False
