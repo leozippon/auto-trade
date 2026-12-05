@@ -393,7 +393,7 @@ def test_experiment_endpoint_rejects_console_managed_unknown_and_missing_paramet
 
 def test_experiment_endpoint_creates_only_persistent_sandbox_research(tmp_path: Path):
     client = TestClient(create_app(tmp_path))
-    with stubbed_gpu_probe():
+    with stubbed_gpu_probe(), patch.object(ExperimentManager, "start_worker", return_value={}):
         response = client.post(
             "/api/experiments",
             json={
@@ -421,7 +421,6 @@ def test_experiment_endpoint_creates_only_persistent_sandbox_research(tmp_path: 
         )
     assert response.status_code == 200
     assert response.json()["experiment_id"] == "persistent_demo"
-    assert response.json()["spawned"] is False
     params = json.loads(
         (tmp_path / "experiments/persistent_demo/hitl/params.json").read_text(
             encoding="utf-8"
@@ -1245,7 +1244,7 @@ class WebuiBackendTest(unittest.TestCase):
         )
         self.assertEqual(health["status"], "degraded")
         # A broken neighbour must never block creating a new experiment.
-        with stubbed_gpu_probe():
+        with stubbed_gpu_probe(), patch.object(ExperimentManager, "start_worker", return_value={}):
             created = self.client.post(
                 "/api/experiments",
                 json={

@@ -440,12 +440,7 @@ class ExperimentManager:
             write_json_atomic(
                 hitl / "status.json", {"schema_version": 1, "state": ExperimentState.CREATED}
             )
-            spawn = (
-                self.start_worker(experiment_id)
-                if self.worker_script.is_file()
-                else {"spawned": False}
-            )
-            return {"experiment_id": experiment_id, **spawn}
+            return {"experiment_id": experiment_id, **self.start_worker(experiment_id)}
 
     def _discard_half_created(self, directory: Path) -> None:
         """Leave no half-created experiment, and never mask why it failed.
@@ -778,7 +773,7 @@ class ExperimentManager:
                 }
             if action == "resume":
                 state = experiment_state(directory)
-                if not state["worker_alive"] and state["resumable"] and self.worker_script.is_file():
+                if not state["worker_alive"] and state["resumable"]:
                     return {**response, **self.start_worker(experiment_id)}
             return response
 
