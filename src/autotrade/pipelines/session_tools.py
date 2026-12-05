@@ -36,12 +36,12 @@ from autotrade.environment.artifacts import (
     copy_artifact_snapshot,
 )
 from autotrade.environment.executor import (
+    GpuMemoryContention,
     StrategyMemoryExceeded,
+    StrategyRaised,
     StrategyStateExceeded,
     StrategyTimedOut,
     caused_by,
-    gpu_contended,
-    raised_by_strategy,
     strategy_resources_of,
 )
 from autotrade.environment.identity import AgentRefStore
@@ -1023,7 +1023,7 @@ BATCH_HYPOTHESIS_MAX_CHARS = AGENT_JUSTIFICATION_MAX_CHARS
 BATCH_REJECTION_ESCALATE_AT = 3
 # What a failed candidate's replay measured. ``StrategyRaised``
 # (``environment.executor``, read off the whole cause chain by
-# ``raised_by_strategy``) is the strategy's own failure -- its code raised, or
+# ``caused_by``) is the strategy's own failure -- its code raised, or
 # (``StrategyMemoryExceeded``) its container was killed at the published memory
 # cap: the replay measured the strategy -- it cannot run on this data. Every
 # other failure measured the host: a strategy clock that ran out, a shared card
@@ -1055,7 +1055,7 @@ class EnvironmentBlocked(SessionInterrupt):
 def _failure_cause(error: BaseException) -> str:
     """Which of the two a failed candidate's replay measured."""
 
-    return BATCH_FAILURE_STRATEGY if raised_by_strategy(error) else BATCH_FAILURE_ENVIRONMENT
+    return BATCH_FAILURE_STRATEGY if caused_by(error, StrategyRaised) else BATCH_FAILURE_ENVIRONMENT
 
 
 def validation_period_failure(error: BaseException) -> str:
@@ -1071,7 +1071,7 @@ def validation_period_failure(error: BaseException) -> str:
 
     if caused_by(error, (StrategyMemoryExceeded, StrategyStateExceeded)):
         return "it exceeded budgets.strategy_memory_bytes or budgets.strategy_state_disk_bytes"
-    if raised_by_strategy(error):
+    if caused_by(error, StrategyRaised):
         return "its own code raised"
     if caused_by(error, StrategyTimedOut):
         return "a fit or generate_orders call ran past its clock"
@@ -1837,7 +1837,7 @@ class ValidateTool(SessionTimeBudgetAware):
                             for other, sibling in enumerate(outcomes)
                             if other != index and sibling.shares_card_with(replayed)
                         ]
-                        if gpu_contended(error)
+                        if caused_by(error, GpuMemoryContention)
                         else []
                     )
                     row.update(

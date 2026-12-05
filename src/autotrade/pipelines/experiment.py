@@ -32,9 +32,7 @@ from autotrade.environment.artifacts import (
     restore_registered_artifact_trees,
 )
 from autotrade.environment.broker import BrokerProfile
-from autotrade.environment.executor import (
-    raised_by_strategy,
-)
+from autotrade.environment.executor import StrategyRaised, caused_by
 from autotrade.environment.replay.engine import BacktestError
 from autotrade.environment.replay.stats import window_activity
 from autotrade.environment.replay.style import STYLE_ARTIFACT_NAME
@@ -891,7 +889,7 @@ class ExperimentPipeline:
                 )
                 item_result, item_error = replay(item, over)
                 if item_error is not None:
-                    if not raised_by_strategy(item_error):
+                    if not caused_by(item_error, StrategyRaised):
                         raise RuntimeError(
                             f"seed replicate {item.source_step_id} ({item.artifact_id}) did "
                             f"not complete its {stage} replay, and its reading is never "
@@ -913,7 +911,7 @@ class ExperimentPipeline:
         _publish_progress(progress, "forward_replay", run_id=run_id)
         result, error = replay(artifact, span)
         if error is not None:
-            if not raised_by_strategy(error):
+            if not caused_by(error, StrategyRaised):
                 raise error
             where = "heldout" if _failure_day(error) >= heldout.start else "forward"
             return {

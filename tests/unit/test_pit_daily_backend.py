@@ -20,7 +20,7 @@ from autotrade.environment.artifacts import ArtifactRevision
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
 from autotrade.environment.data.snapshot import SnapshotConfig
-from autotrade.environment.executor import raised_by_strategy
+from autotrade.environment.executor import StrategyRaised, caused_by
 from autotrade.environment.replay import timeview as timeview_module
 from autotrade.environment.replay.engine import BacktestError
 from autotrade.environment.replay.null_control import (
@@ -716,7 +716,7 @@ def test_pit_evaluation_credits_a_cash_dividend_from_the_slot_table(
         backend.evaluate(request)
     assert "generate_orders failed" in str(failure.value)
     assert failure.value.__cause__ is None and failure.value.__context__ is None
-    assert raised_by_strategy(failure.value) is False
+    assert caused_by(failure.value, StrategyRaised) is False
     monkeypatch.undo()
 
     # The null control replays its draws through the same slot table, and it
@@ -2762,7 +2762,7 @@ def test_a_strategy_exception_in_a_later_slot_is_the_strategys_own(tmp_path: Pat
         PITDailyEvaluationBackend(results, execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX).evaluate(
             _span_request(snapshot, slots["a"], slots["b"], revision=revision)
         )
-    assert raised_by_strategy(raised.value)
+    assert caused_by(raised.value, StrategyRaised)
     # The failing decision rides on the error, so a continuous replay can say
     # which of its slices the strategy raised in.
     assert raised.value.inference_at.strftime("%Y%m%d") == "20240104"

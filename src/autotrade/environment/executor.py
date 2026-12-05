@@ -198,18 +198,6 @@ def _cause_chain(exc: BaseException) -> Iterator[BaseException]:
         current = current.__cause__ or current.__context__
 
 
-def raised_by_strategy(exc: BaseException) -> bool:
-    """Whether ``exc``, or anything it was raised from, is ``StrategyRaised``."""
-
-    return caused_by(exc, StrategyRaised)
-
-
-def gpu_contended(exc: BaseException) -> bool:
-    """Whether ``exc``, or anything it was raised from, is ``GpuMemoryContention``."""
-
-    return caused_by(exc, GpuMemoryContention)
-
-
 def caused_by(exc: BaseException, kind: type[BaseException] | tuple[type[BaseException], ...]) -> bool:
     """Whether ``exc``, or anything it was raised from, is a ``kind``."""
 
@@ -1208,7 +1196,6 @@ __all__ = [
     "attach_strategy_resources",
     "caused_by",
     "discard_strategy_state",
-    "raised_by_strategy",
     "require_local_image",
     "strategy_resource_usage",
     "strategy_resources_of",

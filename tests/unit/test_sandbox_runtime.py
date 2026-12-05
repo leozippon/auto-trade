@@ -40,8 +40,8 @@ from autotrade.environment.executor import (
     StrategyRaised,
     StrategyStateExceeded,
     attach_strategy_resources,
+    caused_by,
     discard_strategy_state,
-    raised_by_strategy,
     strategy_resource_usage,
     strategy_resources_of,
 )
@@ -1638,7 +1638,7 @@ def test_inference_timeout_aborts_and_closes_worker():
     ):
         executor.execute(_context())
     # A deadline miss measured the environment, not the strategy.
-    assert not raised_by_strategy(timed_out.value)
+    assert not caused_by(timed_out.value, StrategyRaised)
     assert process.poll() is not None
     assert executor._closed is True
     assert executor._process is None
@@ -1674,7 +1674,7 @@ def test_a_worker_error_reply_is_the_strategys_own_exception():
             pytest.raises(StrategyRaised, match="KeyError: 'close'") as raised,
         ):
             executor.execute(_context())
-        assert raised_by_strategy(raised.value)
+        assert caused_by(raised.value, StrategyRaised)
     finally:
         executor.close()
 
@@ -1710,7 +1710,7 @@ def test_a_worker_protocol_error_reply_is_an_environment_failure():
         ):
             executor.execute(_context())
         assert not isinstance(failed.value, StrategyRaised)
-        assert not raised_by_strategy(failed.value)
+        assert not caused_by(failed.value, StrategyRaised)
         assert "missing or unsupported fields" in str(failed.value)
     finally:
         executor.close()
@@ -1752,7 +1752,7 @@ def test_orders_over_the_protocol_cap_fail_with_a_message_naming_cap_and_remedy(
             "strategy output of one call exceeded the 2,000-character protocol cap "
             "on orders plus metadata (counted in UTF-8 bytes); shrink metadata"
         ) == str(failed.value)
-        assert raised_by_strategy(failed.value)
+        assert caused_by(failed.value, StrategyRaised)
     finally:
         executor.close()
     # Charging it is fair only because the contract states this very cap.
@@ -1863,7 +1863,7 @@ def test_a_cuda_out_of_memory_reply_on_a_taken_card_is_an_environment_failure(
         ):
             executor.execute(_context())
         assert isinstance(failed.value, GpuMemoryContention) is environment
-        assert raised_by_strategy(failed.value) is not environment
+        assert caused_by(failed.value, StrategyRaised) is not environment
         assert text in str(failed.value)
     finally:
         executor.close()
@@ -1954,7 +1954,7 @@ def test_worker_exit_before_response_is_reaped_and_cleared():
     ):
         executor.execute(_context())
     # Any exit but the memory cap's measured the host, not the strategy.
-    assert not raised_by_strategy(error.value)
+    assert not caused_by(error.value, StrategyRaised)
     assert process.returncode == 7
     assert executor._closed is True
     assert executor._process is None
@@ -2018,7 +2018,7 @@ def test_a_call_killed_at_the_memory_cap_is_the_strategys_own_failure():
     assert "no peak memory" in message
     replay_failure = RuntimeError("generate_orders failed")
     replay_failure.__cause__ = error.value
-    assert raised_by_strategy(replay_failure)
+    assert caused_by(replay_failure, StrategyRaised)
     assert executor._process is None
 
 
@@ -2084,7 +2084,7 @@ def test_a_state_directory_past_its_quota_is_the_strategys_own_failure(tmp_path:
         f"Docker strategy inference failed: the strategy state directory holds {written:,} "
         "bytes, over its 4,096-byte quota (4k, budgets.strategy_state_disk_bytes)"
     )
-    assert raised_by_strategy(error.value)
+    assert caused_by(error.value, StrategyRaised)
     assert executor._process is None
     usage = executor.resource_usage()
     assert (usage["peak_state_bytes"], usage["state_quota_bytes"]) == (written, 4096)
@@ -2107,7 +2107,7 @@ def test_a_state_directory_the_host_cannot_read_fails_rather_than_undercounts(tm
         ):
             executor.execute(_context())
         assert "4,096-byte quota" in str(error.value)
-        assert raised_by_strategy(error.value)
+        assert caused_by(error.value, StrategyRaised)
         assert "peak_state_bytes" not in executor.resource_usage()
     finally:
         hidden.chmod(0o700)
@@ -2180,7 +2180,7 @@ def test_a_worker_killed_while_starting_stays_a_startup_failure(tmp_path: Path):
             [sys.executable, "-c", "import sys; sys.stdin.readline(); raise SystemExit(137)"],
             _strategy_config(),
         )
-    assert not raised_by_strategy(error.value)
+    assert not caused_by(error.value, StrategyRaised)
 
 
 def test_close_reaps_worker_closes_pipes_and_is_idempotent():
