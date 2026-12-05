@@ -3470,6 +3470,14 @@ function readoutRule(t) {
   );
 }
 
+/* The validation record's significance reading in one line, as the record
+   panel and the readout state it. */
+function recordHeadline(record) {
+  return record.unmeasured
+    ? `未读出：${record.unmeasured}`
+    : `残差 IR ${fmtSharpe(record.residual_information_ratio)}（门槛 ${fmtSharpe(record.threshold)}，${fmtSharpe(record.years)} 年）· 主动超额 ${fmtPctPerYear(record.plain_excess)} · 达标 ${fmtSignificant(record.significant)} · p = ${fmtPValue(record.p_value)}`;
+}
+
 /* The readout as the record states it: the validation record's significance
    test with its threshold and years, its plain excess and whether it meets the
    bar, its steps out of the validation period's `total` and candidate changes,
@@ -3481,12 +3489,7 @@ function readoutBlock(readout, total) {
   return el(
     "table",
     { class: "kv section-gap" },
-    kvRow(
-      "验证记录",
-      record.unmeasured
-        ? `未读出：${record.unmeasured}`
-        : `残差 IR ${fmtSharpe(record.residual_information_ratio)}（门槛 ${fmtSharpe(record.threshold)}，${fmtSharpe(record.years)} 年）· 主动超额 ${fmtPctPerYear(record.plain_excess)} · 达标 ${fmtSignificant(record.significant)} · p = ${fmtPValue(record.p_value)}`,
-    ),
+    kvRow("验证记录", recordHeadline(record)),
     kvRow("步数 · 换候选", `${fmtSteps(record.steps, total)} 步 · 换候选 ${record.candidate_changes ?? "—"} 次`),
     kvRow(
       "前推读数",
@@ -4172,16 +4175,13 @@ function recordPanel(detail) {
         { width: 980, height: 220, ddH: 0, markers },
       )
     : null;
-  const headline = record.unmeasured
-    ? `未读出：${record.unmeasured}`
-    : `残差 IR ${fmtSharpe(record.residual_information_ratio)}（门槛 ${fmtSharpe(record.threshold)}）· 主动超额 ${fmtPctPerYear(record.plain_excess)} · 达标 ${fmtSignificant(record.significant)} · p = ${fmtPValue(record.p_value)}`;
   return el(
     "div",
     { class: "panel section-gap" },
     panelHead(
       "验证记录",
       el("span", { class: "badge kind" }, `${fmtSteps(record.steps, detail.validation_steps)} 步 · 测试终点 ${record.test_horizon}`),
-      el("span", { class: "meta-line" }, `${headline} · 换候选 ${record.candidate_changes} 次`),
+      el("span", { class: "meta-line" }, `${recordHeadline(record)} · 换候选 ${record.candidate_changes} 次`),
     ),
     chart,
     dataTable(

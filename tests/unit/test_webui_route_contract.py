@@ -589,6 +589,7 @@ def test_the_research_experiment_fields_the_console_reads_are_served(tmp_path: P
         ("recordPanel", reads("recordPanel", "row"), rolling_row),
         ("readoutBlock", reads("readoutBlock", "readout"), readout),
         ("readoutBlock", reads("readoutBlock", "record"), set(detail["forward"]["readout"]["record"])),
+        ("recordHeadline", reads("recordHeadline", "record"), rolling & set(detail["forward"]["readout"]["record"])),
         ("readoutBlock", reads("readoutBlock", "forward"), set(detail["forward"]["readout"]["forward"])),
         ("accountTiles", reads("accountTiles", "raw"), set(slices["forward"]["raw_readings"])),
         ("researchSessionPanel", reads("researchSessionPanel", "row"), validation),
