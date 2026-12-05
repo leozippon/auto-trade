@@ -78,16 +78,6 @@ from autotrade.environment.data.research_release import (
     DOMAIN_REPORT_TYPES,
     DOMAIN_STATUS_FILES,
 )
-from autotrade.environment.data.summary import (
-    DATE_COLUMNS as PROFILE_DATE_COLUMNS,
-)
-from autotrade.environment.data.summary import (
-    NULL_COUNT_COLUMNS as PROFILE_NULL_COLUMNS,
-)
-from autotrade.environment.data.summary import (
-    iter_column_statistics,
-    scalar_to_text,
-)
 from autotrade.environment.data.units import (
     normalize_auction_units,
     normalize_daily_units,
@@ -820,9 +810,8 @@ class SnapshotBuilder:
             "raw_generation": _raw_generation_identity(raw_generation),
             "build_profile": {
                 "total_seconds": round(time.perf_counter() - total_started, 3),
-                "domains": _profile_timings(profiles),
+                "domains": profiles,
             },
-            "data_profile": {"files": profiles},
         }
         # Every column in every written file must classify in the unit
         # registry before the snapshot becomes consumable.
@@ -1206,9 +1195,8 @@ class SnapshotBuilder:
             "raw_generation": _raw_generation_identity(raw_generation),
             "build_profile": {
                 "total_seconds": round(time.perf_counter() - total_started, 3),
-                "domains": _profile_timings(profiles),
+                "domains": profiles,
             },
-            "data_profile": {"files": profiles},
         }
         # Every column in every written file must classify in the unit
         # registry before the snapshot becomes consumable.
@@ -1499,7 +1487,6 @@ class SnapshotBuilder:
         schema: pa.Schema | None = None
         empty_template: pd.DataFrame | None = None
         rows = 0
-        columns: list[str] = []
         build_seconds = 0.0
         write_seconds = 0.0
 
@@ -1547,7 +1534,6 @@ class SnapshotBuilder:
                                 table = pa.Table.from_pandas(frame, preserve_index=False)
                                 if writer is None:
                                     schema = table.schema
-                                    columns = list(frame.columns)
                                     writer = pq.ParquetWriter(tmp, schema, compression="snappy")
                                 elif not table.schema.equals(schema, check_metadata=False):
                                     try:
@@ -1582,16 +1568,9 @@ class SnapshotBuilder:
             writer = None
             tmp.replace(output_path)
             write_seconds += time.perf_counter() - started
-            profile = _parquet_file_profile(
-                output_path,
-                rows=rows,
-                columns=columns,
-                build_seconds=build_seconds,
-                write_seconds=write_seconds,
-            )
             return (
                 {"rows": rows, "datasets": ["stk_mins_1min_by_date"], "files": len(paths)},
-                profile,
+                _build_timings(build_seconds, write_seconds),
             )
         finally:
             if writer is not None:
@@ -2580,159 +2559,15 @@ def _partition_overlaps(stem: str, start_day: str, end_day: str) -> bool:
     return True
 
 
-# Profiled column sets are shared with the agent data summary (summary.py),
-# imported above as PROFILE_DATE_COLUMNS / PROFILE_NULL_COLUMNS.
-PROFILE_FULL_SCAN_MAX_ROWS = 1_000_000
-
-
-def _write_with_profile(path: Path, frame: pd.DataFrame, *, build_seconds: float) -> dict[str, object]:
+def _write_with_profile(path: Path, frame: pd.DataFrame, *, build_seconds: float) -> dict[str, float]:
+    """Write ``frame`` and return its ``build_profile`` entry."""
     started = time.perf_counter()
     _write(path, frame)
-    return _frame_profile(path, frame, build_seconds=build_seconds, write_seconds=time.perf_counter() - started)
+    return _build_timings(build_seconds, time.perf_counter() - started)
 
 
-def _profile_timings(profiles: dict[str, dict[str, object]]) -> dict[str, dict[str, object]]:
-    return {
-        name: {"build_seconds": item["build_seconds"], "write_seconds": item["write_seconds"]}
-        for name, item in profiles.items()
-    }
-
-
-def _frame_profile(
-    path: Path,
-    frame: pd.DataFrame,
-    *,
-    build_seconds: float,
-    write_seconds: float,
-) -> dict[str, object]:
-    profile: dict[str, object] = {
-        "file": path.name,
-        "rows": len(frame),
-        "size_bytes": int(path.stat().st_size) if path.exists() else 0,
-        "column_count": len(frame.columns),
-        "columns": [str(col) for col in frame.columns],
-        "build_seconds": round(float(build_seconds), 3),
-        "write_seconds": round(float(write_seconds), 3),
-    }
-    if not frame.empty:
-        footer_profile = _parquet_footer_profile(path) if len(frame) > PROFILE_FULL_SCAN_MAX_ROWS else None
-        date_ranges = footer_profile[0] if footer_profile is not None else _profile_date_ranges(frame)
-        if date_ranges:
-            profile["date_ranges"] = date_ranges
-        key_nulls = footer_profile[1] if footer_profile is not None else _profile_key_nulls(frame)
-        if key_nulls:
-            profile["key_nulls"] = key_nulls
-        if "dataset" in frame.columns and len(frame) <= PROFILE_FULL_SCAN_MAX_ROWS:
-            counts = frame["dataset"].fillna("").astype(str).value_counts().head(50)
-            profile["dataset_counts"] = {str(key): int(value) for key, value in counts.items()}
-        elif "dataset" in frame.columns:
-            profile["dataset_counts"] = "skipped_large_frame"
-    return profile
-
-
-def _parquet_file_profile(
-    path: Path,
-    *,
-    rows: int,
-    columns: list[str],
-    build_seconds: float,
-    write_seconds: float,
-) -> dict[str, object]:
-    """Profile a streamed Parquet file from footer statistics only."""
-    profile: dict[str, object] = {
-        "file": path.name,
-        "rows": int(rows),
-        "size_bytes": int(path.stat().st_size),
-        "column_count": len(columns),
-        "columns": [str(column) for column in columns],
-        "build_seconds": round(float(build_seconds), 3),
-        "write_seconds": round(float(write_seconds), 3),
-    }
-    if rows:
-        footer_profile = _parquet_footer_profile(path)
-        if footer_profile is None:
-            raise ValueError(f"streamed Parquet footer lacks required profile statistics: {path}")
-        date_ranges, key_nulls = footer_profile
-        if date_ranges:
-            profile["date_ranges"] = date_ranges
-        if key_nulls:
-            profile["key_nulls"] = key_nulls
-    return profile
-
-
-def _parquet_footer_profile(
-    path: Path,
-) -> tuple[dict[str, dict[str, str]], dict[str, int]] | None:
-    """Read exact large-frame range/null statistics from Parquet metadata.
-
-    Pandas/pyarrow snapshot writes include per-row-group statistics. If a
-    different writer omits any statistic needed by the existing manifest
-    contract, return ``None`` so the caller keeps the prior DataFrame scan.
-    """
-    parquet = pq.ParquetFile(path)
-    metadata = parquet.metadata
-    columns = {name: index for index, name in enumerate(parquet.schema_arrow.names)}
-    date_ranges: dict[str, dict[str, str]] = {}
-    key_nulls: dict[str, int] = {}
-
-    for column in PROFILE_DATE_COLUMNS:
-        index = columns.get(column)
-        if index is None:
-            continue
-        # The prior manifest contract stringified the in-memory values. Parquet
-        # timestamp statistics may normalize timezone-aware values to UTC, which
-        # is the same instant but a different manifest string. Keep the footer
-        # fast path for production string date columns and fall back to the
-        # DataFrame scan for temporal/other representations.
-        field_type = parquet.schema_arrow.field(column).type
-        if not (pa.types.is_string(field_type) or pa.types.is_large_string(field_type)):
-            return None
-        minimums: list[str] = []
-        maximums: list[str] = []
-        for group, statistics in iter_column_statistics(metadata, index):
-            if statistics is None or statistics.null_count is None:
-                return None
-            if int(statistics.null_count) == int(group.num_rows):
-                continue
-            if not statistics.has_min_max:
-                return None
-            minimums.append(scalar_to_text(statistics.min))
-            maximums.append(scalar_to_text(statistics.max))
-        if minimums:
-            date_ranges[column] = {"min": min(minimums), "max": max(maximums)}
-
-    for column in PROFILE_NULL_COLUMNS:
-        index = columns.get(column)
-        if index is None:
-            continue
-        null_count = 0
-        for _group, statistics in iter_column_statistics(metadata, index):
-            if statistics is None or statistics.null_count is None:
-                return None
-            null_count += int(statistics.null_count)
-        key_nulls[column] = null_count
-    return date_ranges, key_nulls
-
-
-def _profile_date_ranges(frame: pd.DataFrame) -> dict[str, dict[str, str]]:
-    ranges: dict[str, dict[str, str]] = {}
-    for column in PROFILE_DATE_COLUMNS:
-        if column not in frame.columns:
-            continue
-        values = frame[column].dropna()
-        if values.empty:
-            continue
-        text = values.astype(str)
-        ranges[column] = {"min": str(text.min()), "max": str(text.max())}
-    return ranges
-
-
-def _profile_key_nulls(frame: pd.DataFrame) -> dict[str, int]:
-    nulls: dict[str, int] = {}
-    for column in PROFILE_NULL_COLUMNS:
-        if column in frame.columns:
-            nulls[column] = int(frame[column].isna().sum())
-    return nulls
+def _build_timings(build_seconds: float, write_seconds: float) -> dict[str, float]:
+    return {"build_seconds": round(build_seconds, 3), "write_seconds": round(write_seconds, 3)}
 
 
 def _dataset_footer_schema(dataset_dir: Path):

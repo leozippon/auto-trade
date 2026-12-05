@@ -165,8 +165,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertAlmostEqual(actual.loc[1, "vol_pit"], 1000.0)
             self.assertEqual(pq.ParquetFile(output).metadata.num_row_groups, 2)
             self.assertEqual(meta, {"rows": 2, "datasets": ["stk_mins_1min_by_date"], "files": 2})
-            self.assertEqual(profile["rows"], 2)
-            self.assertEqual(profile["date_ranges"]["trade_date"], {"min": "20211008", "max": "20211011"})
+            self.assertEqual(set(profile), {"build_seconds", "write_seconds"})
 
     def test_replay_minute_prefetch_is_bounded_and_writes_in_partition_order(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -443,73 +442,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertEqual(field_types["amount"], "double")
 
 
-    def test_large_frame_profile_uses_footer_without_changing_manifest_fields(self):
-        frame = pd.DataFrame(
-            [
-                {
-                    "ts_code": "000001.SZ",
-                    "trade_date": "20210102",
-                    "available_at": "2021-01-02T17:30:00+08:00",
-                    "amount": 1.0,
-                },
-                {
-                    "ts_code": None,
-                    "trade_date": "20210101",
-                    "available_at": None,
-                    "amount": None,
-                },
-            ]
-        )
-        expected_ranges = snapshot_module._profile_date_ranges(frame)
-        expected_nulls = snapshot_module._profile_key_nulls(frame)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "large.parquet"
-            with (
-                patch.object(snapshot_module, "PROFILE_FULL_SCAN_MAX_ROWS", 0),
-                patch.object(
-                    snapshot_module,
-                    "_profile_date_ranges",
-                    side_effect=AssertionError("DataFrame date scan"),
-                ),
-                patch.object(
-                    snapshot_module,
-                    "_profile_key_nulls",
-                    side_effect=AssertionError("DataFrame null scan"),
-                ),
-            ):
-                profile = snapshot_module._write_with_profile(path, frame, build_seconds=0.25)
-
-        self.assertEqual(profile["rows"], len(frame))
-        self.assertEqual(profile["columns"], list(frame.columns))
-        self.assertEqual(profile["date_ranges"], expected_ranges)
-        self.assertEqual(profile["key_nulls"], expected_nulls)
-
-    def test_footer_profile_falls_back_for_timezone_timestamp_contract(self):
-        frame = pd.DataFrame(
-            {
-                "ts_code": ["000001.SZ", "000002.SZ"],
-                "available_at": pd.to_datetime(
-                    ["2021-01-02 17:30:00+08:00", "2021-01-03 18:00:00+08:00"]
-                ),
-            }
-        )
-        expected = snapshot_module._profile_date_ranges(frame)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "large.parquet"
-            with (
-                patch.object(snapshot_module, "PROFILE_FULL_SCAN_MAX_ROWS", 0),
-                patch.object(
-                    snapshot_module,
-                    "_profile_date_ranges",
-                    wraps=snapshot_module._profile_date_ranges,
-                ) as scanned,
-            ):
-                profile = snapshot_module._write_with_profile(path, frame, build_seconds=0.1)
-
-        scanned.assert_called_once()
-        self.assertEqual(profile["date_ranges"], expected)
-
     def test_auction_availability_is_the_official_publish_constant(self):
         # One official-publication constant for every partition and vintage:
         # 09:29 of the trade date, whatever the sidecar's landing evidence
@@ -784,11 +716,9 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertEqual(manifest["kind"], "decision_input")
             stored = load_snapshot_manifest(out)
             self.assertEqual(stored["snapshot_id"], manifest["snapshot_id"])
-            self.assertIn("build_profile", stored)
-            self.assertIn("data_profile", stored)
-            self.assertIn("daily.parquet", stored["data_profile"]["files"])
-            self.assertEqual(stored["data_profile"]["files"]["daily.parquet"]["rows"], len(daily))
-            self.assertIn("build_seconds", stored["data_profile"]["files"]["fundamentals.parquet"])
+            self.assertEqual(
+                set(stored["build_profile"]["domains"]["fundamentals.parquet"]), {"build_seconds", "write_seconds"}
+            )
             event_profiles = stored["domains"]["events"]["dataset_build_profile"]
             self.assertEqual(set(event_profiles), {"margin_secs", "moneyflow"})
             self.assertEqual(event_profiles["margin_secs"]["partition_files"], 1)
@@ -1475,8 +1405,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertEqual(len(pd.read_parquet(out / "fundamentals.parquet")), 0)
             self.assertEqual(manifest["kind"], "replay_slot")
             stored = load_snapshot_manifest(out)
-            self.assertIn("build_profile", stored)
-            self.assertIn("intraday_1min.parquet", stored["data_profile"]["files"])
+            self.assertIn("intraday_1min.parquet", stored["build_profile"]["domains"])
 
     def test_replay_slot_rolls_in_period_macro_and_fundamentals(self):
         with tempfile.TemporaryDirectory() as tmp:
