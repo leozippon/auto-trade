@@ -2948,11 +2948,8 @@ async function renderDetailPage(experimentId, selectedKey) {
     ),
   );
   // Progress, the current stage and the run's own error ride on the control
-  // row; the head keeps the ending's one-line reason, and the error of an
-  // experiment too broken to have a control row at all.
-  const errors = [
-    detail.state === "unreadable" && detail.error ? detail.error : null,
-  ].filter(Boolean);
+  // row; the head keeps the ending's one-line reason, and the read error of
+  // an experiment whose status cannot be read.
   if (detail.params && Object.keys(detail.params).length)
     head.append(
       el(
@@ -2963,7 +2960,7 @@ async function renderDetailPage(experimentId, selectedKey) {
     );
   const reason = endingReason(detail);
   if (reason) head.append(reason);
-  if (errors.length) head.append(el("div", { class: "sub" }, errors.join(" ｜ ")));
+  if (detail.state === "unreadable" && detail.error) head.append(el("div", { class: "sub" }, detail.error));
   // The state, what the worker is doing, the budget and the controls that
   // act on it; where the experiment is, step by step, is the process list's job.
   const barHost = controlPanel(detail);
@@ -5065,7 +5062,7 @@ function traceReplayNode(experimentId, runId, detail) {
         runRef: runId,
       });
       loadedBlocks = blocks.length;
-      // D2: the server rejects a window above its own cap with a 422.
+      // The server rejects a window above its own cap with a 422.
       windowBytes = Math.min(
         (Number(data.next_offset) || 0) + 512 * 1024,
         MAX_TRACE_BLOCK_BYTES,
@@ -8185,7 +8182,7 @@ function fillRow(row, draft, settled) {
 
 /* A trade the sheet did not ask for, on the session in view. */
 function offSheetForm(day, book) {
-  const draft = { time: "09:30", action: "buy" };
+  const draft = {};
   const clock = el("input", { type: "time", value: "10:00", step: "60" });
   const clockField = el("div", { class: "field" }, el("label", {}, "成交时间"), clock);
   clockField.hidden = true;
