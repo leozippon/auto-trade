@@ -109,4 +109,4 @@ TuShare 令牌、`HF_TOKEN` 等其余变量不离开本机。种子、release �
 
 配额的检查只是某一时刻的量：40 GiB 是留出的余量而不是保证，已经在跑的会话仍可能把配额写满；`du` 遍历时正赶上会话删除文件会报错，那一次按量不出来处理（`status` 显示 unknown，填充那一遍不建）。释放只覆盖同步回来的已完成实验，failed 和 stopped 的实验、旧种子与 release、对话日志都不在其内。worker 在每次会话结束时把工作区复制（而不是移动）进实验的 `artifacts`，所以那一刻要另有一份工作区大小的余量。
 
-开发机上的容器遥测缺少峰值内存和 GPU 峰值，因为平台的 Docker daemon 在自己的 PID 命名空间里、不向宿主暴露容器的 cgroup；开发机上的一切又都以 root 运行，不受目录权限位约束。所以在开发机宿主上跑单元测试时，依赖目录权限位的测试会失败，Docker 沙箱以 uid 61000 运行，不受影响。离线测试在 `tests/unit/test_zgca_workflow.py`，用模拟的 `instance`、`dev` 和本机 `docker`，不访问网络也不启停实例；那些入口本身的测试是 `~/compute/tests/zgca-zenith-offline.py`。
+开发机上平台的 Docker daemon 在自己的 PID 命名空间里、不向宿主暴露容器的 cgroup，所以宿主一侧读不到容器的资源：结果里的峰值内存、内存上限和 GPU 峰值都是策略 worker 在容器里自己报的，GPU 峰值只是 torch 分配器的高水位，算下限；没作答就被终止的调用没有这些读数，分配器之外占用的显存也不计入。开发机上的一切又都以 root 运行，不受目录权限位约束。所以在开发机宿主上跑单元测试时，依赖目录权限位的测试会失败，Docker 沙箱以 uid 61000 运行，不受影响。离线测试在 `tests/unit/test_zgca_workflow.py`，用模拟的 `instance`、`dev` 和本机 `docker`，不访问网络也不启停实例；那些入口本身的测试是 `~/compute/tests/zgca-zenith-offline.py`。
