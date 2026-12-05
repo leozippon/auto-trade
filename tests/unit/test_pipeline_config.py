@@ -21,6 +21,7 @@ import pytest
 
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.gpu import host_min_free_gpu_memory_mib
+from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
 from autotrade.environment.replay.null_control import BASELINE_DRAWS
 from autotrade.environment.strategy import StrategySchedule
 from autotrade.pipelines import verdict
@@ -487,7 +488,6 @@ class DefaultsDriftTest(unittest.TestCase):
                     "experiment_id": "defaults_demo",
                     "strategy_path": "configs/agent_output_template/main.py",
                     **REQUIRED_RULES,
-                    "data_backend": "pit",
                     **NO_SEED,
                     "raw_dir": "data/raw",
                     "fundamental_events_root": "data/pit/fundamental_events",
@@ -524,7 +524,6 @@ class DefaultsDriftTest(unittest.TestCase):
             "experiment_id": "legacy_demo",
             "strategy_path": "configs/agent_output_template/main.py",
             **REQUIRED_RULES,
-            "data_backend": "pit",
             **NO_SEED,
             "raw_dir": "data/raw",
             "fundamental_events_root": "data/pit/fundamental_events",
@@ -572,7 +571,6 @@ class DefaultsDriftTest(unittest.TestCase):
             "experiment_id": "boards_demo",
             "strategy_path": "configs/agent_output_template/main.py",
             **REQUIRED_RULES,
-            "data_backend": "pit",
             **NO_SEED,
             "raw_dir": "data/raw",
             "fundamental_events_root": "data/pit/fundamental_events",
@@ -626,7 +624,6 @@ class DefaultsDriftTest(unittest.TestCase):
             "experiment_id": "delisting_demo",
             "strategy_path": "configs/agent_output_template/main.py",
             **REQUIRED_RULES,
-            "data_backend": "pit",
             **NO_SEED,
             "raw_dir": "data/raw",
             "fundamental_events_root": "data/pit/fundamental_events",
@@ -676,7 +673,6 @@ class DefaultsDriftTest(unittest.TestCase):
                     "max_drawdown": 0.2,
                     "strategy_path": "configs/agent_output_template/main.py",
                     **REQUIRED_RULES,
-                    "data_backend": "pit",
                     **NO_SEED,
                     "raw_dir": "data/raw",
                     "fundamental_events_root": "data/pit/fundamental_events",
@@ -949,7 +945,10 @@ PIT_SEED_BASE_PARAMS = {
     # The span the synthetic release covers.
     **TEST_GEOMETRY.to_record(),
     "strategy_path": "configs/agent_output_template/main.py",
-    "data_backend": "pit",
+    # The local model the credential ``_resolve`` sets serves.
+    "model": LOCAL_QWEN_MODEL,
+    "subagent_model": LOCAL_QWEN_MODEL,
+    "compact_model": LOCAL_QWEN_MODEL,
     "raw_dir": "data/raw",
     "fundamental_events_root": "data/pit/fundamental_events",
     "fundamental_events_status": "results/data_quality/fundamental_events_status.json",
@@ -969,12 +968,14 @@ class PitViewsSeedParameterTest(unittest.TestCase):
         from autotrade.pipelines.worker import resolve_worker_options
 
         merged = {**PIT_SEED_BASE_PARAMS, **params}
-        return resolve_worker_options(
-            merged,
-            experiment_dir=repo_root / "experiments" / str(merged["experiment_id"]),
-            repo_root=repo_root,
-            preflight=preflight,
-        )
+        # The worker's own resolve (``preflight=False``) requires the credential.
+        with patch.dict("os.environ", {"VLLM_API_KEY": "local-test-key"}):
+            return resolve_worker_options(
+                merged,
+                experiment_dir=repo_root / "experiments" / str(merged["experiment_id"]),
+                repo_root=repo_root,
+                preflight=preflight,
+            )
 
     def _seed(
         self,
@@ -1252,28 +1253,6 @@ class PitViewsSeedParameterTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "Held-out"):
                 self._resolve(repo_root, {"pit_views_seed": "data/seed_short"})
-
-    def test_the_daily_backend_needs_no_pit_seed(self) -> None:
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            repo_root = Path(tmp)
-            (repo_root / "experiments").mkdir()
-            (repo_root / "configs" / "agent_output_template").mkdir(parents=True)
-            template = repo_root / "configs/agent_output_template/main.py"
-            template.write_text("def generate_orders(context):\n    return []\n")
-            daily = repo_root / "daily.parquet"
-            daily.write_text("not read at preflight", encoding="utf-8")
-            options = self._resolve(
-                repo_root,
-                {
-                    "data_backend": "daily",
-                    "daily_path": "daily.parquet",
-                    "developer_mode": "baseline",
-                },
-            )
-            self.assertIsNone(options.pit_views_seed)
-            self.assertFalse(options.pit_views_seed_required)
 
 
 def test_a_session_request_takes_every_experiment_field_from_its_config(tmp_path: Path) -> None:

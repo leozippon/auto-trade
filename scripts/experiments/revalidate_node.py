@@ -58,7 +58,6 @@ REPO_ROOT = add_repo_src(__file__)
 from autotrade.common.records import read_json_object, write_json_atomic
 from autotrade.common.time import utc_now
 from autotrade.environment.artifacts import ArtifactRevision, FilesystemArtifactStore
-from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.sandbox import GpuMode
 from autotrade.environment.sandbox_images import (
     SANDBOX_IMAGE_STATE_NAME,
@@ -260,7 +259,6 @@ def main(argv: list[str] | None = None) -> int:
             options,
             ledger=ExperimentLedger(experiment_dir / "ledgers" / "experiment_ledger.jsonl"),
             store=FilesystemArtifactStore(experiment_dir / "artifacts" / "strategy"),
-            ref_store=AgentRefStore(experiment_dir),
         ).pipeline
         # The spans the session resolved a node's span over: its research years.
         _, years = pipeline.research_inputs()

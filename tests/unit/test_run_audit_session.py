@@ -32,7 +32,7 @@ def _options(tmp_path: Path, **overrides: object) -> SimpleNamespace:
         experiment=SimpleNamespace(
             ledger_path=tmp_path / "ledger.jsonl",
             schedule=object(),
-            broker_profile=object(),
+            broker_profile=SimpleNamespace(delisting_rules=False),
             research_directive="directive",
             max_llm_calls=800,
             max_research_minutes=20,
@@ -50,7 +50,6 @@ def _options(tmp_path: Path, **overrides: object) -> SimpleNamespace:
         work_root=tmp_path / "work",
         repo_root=tmp_path,
         baseline_strategy=tmp_path / "strategy",
-        developer_mode="llm",
         llm=SimpleNamespace(
             compact_enabled=True,
             compaction=object(),
@@ -59,8 +58,12 @@ def _options(tmp_path: Path, **overrides: object) -> SimpleNamespace:
             max_tokens_for=lambda role: {"main": 128_000, "subagent": 384_000}[role],
         ),
         agent_sandbox=SandboxSpec(image="audit-image:test"),
-        data_backend="daily",
-        daily_path=tmp_path / "daily.parquet",
+        raw_dir=tmp_path / "raw",
+        fundamental_events_root=tmp_path / "fundamentals",
+        fundamental_events_status=tmp_path / "fundamentals-status.json",
+        snapshot_config=object(),
+        pit_views_seed=None,
+        pit_views_seed_required=False,
         execution_mode="sandbox",
         max_intraday_row_group_rows=2_000_000,
     )
@@ -70,11 +73,22 @@ def _options(tmp_path: Path, **overrides: object) -> SimpleNamespace:
 
 
 def _build(options: SimpleNamespace):
-    return worker_module.build_experiment_pipeline(
-        options,
-        ledger=object(),
-        store=object(),
-        ref_store=object(),
+    return worker_module.build_experiment_pipeline(options, ledger=object(), store=object())
+
+
+def _stub_the_pit_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The assembly without a release on disk: a provider that only names its
+    trading days and an evaluator that only keeps the sandbox it was given."""
+
+    monkeypatch.setattr(
+        worker_module,
+        "ResearchPITSnapshotProvider",
+        lambda **kwargs: SimpleNamespace(trading_days=["20240102"]),
+    )
+    monkeypatch.setattr(
+        worker_module,
+        "PITDailyEvaluationBackend",
+        lambda *args, **kwargs: SimpleNamespace(sandbox=kwargs["sandbox"]),
     )
 
 
@@ -161,16 +175,7 @@ def test_the_one_assembly_builds_every_gateway_by_its_role(
         roles.append((role, kwargs))
         return object()
 
-    monkeypatch.setattr(
-        worker_module, "LocalDailySnapshotProvider", lambda path: object()
-    )
-    monkeypatch.setattr(
-        worker_module,
-        "LocalDailyEvaluationBackend",
-        lambda *args, **kwargs: SimpleNamespace(
-            trading_days=["20240102"], sandbox=kwargs.get("sandbox")
-        ),
-    )
+    _stub_the_pit_release(monkeypatch)
     monkeypatch.setattr(
         worker_module, "LLMResearchDeveloper", lambda **kwargs: SimpleNamespace(**kwargs)
     )
@@ -182,9 +187,8 @@ def test_the_one_assembly_builds_every_gateway_by_its_role(
     options = _options(tmp_path)
     options.llm.build_gateway = build_gateway
 
-    build = _build(options)
+    _build(options)
 
-    assert build.developer_label == "llm_research_agent"
     assert roles == [("main", {}), ("subagent", {}), ("compact", {})]
 
 
@@ -204,16 +208,7 @@ def test_the_assembled_session_mounts_the_image_refs_and_memory_it_was_given(
 
         return build
 
-    monkeypatch.setattr(
-        worker_module, "LocalDailySnapshotProvider", lambda path: object()
-    )
-    monkeypatch.setattr(
-        worker_module,
-        "LocalDailyEvaluationBackend",
-        lambda *args, **kwargs: SimpleNamespace(
-            trading_days=["20240102"], sandbox=kwargs.get("sandbox")
-        ),
-    )
+    _stub_the_pit_release(monkeypatch)
     monkeypatch.setattr(worker_module, "LLMResearchDeveloper", capture("developer"))
     monkeypatch.setattr(
         worker_module,
@@ -259,11 +254,6 @@ def test_the_pipeline_uses_the_experiments_own_pit_view_seed(
     )
     options = _options(
         tmp_path,
-        data_backend="pit",
-        raw_dir=tmp_path / "raw",
-        fundamental_events_root=tmp_path / "fundamentals",
-        fundamental_events_status=tmp_path / "fundamentals-status.json",
-        snapshot_config=object(),
         pit_views_seed=tmp_path / "data/pit_views_seed_ext",
         pit_views_seed_required=True,
     )

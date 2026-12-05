@@ -106,13 +106,11 @@ def _experiment(tmp_path: Path, **overrides: object) -> tuple[Path, Path]:
     params: dict[str, object] = {
         "experiment_id": experiment_id,
         "strategy_path": "configs/agent_output_template/main.py",
-        "data_backend": "pit",
         "raw_dir": "data/raw",
         "fundamental_events_root": "data/pit/fundamental_events",
         "fundamental_events_status": "results/data_quality/fundamental_events_status.json",
         **NO_SEED,
         "execution_mode": "sandbox",
-        "developer_mode": "llm",
         # The local model the fixture's VLLM credential serves; a file that
         # leaves the roles out runs on the hosted default.
         "model": LOCAL_QWEN_MODEL,

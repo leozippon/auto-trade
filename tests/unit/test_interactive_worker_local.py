@@ -42,7 +42,7 @@ from autotrade.webui.manager import ExperimentManager
 from tests.unit.support.acceptance_fixture import CREATE_RULES, NO_SEED
 from tests.unit.support.gpu_probe import stubbed_gpu_probe
 from tests.unit.support.llm_fixture import ScriptedLLM
-from tests.unit.support.synthetic_experiment import daily_experiment
+from tests.unit.support.synthetic_experiment import GEOMETRY, make_experiment
 
 
 def test_a_params_file_that_leaves_a_parameter_out_runs_on_its_console_default(
@@ -55,7 +55,7 @@ def test_a_params_file_that_leaves_a_parameter_out_runs_on_its_console_default(
     from autotrade.environment.llm import effective_max_output_tokens
     from autotrade.pipelines.worker import resolve_worker_options
 
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     params = json.loads((experiment / "hitl/params.json").read_text(encoding="utf-8"))
     for role in ("model", "subagent_model", "compact_model"):
         params.pop(role)
@@ -88,7 +88,7 @@ def test_a_stated_null_host_parameter_reads_as_unset(tmp_path: Path, key: str) -
     one that leaves the key out."""
     from autotrade.pipelines.worker import resolve_worker_options
 
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     params = json.loads((experiment / "hitl/params.json").read_text(encoding="utf-8"))
 
     def resolved(record: dict) -> tuple:
@@ -101,7 +101,7 @@ def test_a_stated_null_host_parameter_reads_as_unset(tmp_path: Path, key: str) -
 
 
 def test_worker_rejects_llm_mode_without_provider_credentials(tmp_path: Path):
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     with pytest.raises(ValueError, match="requires an API key: set VLLM_API_KEY"):
         load_worker_options(experiment, repo_root=repo)
 
@@ -111,7 +111,7 @@ def test_worker_rejects_llm_mode_without_ripgrep_on_the_host(
 ) -> None:
     """The typed grep tool runs `rg` on the host; a host without it must stop
     the worker before the session starts rather than leave it without grep."""
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     which = shutil.which
     monkeypatch.setattr(
@@ -128,7 +128,7 @@ def test_the_worker_attaches_exactly_the_cards_the_console_claimed(
     """Without a claim the request names no device; with one the run pins
     those devices, and a claim that disagrees with the experiment's GPU count stops
     the worker instead of attaching some other number of cards."""
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     assert load_worker_options(experiment, repo_root=repo).agent_sandbox.gpu == "auto"
@@ -144,7 +144,7 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
     tmp_path: Path,
     monkeypatch,
 ):
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(
@@ -197,7 +197,7 @@ def test_worker_refuses_endpoint_and_credential_params(tmp_path: Path) -> None:
     exists to prevent, so a params file carrying either does not load.
     """
 
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params["llm_base_url"] = "https://untrusted-snapshot.example.test/v1"
@@ -208,6 +208,29 @@ def test_worker_refuses_endpoint_and_credential_params(tmp_path: Path) -> None:
         match=r"unknown experiment parameters: \['llm_api_key_env', 'llm_base_url'\]",
     ):
         load_worker_options(experiment, repo_root=repo)
+
+
+def test_an_experiment_created_while_the_backend_and_the_developer_were_parameters_still_loads(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Every stored params.json carries ``data_backend`` and ``developer_mode``
+    from when each was a parameter, and most the two older inert keys. They
+    set nothing: such a file loads to the options of one without them."""
+
+    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+    repo, experiment = make_experiment(tmp_path)
+    path = experiment / "hitl/params.json"
+    current = load_worker_options(experiment, repo_root=repo)
+    carried = {
+        "data_backend": "pit",
+        "developer_mode": "llm",
+        "initial_control_mode": "auto",
+        "record_failed_attempts": True,
+    }
+    path.write_text(
+        json.dumps({**json.loads(path.read_text(encoding="utf-8")), **carried}), encoding="utf-8"
+    )
+    assert load_worker_options(experiment, repo_root=repo) == current
 
 
 def test_llm_key_puts_every_relay_role_on_the_chosen_key_at_each_start(
@@ -241,7 +264,7 @@ def test_llm_key_puts_every_relay_role_on_the_chosen_key_at_each_start(
     with pytest.raises(ValueError, match="llm_key alternate chooses the relay's key"):
         preflight(llm_key="alternate", compact_model=LOCAL_QWEN_MODEL)
 
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(
@@ -284,7 +307,7 @@ def test_an_experiment_without_the_boundary_keys_keeps_todays_containers_and_one
     from tests.unit.support.agent_fixture import run_facts
 
     monkeypatch.setenv("LIGHTING_API_KEY", "test-primary")
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(dict.fromkeys(("model", "subagent_model", "compact_model"), "DeepSeek-V4.1-Flash"))
@@ -337,7 +360,7 @@ def test_worker_resolves_mixed_local_and_deepseek_roles_with_real_timeout(
     tmp_path: Path,
     monkeypatch,
 ):
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(
@@ -376,7 +399,7 @@ def test_worker_applies_local_output_cap_to_each_role_budget(
     tmp_path: Path,
     monkeypatch,
 ):
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(
@@ -426,7 +449,7 @@ def test_every_catalog_model_asks_for_its_own_longest_reply_and_compacts_before_
             self.bodies.append(json.loads(body))
             raise LLMProxyError("captured", retryable=False)
 
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     params = json.loads((experiment / "hitl/params.json").read_text(encoding="utf-8"))
     params["compact_token_threshold"] = None
     for model in MODEL_CHOICES:
@@ -464,7 +487,7 @@ def test_worker_derives_the_compaction_threshold_from_the_model_context(
     reply = model_profile(LOCAL_QWEN_MODEL).max_output_tokens
     derived = 262_144 - reply - COMPACTION_SAFETY_MARGIN_TOKENS
     assert derived == 188_416
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params["model"] = LOCAL_QWEN_MODEL
@@ -504,7 +527,7 @@ def test_worker_default_threshold_fits_deepseek_and_compaction_can_be_disabled(
     tmp_path: Path,
     monkeypatch,
 ):
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params["model"] = "deepseek-flash"
@@ -537,7 +560,7 @@ def test_a_console_default_experiment_compacts_gpt6_astra_at_its_maximum(
     long-context tier, so the console's default roles -- gpt-6-astra main,
     DeepSeek-V4.1-Flash sub-agents and compaction -- compact at their window
     bound, and only a stated value above that bound is refused."""
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     for role in ("model", "subagent_model", "compact_model"):
@@ -588,7 +611,7 @@ def test_an_input_only_window_bounds_the_prompt_alone_and_the_compaction_model_s
     gemini = "gemini-4-argon"
     assert model_profile(gemini).output_shares_context_window is False
     assert model_profile("DeepSeek-V4.1-Flash").output_shares_context_window is True
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params["compact_token_threshold"] = None
@@ -623,7 +646,7 @@ def test_worker_gives_subagents_their_own_gateway_and_compaction_budget(
     budget − margin, bounded by what the compaction model can read."""
     from autotrade.pipelines.worker import resolve_worker_options
 
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(
@@ -846,7 +869,7 @@ def test_worker_rejects_invalid_model_context_params(
     value: object,
     message: str,
 ):
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params[key] = value
@@ -917,12 +940,22 @@ def test_webui_worker_output_is_recoverable_from_a_per_experiment_log(
     assert log_path.read_text(encoding="utf-8").count("===== worker start") == 2
 
 
-def test_worker_params_reject_unknown_keys_and_a_bad_geometry(tmp_path: Path):
-    repo, experiment = daily_experiment(tmp_path)
+def test_worker_params_reject_unknown_keys_and_a_bad_geometry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from autotrade.pipelines.worker import resolve_worker_options
+
+    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl" / "params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
-    options = load_worker_options(experiment, repo_root=repo)
     # A params file that states no geometry runs on the console's.
+    options = resolve_worker_options(
+        {key: value for key, value in params.items() if key not in GEOMETRY},
+        experiment_dir=experiment,
+        repo_root=repo,
+        preflight=True,
+    )
     assert options.experiment.geometry == DEFAULT_RESEARCH_GEOMETRY
     assert options.experiment.max_research_minutes == 10_080
     for key, value in (
@@ -949,7 +982,9 @@ def test_worker_params_reject_unknown_keys_and_a_bad_geometry(tmp_path: Path):
 
 
 def test_worker_maps_data_domain_controls_to_snapshot_config(tmp_path: Path):
-    repo, experiment = daily_experiment(tmp_path)
+    from autotrade.pipelines.worker import resolve_worker_options
+
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl" / "params.json"
     params = json.loads(path.read_text(encoding="utf-8"))
     params.update(
@@ -976,9 +1011,9 @@ def test_worker_maps_data_domain_controls_to_snapshot_config(tmp_path: Path):
             "screen_boards": ["main", "gem"],
         }
     )
-    path.write_text(json.dumps(params), encoding="utf-8")
-
-    config = load_worker_options(experiment, repo_root=repo).snapshot_config
+    config = resolve_worker_options(
+        params, experiment_dir=experiment, repo_root=repo, preflight=True
+    ).snapshot_config
 
     assert config.window_months == 24
     assert config.daily_window_months == 18
@@ -1002,14 +1037,14 @@ def test_worker_maps_data_domain_controls_to_snapshot_config(tmp_path: Path):
 
 
 def test_worker_rejects_unknown_data_domain_selection(tmp_path: Path):
-    repo, experiment = daily_experiment(tmp_path)
-    path = experiment / "hitl" / "params.json"
-    params = json.loads(path.read_text(encoding="utf-8"))
+    from autotrade.pipelines.worker import resolve_worker_options
+
+    repo, experiment = make_experiment(tmp_path)
+    params = json.loads((experiment / "hitl" / "params.json").read_text(encoding="utf-8"))
     params["events_datasets"] = ["not_a_dataset"]
-    path.write_text(json.dumps(params), encoding="utf-8")
 
     with pytest.raises(ValueError, match="unknown events_datasets"):
-        load_worker_options(experiment, repo_root=repo)
+        resolve_worker_options(params, experiment_dir=experiment, repo_root=repo, preflight=True)
 
 
 def test_webui_persistent_create_uses_available_worker_entrypoint(
@@ -1039,9 +1074,9 @@ def test_webui_persistent_create_uses_available_worker_entrypoint(
         )
     )
     assert params["strategy_path"] == "configs/agent_output_template/main.py"
-    assert params["data_backend"] == "pit"
     assert params["execution_mode"] == "sandbox"
-    assert params["developer_mode"] == "llm"
+    # One backend and one developer: neither is a parameter a create stamps.
+    assert "data_backend" not in params and "developer_mode" not in params
 
 
 def test_a_cpu_only_allocation_survives_the_control_round_trip(tmp_path: Path) -> None:
@@ -1134,7 +1169,7 @@ def test_the_worker_rejects_every_value_the_create_form_no_longer_bounds(
     `params.json`. It must then fail fast and explicitly at worker startup
     rather than configuring a nonsense run.
     """
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     path = experiment / "hitl/params.json"
     baseline = json.loads(path.read_text(encoding="utf-8"))
@@ -1254,7 +1289,7 @@ def test_preflight_narrows_exactly_three_things_and_nothing_else(
 
 
 def test_compaction_gateway_makes_one_attempt(tmp_path: Path, monkeypatch):
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     settings = load_worker_options(experiment, repo_root=repo).llm
@@ -1278,7 +1313,7 @@ def test_worker_reasoning_effort_offers_exactly_the_wire_levels(
     field = next(item for item in _FIELDS if item["key"] == "reasoning_effort")
     assert set(field["choices"]) == set(REASONING_EFFORTS)
 
-    repo, experiment = daily_experiment(tmp_path, developer_mode="llm")
+    repo, experiment = make_experiment(tmp_path)
     path = experiment / "hitl/params.json"
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only-key")
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")

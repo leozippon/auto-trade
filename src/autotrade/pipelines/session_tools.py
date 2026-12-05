@@ -2491,7 +2491,6 @@ class TestTool(SessionTimeBudgetAware):
             # The prebuilt as-of state the replay opens on must be in the seed before
             # the replay runs: a seed that lacks it ends the attempt by name.
             try:
-                require_prebuilt = getattr(backtest.evaluator, "require_prebuilt_asof_state", None)
                 requests = [
                     backtest.validation_request(
                         backtest.artifact_store.revision(leg.revision_id),
@@ -2499,8 +2498,7 @@ class TestTool(SessionTimeBudgetAware):
                     )
                     for leg in legs
                 ]
-                if callable(require_prebuilt):
-                    require_prebuilt(requests[0])
+                backtest.evaluator.require_prebuilt_asof_state(requests[0])
                 # Each leg's latest earlier replay of the same bytes, whose
                 # book this replay's is compared with once it completes
                 # (``validation_record.reproduction``): one the record names
@@ -2899,14 +2897,11 @@ class NullControlTool(SessionTimeBudgetAware):
                 "registration.",
                 error_type="null_control_budget_exhausted",
             )
-        runner = getattr(self.backtest.evaluator, "null_control", None)
-        if not callable(runner):
-            raise ToolError("run_null_control is not available on this evaluation backend")
         # The attempt is charged before it runs: the compute is spent either way.
         self.used += 1
         with self.backtest.time_budget.pause():
             try:
-                block = runner(
+                block = self.backtest.evaluator.null_control(
                     step.validation.result_ref,
                     start=span.start,
                     end=span.end,

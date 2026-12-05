@@ -363,7 +363,7 @@ class ExperimentPipeline:
                         tests_before=tests_before,
                         directive=context.directive,
                         sandbox_gpu_count=context.sandbox_gpu_count,
-                        snapshot_config=_snapshot_config_record(self.snapshots),
+                        snapshot_config=self.snapshots.config.to_record(),
                         progress_hook=progress,
                         skills_source_ref=(
                             str(current_skills.root) if current_skills.root is not None else ""
@@ -591,9 +591,7 @@ class ExperimentPipeline:
             schedule=self.config.schedule,
             broker_profile=self.config.broker_profile,
         )
-        require_prebuilt = getattr(self.evaluator, "require_prebuilt_asof_state", None)
-        if callable(require_prebuilt):
-            require_prebuilt(request)
+        self.evaluator.require_prebuilt_asof_state(request)
         result = self.evaluator.evaluate(request)
         replay, analysis = replay_and_analysis(result.result_ref)
         head = link_head(self.config.experiment_id, SessionKind.RESEARCH, run_id)
@@ -1066,7 +1064,7 @@ class ExperimentPipeline:
         profile: BrokerProfile,
         seed: int,
         step: tuple[str, str] | None = None,
-    ) -> dict[str, object] | None:
+    ) -> dict[str, object]:
         """Rank one completed result against random-name copies of its own
         trades, replayed through ``profile`` (the one the result ran through).
 
@@ -1074,16 +1072,11 @@ class ExperimentPipeline:
         came from WHICH names were picked or only from the timing, sizing and
         exposure the skeleton already fixed. This percentile is not part of any
         verdict -- what a verdict grades against is the random baseline the evaluation
-        stored with the result -- so a backend that cannot run it (the local
-        development backend) leaves the block absent and a failure is recorded
-        rather than raised.
+        stored with the result -- so a failure is recorded rather than raised.
         """
 
-        runner = getattr(self.evaluator, "null_control", None)
-        if not callable(runner):
-            return None
         try:
-            return runner(
+            return self.evaluator.null_control(
                 result_ref,
                 start=start,
                 end=end,
@@ -1541,17 +1534,6 @@ def _keep_registered_artifact_ids(
         if is_registered_artifact_mutation(record) and record.get("artifact_id"):
             keep.add(str(record["artifact_id"]))
     return tuple(sorted(keep))
-
-
-def _snapshot_config_record(snapshots: SnapshotProvider) -> dict[str, object]:
-    """The provider's own decision-window configuration, when it has one.
-
-    ``build_experiment_facts`` reads ``snapshot_config.decision_windows`` for the
-    visible-timeline block; the local daily provider has no such configuration.
-    """
-    config = getattr(snapshots, "config", None)
-    to_record = getattr(config, "to_record", None)
-    return dict(to_record()) if callable(to_record) else {}
 
 
 def _registered_revision(artifact: RegisteredArtifact) -> ArtifactRevision:

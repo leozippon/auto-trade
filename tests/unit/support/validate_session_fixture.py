@@ -50,6 +50,7 @@ from autotrade.pipelines.ledger import ExperimentLedger
 from autotrade.pipelines.session_tools import SessionValidations, ValidateTool
 from tests.unit.support.acceptance_fixture import REQUIRED_RULES
 from tests.unit.support.agent_fixture import TerminalTool
+from tests.unit.support.pipeline_fixture import CannedBackend
 
 PARENT_SOURCE = "def generate_orders(context):\n    return []\n"
 # A four-year research period, one slot per July-June year.
@@ -134,7 +135,7 @@ def _replay_failure(
     return error
 
 
-class _Evaluator:
+class _Evaluator(CannedBackend):
     """Replays a revision by reading its ``main.py`` marker.
 
     The three marker tuples make one named candidate blow up the way a real

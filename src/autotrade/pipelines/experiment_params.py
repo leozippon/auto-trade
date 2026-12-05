@@ -119,9 +119,6 @@ class ScheduleParams:
 
     strategy_period: str = _param("day")
     inference_time: str = _param("08:00")
-    # Sets nothing and nothing writes it: an inert key older params.json files
-    # carry, declared so that they still read.
-    initial_control_mode: str = _host("auto")
     benchmark_index: str = _param(experiment_default("benchmark_index"))
 
 
@@ -178,10 +175,6 @@ class BudgetParams:
     session_max_attempts: int = _param(experiment_default("session_max_attempts"))
     max_research_minutes: int = _param(experiment_default("max_research_minutes"))
     per_call_timeout_seconds: int = _param(experiment_default("per_call_timeout_seconds"))
-    # Sets nothing and nothing writes it: a failed Validation always leaves its
-    # dead-end node. An inert key older params.json files carry, declared so
-    # that they still read.
-    record_failed_attempts: bool = _host(True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -279,18 +272,28 @@ class EnvironmentParams:
     worker-side params.json or the command line."""
 
     strategy_path: str | None = _managed("configs/agent_output_template/main.py", default=None)
-    # Left out: pit for an LLM experiment on a host with the raw lake, else daily.
-    data_backend: str | None = _managed("pit", default=None)
     raw_dir: str | None = _managed("data/raw")
     fundamental_events_root: str | None = _managed("data/pit/fundamental_events")
     fundamental_events_status: str | None = _managed(
         "results/data_quality/fundamental_events_status.json"
     )
     execution_mode: str | None = _managed("sandbox")
-    developer_mode: str | None = _managed("llm", default="baseline")
-    daily_path: str | None = _host()
     experiments_root: str | None = _host()
     work_root: str | None = _host(".runtime/sandboxes")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetiredParams:
+    """Keys that set nothing and that nothing writes: params.json files created
+    while each was a parameter carry them, so they are declared and those
+    files still read."""
+
+    initial_control_mode: str | None = _host()
+    # A failed Validation always leaves its dead-end node.
+    record_failed_attempts: bool | None = _host()
+    # Every experiment replays the PIT research release under the LLM Agent.
+    data_backend: str | None = _host()
+    developer_mode: str | None = _host()
 
 
 # The console's own value of each required acceptance rule
@@ -366,6 +369,7 @@ class ExperimentParams:
     broker: BrokerParams = field(default_factory=BrokerParams)
     agent: AgentParams = field(default_factory=AgentParams)
     environment: EnvironmentParams = field(default_factory=EnvironmentParams)
+    retired: RetiredParams = field(default_factory=RetiredParams)
 
     @classmethod
     def from_record(cls, record: Mapping[str, object]) -> ExperimentParams:
@@ -596,6 +600,7 @@ __all__ = [
     "GeometryParams",
     "PackParams",
     "ParameterSpec",
+    "RetiredParams",
     "SandboxParams",
     "ScheduleParams",
     "Surface",

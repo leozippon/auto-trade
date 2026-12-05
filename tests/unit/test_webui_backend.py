@@ -117,13 +117,10 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
     assert (
         not {
             "strategy_path",
-            "data_backend",
-            "daily_path",
             "raw_dir",
             "fundamental_events_root",
             "fundamental_events_status",
             "execution_mode",
-            "developer_mode",
         }
         & fields.keys()
     )
@@ -360,11 +357,11 @@ def test_experiment_endpoint_rejects_console_managed_unknown_and_missing_paramet
     tmp_path: Path,
 ):
     client = TestClient(create_app(tmp_path))
-    closed = client.post("/api/experiments", json={"params": {"data_backend": "daily"}})
+    closed = client.post("/api/experiments", json={"params": {"execution_mode": "trusted"}})
     assert closed.status_code == 400
     assert (
         closed.json()["detail"]
-        == "console-managed parameters are not accepted: data_backend"
+        == "console-managed parameters are not accepted: execution_mode"
     )
     old_model = client.post("/api/experiments", json={"params": {"llm_model": "deepseek-chat"}})
     assert old_model.status_code == 400
@@ -426,9 +423,7 @@ def test_experiment_endpoint_creates_only_persistent_sandbox_research(tmp_path: 
         )
     )
     assert params["strategy_path"] == "configs/agent_output_template/main.py"
-    assert params["data_backend"] == "pit"
     assert params["execution_mode"] == "sandbox"
-    assert params["developer_mode"] == "llm"
     assert params["strategy_period"] == "quarter"
     assert params["inference_time"] == "23:59"
     assert params["daily_window_months"] == 18

@@ -10,6 +10,8 @@ refused.
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import pytest
 
 from autotrade.pipelines.experiment_params import (
@@ -56,7 +58,7 @@ def test_a_created_experiment_reads_back_to_the_parameters_it_states() -> None:
     assert params.broker.initial_cash == 100_000
     assert params.data.screen_boards == ("main",)
     assert params.acceptance.research_years == CREATE_RULES["research_years"]
-    assert params.environment.data_backend == "pit"
+    assert params.environment.execution_mode == "sandbox"
     # Every parameter holds what the file states, or its default where the
     # file states nothing (the host parameters a create never writes).
     for name, spec in PARAMETERS.items():
@@ -121,17 +123,17 @@ def test_a_create_request_states_only_console_parameters(request_: dict[str, obj
         _created(**request_)
 
 
-def test_the_inert_control_mode_is_no_longer_written_but_an_older_file_still_reads() -> None:
-    assert "initial_control_mode" not in _created()
-    older = ExperimentParams.from_record({"experiment_id": "experiment_a", "initial_control_mode": "auto"})
-    assert older.schedule.initial_control_mode == "auto"
-
-
-def test_the_retired_failed_attempt_switch_is_no_longer_written_but_an_older_file_still_reads() -> None:
-    # Failed Validations are always recorded; 23 of 23 stored files carry true.
-    assert "record_failed_attempts" not in _created()
-    older = ExperimentParams.from_record({"experiment_id": "experiment_a", "record_failed_attempts": True})
-    assert older.budgets.record_failed_attempts is True
+def test_a_retired_key_is_no_longer_written_but_an_older_file_still_reads() -> None:
+    # What the stored files carry from when each key was a parameter.
+    carried = {
+        "initial_control_mode": "auto",
+        "record_failed_attempts": True,
+        "data_backend": "pit",
+        "developer_mode": "llm",
+    }
+    assert not carried.keys() & _created().keys()
+    older = ExperimentParams.from_record({"experiment_id": "experiment_a", **carried})
+    assert asdict(older.retired) == carried
 
 
 def test_a_reader_takes_the_one_declared_default_for_a_key_the_file_leaves_out() -> None:
@@ -144,7 +146,7 @@ def test_a_reader_takes_the_one_declared_default_for_a_key_the_file_leaves_out()
     assert read_param({"compact_token_threshold": None}, "compact_token_threshold") is None
     assert read_param({"compact_token_threshold": 5}, "compact_token_threshold") == 5
     assert read_param_or_default({"strategy_period": ""}, "strategy_period") == "day"
-    assert read_param_or_default({"developer_mode": None}, "developer_mode") == "baseline"
+    assert read_param_or_default({"execution_mode": None}, "execution_mode") == "sandbox"
     # A host parameter the console never writes declares the worker's value.
     assert read_param({}, "work_root") == ".runtime/sandboxes"
     with pytest.raises(KeyError):

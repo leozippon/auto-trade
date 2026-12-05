@@ -66,6 +66,7 @@ from autotrade.pipelines.verdict import (
     residual_statistics,
 )
 from tests.unit.support.acceptance_fixture import REQUIRED_RULES
+from tests.unit.support.pipeline_fixture import CannedBackend
 from tests.unit.support.validate_session_fixture import (
     PARENT_SOURCE,
     TEMPLATE_README,
@@ -1517,20 +1518,15 @@ class RepeatedRejectionTest(unittest.TestCase):
 
 
 def _canned_null(calls: list[dict[str, object]]):
-    """A backend null control that records how the tool asked for it."""
+    """The canned backend's null control, recording how the tool asked for it."""
 
     def null_control(result_ref, *, start, end, profile, schedule, seed, step=None):
         calls.append(
             {"result_ref": result_ref, "start": start, "end": end, "seed": seed, "step": step}
         )
-        return {
-            "k": 500,
-            "seed": seed,
-            "matched": "circ_mv_decile",
-            "observed_excess": 0.01,
-            "excess_percentile": 0.62,
-            "rejects_mean": 1.0,
-        }
+        return CannedBackend().null_control(
+            result_ref, start=start, end=end, profile=profile, schedule=schedule, seed=seed, step=step
+        )
 
     return null_control
 
@@ -1566,7 +1562,7 @@ class NullControlToolTest(unittest.TestCase):
             # The block handed to the Pipeline is the backend's own, whole.
             self.assertEqual(tool.blocks[node]["seed"], calls[0]["seed"])
 
-    def test_the_cap_the_node_check_and_a_missing_backend_refuse_clearly(self) -> None:
+    def test_the_cap_and_the_node_check_refuse_clearly(self) -> None:
         with TemporaryDirectory() as tmp:
             session = _Session(Path(tmp))
             session.evaluator.null_control = _canned_null([])
@@ -1585,10 +1581,6 @@ class NullControlToolTest(unittest.TestCase):
             self.assertEqual(exhausted.exception.error_type, "null_control_budget_exhausted")
             # A node already ranked still answers after the cap.
             self.assertTrue(tool.invoke({"node_id": first}).value["cached"])
-            del session.evaluator.null_control
-            with self.assertRaises(ToolError) as missing:
-                NullControlTool(session.backtest, max_calls=1).invoke({"node_id": second})
-            self.assertIn("not available", str(missing.exception))
 
     def test_a_failed_null_control_is_an_error_that_still_costs_a_call(self) -> None:
         with TemporaryDirectory() as tmp:

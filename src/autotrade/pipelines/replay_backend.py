@@ -1,9 +1,7 @@
-"""What both evaluation backends share: the strategy replay itself, the
-checks a request passes before it replays, the summary a finished replay
-returns, and the seed of every random baseline.
-
-The backends (``local_backend``, ``pit_backend``) build on this module and
-never on the experiment orchestration (``experiment``).
+"""What the evaluation backend (``pit_backend``) is built on: the strategy
+replay itself, the checks a request passes before it replays, the summary a
+finished replay returns, and the seed of every random baseline. Nothing here
+reads the experiment orchestration (``experiment``).
 """
 
 from __future__ import annotations
@@ -74,7 +72,7 @@ class DailyStrategyPipeline:
         """``corporate_actions`` is the replay slot's ex-date table; the Broker
         credits its cash dividends on the ex-date (the share leg comes from the
         daily frame's ``pre_close``). The PIT backend always passes it; None is
-        only for the local ``daily`` development backend and unit tests.
+        only for unit tests.
         ``delistings`` is the release's delisting table, which a profile with
         the delisting rules requires (``broker.BrokerProfile``)."""
 

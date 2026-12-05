@@ -19,8 +19,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pandas as pd
-
 from autotrade.agent.compact import (
     ContextCompactionConfig,
     compaction_summary_message,
@@ -117,7 +115,6 @@ from .calendar import (
     Slot,
     anchor_before,
     months_before,
-    yyyymmdd,
 )
 from .config import (
     DEFAULT_MAX_API_SPEND_USD,
@@ -1272,44 +1269,12 @@ class LLMResearchDeveloper:
         the end of the research years) as its ``/mnt/snapshot`` for the whole
         session, over whatever an earlier attempt left there."""
 
-        snapshot = request.snapshot
-        source = Path(snapshot.decision_ref).resolve(strict=True)
-        target = local.paths.current_snapshot
-        end = yyyymmdd(request.decision_time)
-        start = months_before(end, request.window_months)
-        if source.is_dir():
-            local.bind_snapshot_view(source)
-        elif source.is_file():
-            frame_between = getattr(self.evaluator, "frame_between", None)
-            if not callable(frame_between):
-                raise TypeError(
-                    "file-backed snapshot requires an evaluator with frame_between"
-                )
-            visible = frame_between(start, end)
-            if not isinstance(visible, pd.DataFrame) or visible.empty:
-                raise ValueError(f"Agent daily view is empty for {start}..{end}")
-            rmtree_keeping_file_modes(target)
-            target.mkdir(parents=True)
-            visible.to_parquet(target / "daily.parquet", index=False)
-            write_json_atomic(
-                target / "manifest.json",
-                {
-                    "snapshot_id": snapshot.snapshot_id,
-                    "kind": "local_daily",
-                    "period_start": yyyymmdd(start),
-                    "period_end": yyyymmdd(end),
-                },
-            )
-            chmod_tree(target, file_mode=0o444, dir_mode=0o555)
-        else:  # pragma: no cover - resolve(strict=True) already rejects this
-            raise ValueError(
-                f"snapshot decision_ref is neither a file nor directory: {source}"
-            )
+        local.bind_snapshot_view(Path(request.snapshot.decision_ref).resolve(strict=True))
         install_agent_data_contract(
             local.paths,
             kind=SessionKind.RESEARCH,
             session_ref=self.ref_store.get_or_create("session", request.session_key),
-            views={"snapshot": (target, "/mnt/snapshot")},
+            views={"snapshot": (local.paths.current_snapshot, "/mnt/snapshot")},
         )
 
     def _write_session_facts(

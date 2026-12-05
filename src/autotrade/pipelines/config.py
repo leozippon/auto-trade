@@ -21,6 +21,7 @@ from autotrade.environment.data.contracts import (
     DEFAULT_BENCHMARK_INDEX,
     benchmark_index_label,
 )
+from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.replay.null_control import BASELINE_DRAWS
 from autotrade.environment.replay.stats import TRADING_DAYS_PER_YEAR
 from autotrade.environment.sandbox import SandboxConfig
@@ -722,6 +723,12 @@ FORWARD_PHASE = "heldout"
 
 
 class SnapshotProvider(Protocol):
+    """The views an experiment replays and reads
+    (``pit_backend.ResearchPITSnapshotProvider``). ``config`` is the snapshot
+    configuration every view is built under."""
+
+    config: SnapshotConfig
+
     def prepare(
         self,
         *,
@@ -903,7 +910,8 @@ class EvaluationResult:
 
 
 class EvaluationBackend(Protocol):
-    """A replay backend (``LocalDailyEvaluationBackend``, ``PITDailyEvaluationBackend``).
+    """The replay backend (``pit_backend.PITDailyEvaluationBackend``): everything
+    the pipeline and a session's tools ask of it.
 
     ``sandbox`` is the strategy container every replay runs in. ``max_days``,
     ``start_day`` and ``end_day`` truncate a replay (``calendar.replay_window``).
@@ -919,6 +927,23 @@ class EvaluationBackend(Protocol):
         start_day: str | None = None,
         end_day: str | None = None,
     ) -> EvaluationResult: ...
+
+    def require_prebuilt_asof_state(self, request: EvaluationRequest) -> None:
+        """Refuse (``RuntimeError``) a replay whose first slot has no prebuilt
+        as-of state: what a replay of the validation span opens on."""
+
+    def null_control(
+        self,
+        result_path: str | Path,
+        *,
+        start: str,
+        end: str,
+        profile: BrokerProfile,
+        schedule: StrategySchedule,
+        seed: int,
+        step: tuple[str, str] | None = None,
+    ) -> dict[str, object]:
+        """The random-portfolio null control of one completed evaluation."""
 
 
 @dataclass(frozen=True)

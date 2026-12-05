@@ -28,7 +28,6 @@ from autotrade.environment.broker import BrokerProfile, DailyBroker
 from autotrade.environment.data.snapshot import SnapshotConfig
 from autotrade.environment.delisting import ANNOUNCED, Delisting, DelistingTable
 from autotrade.environment.executor import TrustedStrategyExecutor
-from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.replay import null_control, run_daily_replay
 from autotrade.environment.replay.engine import StrategyDataView
 from autotrade.environment.replay.market import DailyMarketData
@@ -46,6 +45,7 @@ from autotrade.paper.pit import book_data_factory
 from autotrade.paper.verdict import paper_reading
 from autotrade.pipelines import worker
 from autotrade.pipelines.ledger import ExperimentLedger
+from tests.unit.support.llm_fixture import ScriptedLLM
 from tests.unit.support.paper_book_fixture import _registered_book
 from tests.unit.support.paper_reconcile_fixture import PROFILE as RECONCILE_PROFILE
 from tests.unit.support.paper_reconcile_fixture import SESSIONS as RECONCILE_SESSIONS
@@ -540,7 +540,9 @@ def test_a_paper_book_journals_the_settlement_as_the_execution_it_is(tmp_path):
 # ---------------------------------------------------------------- the worker
 
 
-def test_the_worker_reads_the_table_from_the_pinned_release_only_under_the_rules(tmp_path):
+def test_the_worker_reads_the_table_from_the_pinned_release_only_under_the_rules(tmp_path, monkeypatch):
+    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
+
     def evaluator(root, **params):
         repo, experiment = make_experiment(root, **params)
         raw = repo / "data" / "raw"
@@ -561,7 +563,7 @@ def test_the_worker_reads_the_table_from_the_pinned_release_only_under_the_rules
             options,
             ledger=ExperimentLedger(options.experiment.ledger_path),
             store=FilesystemArtifactStore(experiment / "artifacts" / "strategy"),
-            ref_store=AgentRefStore(experiment),
+            llm=ScriptedLLM([]),
         )
         return options.experiment.broker_profile, build.pipeline.evaluator
 

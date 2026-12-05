@@ -39,6 +39,7 @@ from autotrade.pipelines.validation_record import (
     candidate_changes,
     step_entry,
 )
+from tests.unit.support.pipeline_fixture import CannedBackend
 from tests.unit.support.validate_session_fixture import _Session, _strategy
 
 DATE = re.compile(r"(?<![\d.])(20\d{6})(?!\d)")
@@ -48,7 +49,7 @@ def _seeded(seed: int) -> str:
     return f"SEED_BASE = {seed}\n\n\n{_strategy('1')}"
 
 
-class _WindowEvaluator:
+class _WindowEvaluator(CannedBackend):
     """A deterministic replay over the request's window.
 
     Every day's returns are a function of the candidate's bytes and the day

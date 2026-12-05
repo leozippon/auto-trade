@@ -405,7 +405,7 @@ def test_budgets_come_from_one_source_each():
     # WebUI defaults read the pipeline dataclass.
     assert experiment_default("strategy_fit_timeout_seconds") == executor.fit_timeout_seconds
     strategy_config = strategy_sandbox_from_spec(
-        None, fit_timeout_seconds=experiment_default("strategy_fit_timeout_seconds")
+        SandboxSpec(gpu=None), fit_timeout_seconds=experiment_default("strategy_fit_timeout_seconds")
     )
     assert strategy_config == executor
     for name in ("max_research_minutes", "max_llm_calls", "max_null_controls", "max_api_spend_usd"):

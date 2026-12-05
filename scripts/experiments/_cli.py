@@ -355,9 +355,7 @@ def _build_worker_params(
         "experiments_root": _relative(repo_root, args.experiments_root),
         "work_root": _relative(repo_root, args.work_root),
         "strategy_path": _relative(repo_root, args.strategy_path),
-        "data_backend": "pit",
         "execution_mode": "trusted" if getattr(args, "local_dev", False) else "sandbox",
-        "developer_mode": "llm",
         "raw_dir": _relative(repo_root, args.raw_dir),
         "fundamental_events_root": _relative(repo_root, args.fundamental_events_root),
         "fundamental_events_status": _relative(
@@ -448,7 +446,7 @@ def build_worker_options(
     write_json_atomic(experiment_dir / "hitl" / "params.json", params)
     options = load_worker_options(experiment_dir, repo_root=repo_root)
     spec = options.agent_sandbox
-    if spec is None or spec.gpu != GpuMode.AUTO:
+    if spec.gpu != GpuMode.AUTO:
         return options
     devices = select_gpus(
         experiment_dir.parent, spec.gpu_count, require_name=spec.gpu_name_filter

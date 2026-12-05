@@ -2545,11 +2545,9 @@ def test_no_grading_path_takes_a_default_benchmark_index() -> None:
         slot_membership,
     )
     from autotrade.pipelines.config import ResearchSessionRequest
-    from autotrade.pipelines.local_backend import LocalDailyEvaluationBackend
 
     for required in (
         PITDailyEvaluationBackend,
-        LocalDailyEvaluationBackend,
         ResearchSessionRequest,
         replay_style_analysis,
         slot_benchmark,

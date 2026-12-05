@@ -230,8 +230,6 @@ def create_book(
     params.update(dict.fromkeys(SESSION_ONLY_PARAMS, ""))
     params["initial_cash"] = initial_cash
     options = resolve_worker_options(params, experiment_dir=experiment, repo_root=repo_root, preflight=True)
-    if options.data_backend != "pit":
-        raise ValueError("Paper accounts trade on the PIT research release only")
     require_audited_fundamentals(
         options.snapshot_config,
         raw_dir=options.raw_dir,
