@@ -541,14 +541,6 @@ def test_the_cost_stress_is_one_formula_for_a_row_and_a_forward_slice():
     )
 
 
-def test_the_random_baseline_return_is_what_the_random_baseline_composite_compounded_to():
-    days = _weekdays("20210701", "20210730")
-    baselines = [-0.001] * len(days)
-    sidecar = {"baseline_daily": [[day, value] for day, value in zip(days, baselines)]}
-    assert verdict.baseline_return(sidecar) == pytest.approx((1 - 0.001) ** len(days) - 1)
-    assert verdict.baseline_return({}) is None
-
-
 def _rally_book(rng, *, alpha, active_beta, days=FORWARD_DAYS):
     """A book whose selection earns ``alpha`` a year after the regression but
     holds lower-beta names than its random copies (``active_beta`` < 0) while
@@ -695,8 +687,10 @@ def test_the_holders_readings_are_the_stored_series_compounded():
         if FORWARD_START <= day <= FORWARD_END
     ]
     assert forward["plain_excess"] == pytest.approx(np.mean(active) * TRADING_DAYS_PER_YEAR, rel=1e-12)
-    # The whole-span reading of a sidecar is the baseline_return of before.
-    assert verdict.holder_readings(book)["baseline_return"] == pytest.approx(verdict.baseline_return(book))
+    # Empty bounds take the whole sidecar.
+    assert verdict.holder_readings(book)["baseline_return"] == pytest.approx(
+        compound("baseline_daily", "", "99999999"), rel=1e-12
+    )
     # A span with no stored day reads nothing rather than zero.
     assert verdict.holder_readings(book, start="20300101", end="20301231") == dict.fromkeys(raw)
 
