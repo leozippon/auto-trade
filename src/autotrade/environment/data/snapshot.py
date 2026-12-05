@@ -1166,6 +1166,7 @@ class SnapshotBuilder:
         if FIRST_SEEN_COLUMN in fundamentals.columns:
             # The Timeview's gate column: a first-seen time any dataset's rows may carry.
             dataset_columns = {dataset: [*columns, FIRST_SEEN_COLUMN] for dataset, columns in dataset_columns.items()}
+        fundamentals = _drop_foreign_fundamental_columns(fundamentals, dataset_columns)
         meta: dict[str, object] = {
             "rows": len(fundamentals),
             "datasets": list(datasets),
@@ -1828,7 +1829,8 @@ def _declare_present_inventory_columns(
     sampled raw footers has it: the PIT store keeps a column the sampled raw
     schemas do not show. The committed inventory
     names the dataset that owns the column; a column two datasets own, or none
-    does, is left unattributed, and ``units.snapshot_column_map`` refuses it.
+    does, is left unattributed, and ``units.snapshot_column_map`` refuses it
+    unless it is empty (``_drop_foreign_fundamental_columns``).
     """
     declared = {column for columns in dataset_columns.values() for column in columns}
     extra = [column for column in frame.columns if column not in declared]
@@ -1849,6 +1851,23 @@ def _declare_present_inventory_columns(
         if len(owners) == 1:
             out[owners[0]].append(column)
     return out
+
+
+def _drop_foreign_fundamental_columns(
+    frame: pd.DataFrame, dataset_columns: dict[str, list[str]]
+) -> pd.DataFrame:
+    """The frame without the columns of the datasets left out.
+
+    Every partition of the PIT store carries the union schema of all its
+    datasets, so the rows of a subset arrive with the other datasets' columns,
+    empty. An undeclared column that carries a value is not one of those: it
+    stays, and ``units.snapshot_column_map`` refuses the view.
+    """
+    declared = {column for columns in dataset_columns.values() for column in columns}
+    foreign = [
+        column for column in frame.columns if column not in declared and not frame[column].notna().any()
+    ]
+    return frame.drop(columns=foreign) if foreign else frame
 
 
 def _fundamental_dataset_columns(raw_dir: Path, datasets: tuple[str, ...]) -> dict[str, list[str]]:
