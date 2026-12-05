@@ -316,8 +316,8 @@ class ExperimentPipeline:
         starts from the budget, the compaction summary, the Validations and
         the test steps the interrupted ones left in the trace, the step tree
         and the ledger. Where those test steps already reach the end of the
-        validation years, no conversation opens: the session is ``completed``
-        with the last test's candidate (:func:`_tested_through`).
+        validation years, no conversation opens: the session ends as the
+        interrupted attempt left it (:func:`_tested_through`).
         """
 
         records = self.ledger.read()
@@ -340,10 +340,10 @@ class ExperimentPipeline:
             tests_before = tuple(test_step_records(records))
             budget_used = resume.budget_used if resume is not None else BudgetUsed()
             if len(tests_before) >= self.validation_steps().count:
-                # The last step is tested and the attempt that tested it died
-                # before this record: the session is over, and an agent
+                # The last step is recorded and the attempt that recorded it
+                # died before this record: the session is over, and an agent
                 # session could only spend its budget against a test that
-                # refuses. It completes from what the ledger recorded.
+                # refuses. It ends from what the ledger recorded.
                 session = _tested_through(
                     tests_before,
                     steps_before,
@@ -1127,6 +1127,12 @@ class ExperimentPipeline:
         )
 
 
+# The finish reason of a ``deadline`` session whose record the host completed
+# in an attempt that died before the session record: which budget ran out
+# went unrecorded with that attempt.
+HOST_COMPLETED_RECORD = "host_completed_record"
+
+
 def _tested_through(
     tests: Sequence[Mapping[str, object]],
     steps: tuple[StepResult, ...],
@@ -1134,20 +1140,26 @@ def _tested_through(
     budget_used: BudgetUsed,
     attempt: int,
 ) -> ResearchSessionResult:
-    """The session whose recorded tests already reach the end of the
-    validation years: ``completed`` with the last test's candidate and seed
-    replicates, as that test registered them, over the Validations ``steps``
-    the earlier attempts recorded. No conversation ran, so it names none and
-    leaves the skills where the ledger has them."""
+    """The session whose recorded test steps already reach the end of the
+    validation years, over the Validations ``steps`` the earlier attempts
+    recorded. Where the session's own test recorded the last step it is
+    ``completed`` with that test's candidate and seed replicates, as the test
+    registered them; where the host did, after a budget ran out
+    (:meth:`ExperimentPipeline.complete_record`), it is the ``deadline``
+    session that attempt was, with the candidate the host registered. No
+    conversation ran, so it names none and leaves the skills where the ledger
+    has them."""
 
-    candidate: Mapping[str, object] = tests[-1]["candidate"]  # type: ignore[assignment]
+    last = tests[-1]
+    candidate: Mapping[str, object] = last["candidate"]  # type: ignore[assignment]
+    hosted = last["source"] == SOURCE_HOST_COMPLETION
     return ResearchSessionResult(
         "",
         steps,
-        "completed",
+        "deadline" if hosted else "completed",
         node_id=str(candidate["step_id"]),
         seed_replicates=tuple(str(item) for item in candidate.get("seed_replicates") or ()),  # type: ignore[union-attr]
-        finish_reason=VALIDATION_PERIOD_COMPLETE,
+        finish_reason=HOST_COMPLETED_RECORD if hosted else VALIDATION_PERIOD_COMPLETE,
         budget_used=budget_used,
         attempt=attempt,
     )

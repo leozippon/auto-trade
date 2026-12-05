@@ -465,10 +465,14 @@ def _request_span(pipeline):
     return research_span(years, FULL_SPAN)
 
 
-def _record_tests(pipeline, ledger, node_id: str, *, run_id: str, through: int) -> None:
-    """Append the ``test`` steps 1..``through`` run ``run_id`` recorded on the
+def _record_tests(
+    pipeline, ledger, node_id: str, *, run_id: str, through: int, tested: int | None = None
+) -> None:
+    """Append the steps 1..``through`` run ``run_id`` recorded on the
     interrupted attempt's node: its candidate replayed from the validation
-    start, each step's entry read off that replay."""
+    start, each step's entry read off that replay. The session's own tests
+    recorded the first ``tested`` of them (all, by default) and the host's
+    completion the rest."""
 
     from autotrade.pipelines.session_resume import load_recorded_steps
 
@@ -493,7 +497,11 @@ def _record_tests(pipeline, ledger, node_id: str, *, run_id: str, through: int) 
                 replay={"start": steps.start, "end": last, "result_ref": replayed.result_ref},
                 entry=validation_record.step_entry(replay, analysis, start=first, end=last),
                 registration={"passed": True, "reasons": []},
-                source=validation_record.SOURCE_TEST,
+                source=(
+                    validation_record.SOURCE_TEST
+                    if tested is None or step <= tested
+                    else validation_record.SOURCE_HOST_COMPLETION
+                ),
             )
         )
 
@@ -617,6 +625,40 @@ def test_an_attempt_that_died_after_its_last_test_completes_without_a_session(tm
     assert {row["source"] for row in rows} == {"test"} and evaluator.count == replays
     assert (record["test_horizon"], record["steps_tested"]) == (steps.end, steps.count)
     assert research_over(ledger.read())
+
+
+def test_an_attempt_that_died_after_the_host_completed_the_record_stays_a_deadline(tmp_path: Path):
+    """A session whose budget ran out leaves its remaining steps to the host;
+    an attempt that dies after the host recorded them and before the session
+    record leaves a complete record too. The next attempt opens no
+    conversation and records the session as the ``deadline`` it was, with the
+    tested candidate, not as one whose own tests reached the last step."""
+
+    pipeline, _snapshots, evaluator, _developer, ledger = _pipeline(tmp_path, {})
+    node_id = _interrupted_attempt(pipeline, ledger, summary=None, test_replays=1, node=True)
+    steps = pipeline.validation_steps()
+    _record_tests(
+        pipeline, ledger, node_id, run_id=str(ledger.read()[0]["run_id"]), through=steps.count, tested=1
+    )
+
+    def no_session(_request):
+        raise AssertionError("a session whose record is complete opened a conversation")
+
+    pipeline.developer = no_session
+    replays = evaluator.count
+    record = pipeline.run_research_session()
+
+    assert (record["outcome"], record["finish_reason"], record["experiment_end"]) == (
+        "deadline", "host_completed_record", None,
+    )
+    assert record["conversation_id"] is None and record["attempts"] == 2
+    assert record["registered"]["source_step_id"] == node_id == record["nominated_step_id"]
+    # The host had completed the record: nothing is replayed or appended again.
+    rows = [row for row in ledger.read() if row["record_type"] == TEST_STEP_RECORD_TYPE]
+    assert [(row["step"], row["source"]) for row in rows] == [
+        (1, "test"), (2, "host_completion"), (3, "host_completion"), (4, "host_completion"),
+    ]
+    assert evaluator.count == replays and research_over(ledger.read())
 
 
 def test_an_environment_block_ends_the_attempt_and_the_third_ends_the_experiment(tmp_path: Path):

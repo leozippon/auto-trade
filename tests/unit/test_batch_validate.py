@@ -428,7 +428,6 @@ class BatchValidateRunTest(unittest.TestCase):
             self.assertTrue(result.ok)
             value = result.value
             self.assertEqual(value["parent_node_id"], branch_point)
-            self.assertEqual(value["complete_validations"], 3)
             self.assertEqual(value["failed"], 0)
             node_ids = [_node_id(row) for row in value["candidates"]]
             self.assertEqual(len(set(node_ids)), 3)
@@ -479,7 +478,8 @@ class BatchValidateRunTest(unittest.TestCase):
         result = session.call(*names)
         self.assertTrue(result.ok)
         self.assertEqual(
-            result.value["complete_validations"], BATCH_VALIDATE_MAX_CANDIDATES
+            [row["status"] for row in result.value["candidates"]],
+            ["ok"] * BATCH_VALIDATE_MAX_CANDIDATES,
         )
         self.assertEqual(session.evaluator.peak, width)
         self.assertEqual(
@@ -562,7 +562,6 @@ class BatchValidateRunTest(unittest.TestCase):
             # description promises a failed candidate leaves behind.
             self.assertNotIn("node_id", rows["bad"])
             self.assertNotIn("result_ref", rows["bad"])
-            self.assertEqual(result.value["complete_validations"], 2)
             self.assertEqual(result.value["failed"], 1)
             # A failed attempt is recorded as a dead end and never becomes a
             # parent, and the strategy's own exception still cost its
@@ -1080,7 +1079,6 @@ class BatchValidateRunTest(unittest.TestCase):
                     "batch_id",
                     "validates_in_step",
                     "validates_per_step",
-                    "complete_validations",
                     "span",
                     "threshold",
                     "benchmark",
@@ -1341,7 +1339,7 @@ class BatchValidateContractTest(unittest.TestCase):
 
         limits = (
             (ValidateTool.spec, 2_500),
-            (TestTool.spec, 1_575),
+            (TestTool.spec, 1_675),
             (SmokeBacktestTool.spec, 900),
             (NullControlTool(SimpleNamespace(), max_calls=12).spec, 700),  # type: ignore[arg-type]
             (ModificationCheckTool.spec, 212),
@@ -1390,7 +1388,7 @@ class BatchTemplateFilesTest(unittest.TestCase):
             session.candidate("a", _strategy("1"))
             session.candidate("b", _strategy("22"))
             value = session.call("a", "b").value
-            self.assertEqual(value["complete_validations"], 2)
+            self.assertEqual(value["failed"], 0)
             for row in value["candidates"]:
                 snapshot = session.tree.node_output_dir(_node_id(row))
                 self.assertEqual(
@@ -1419,7 +1417,7 @@ class BatchTemplateFilesTest(unittest.TestCase):
             session.candidate("a", _strategy("1"))
             session.candidate("b", _strategy("22"))
             value = session.call("a", "b").value
-            self.assertEqual(value["complete_validations"], 2)
+            self.assertEqual(value["failed"], 0)
             # Candidates are supplied the seeded copy, not the edited template.
             self.assertEqual(
                 (session.workspace_root / "candidates" / "a" / "README.md").read_text(

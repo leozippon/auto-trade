@@ -139,11 +139,6 @@ def _public_error_text(exc: Exception) -> str:
     return redact_host_paths(safe_error_summary(exc))
 
 
-def _public_validation_error(exc: Exception) -> str:
-    """Agent-visible Validation failure: type, actionable reason, no host leaks."""
-    return f"daily Validation failed: {_public_error_text(exc)}"
-
-
 # A strategy directory a replay tool takes: ``output`` itself -- the working
 # copy as it stands -- or a workspace directory laid out like it, such as
 # ``candidates/<name>``. The other workspace roots are the working copy's own
@@ -286,7 +281,9 @@ class SmokeBacktestTool(SessionTimeBudgetAware):
             "additionalProperties": False,
         },
         mutating=True,
-        example={"days": 2, "start": "20241008", "path": "candidates/value"},
+        # No ``start``: the spec is shared by every experiment, and a date is
+        # inside the research period of only some of them.
+        example={"days": 2, "path": "candidates/value"},
     )
 
     def __init__(
@@ -1529,6 +1526,53 @@ def replay_legs(
     return [outcomes[index] for index in range(len(requests))]
 
 
+def leg_row(
+    replayed: _Replayed,
+    *,
+    period: bool,
+    experiment_dir: Path,
+    sharers: Sequence[str] = (),
+    **identity: object,
+) -> dict[str, object]:
+    """How one replay went, as the session reads it: ``status``, of a failure
+    its ``cause`` and ``error``, and the replay's ``wall_seconds`` and
+    ``resources``.
+
+    The one home of the rule that a replay over the validation ``period``
+    shows the session what a test shows and no more. There the strategy runs
+    on days the record may not have taken, and whatever it shapes could carry
+    them out. So a failure reads as its class alone
+    (:func:`validation_period_failure`), without how long it ran, which would
+    date it, and the host keeps the rest under ``identity``
+    (:func:`record_validation_period_failure`); a completed replay reports no
+    container readings. A replay of the research years reports its error as
+    it is, with the ``sharers`` of its card when the card ran out
+    (:func:`_shared_gpu_note`), and its telemetry either way: a failed one's
+    comes off the exception, measured in the container it ran in.
+    """
+
+    error = replayed.error
+    if error is None:
+        assert replayed.evaluation is not None  # a replay holds one of the two
+        row: dict[str, object] = {"status": "ok", "wall_seconds": round(replayed.seconds, 1)}
+        if not period:
+            row.update(resource_reading(replayed.evaluation.summary.get("resources")))
+        return row
+    row = {"status": "failed", "cause": _failure_cause(error)}
+    if period:
+        record_validation_period_failure(experiment_dir, error, **identity)
+        return {**row, "error": validation_period_failure(error)}
+    text = _public_error_text(error)
+    if sharers and caused_by(error, GpuMemoryContention):
+        text += _shared_gpu_note(sharers)
+    return {
+        **row,
+        "error": text,
+        "wall_seconds": round(replayed.seconds, 1),
+        **resource_reading(strategy_resources_of(error)),
+    }
+
+
 # A validate row's keys in the order the Agent reads them; a failed row has
 # name, control, status, cause, error, wall_seconds and resources (a revealed
 # one the first five, its error a fixed sentence). A completed row names its
@@ -1807,17 +1851,27 @@ class ValidateTool(SessionTimeBudgetAware):
             for index, (candidate, check, revision, result_name, replayed) in enumerate(
                 zip(candidates, checks, revisions, result_names, outcomes, strict=True)
             ):
-                evaluation, error = replayed.evaluation, replayed.error
                 # Every candidate — recorded or dead end — hangs off the node
                 # the batch started at, never off the sibling before it.
                 self.backtest.tree.set_position(parent_node_id)
                 row: dict[str, object] = {
                     "name": candidate.name,
                     "control": candidate.control,
+                    **leg_row(
+                        replayed,
+                        period=revealed is not None,
+                        experiment_dir=self.backtest.experiment_dir,
+                        sharers=[
+                            candidates[other].name
+                            for other, sibling in enumerate(outcomes)
+                            if other != index and sibling.shares_card_with(replayed)
+                        ],
+                        tool="validate",
+                        span=span.label,
+                        candidate=candidate.name,
+                        batch_id=batch_id,
+                    ),
                 }
-                if evaluation is not None or revealed is None:
-                    # How long a failed revealed replay ran would date its failure.
-                    row["wall_seconds"] = round(replayed.seconds, 1)
                 metadata = {
                     "batch_id": batch_id,
                     "candidate": candidate.name,
@@ -1826,28 +1880,14 @@ class ValidateTool(SessionTimeBudgetAware):
                     "source_path": candidate.path,
                     "span": span.label,
                 }
-                if evaluation is None and revealed is not None:
-                    assert error is not None  # a replay holds one of the two
-                    row.update(self._record_failure(result_name, error, metadata, validation_period=True))
-                elif evaluation is None:
-                    assert error is not None  # a replay holds one of the two
-                    shared = (
-                        [
-                            candidates[other].name
-                            for other, sibling in enumerate(outcomes)
-                            if other != index and sibling.shares_card_with(replayed)
-                        ]
-                        if caused_by(error, GpuMemoryContention)
-                        else []
-                    )
-                    row.update(
-                        self._record_failure(result_name, error, metadata, shared_gpu=shared)
-                    )
+                if replayed.evaluation is None:
+                    row["error"] = f"daily Validation failed: {row['error']}"
+                    self._record_failure(result_name, row, metadata)
                 else:
                     row.update(
                         self._record_success(
                             revision,
-                            evaluation,
+                            replayed.evaluation,
                             result_name=result_name,
                             # commit_revision verified the revision holds these bytes.
                             fingerprint=str(check["fingerprint"]),
@@ -1902,7 +1942,6 @@ class ValidateTool(SessionTimeBudgetAware):
                 **({"parent_node_id": parent_node_id} if parent_node_id else {}),
                 "validates_in_step": self.backtest.validates_in_interval,
                 "validates_per_step": self.backtest.validates_per_step,
-                "complete_validations": len(recorded),
                 "span": {
                     "label": span.label,
                     "start": span.start,
@@ -2190,7 +2229,6 @@ class ValidateTool(SessionTimeBudgetAware):
             }
         )
         row: dict[str, object] = {
-            "status": "ok",
             # The batch's later siblings take later result names, so a handle
             # unambiguous now stays so for the rest of the batch. The full id
             # only where another node shares the handle: result_ref and the
@@ -2202,8 +2240,8 @@ class ValidateTool(SessionTimeBudgetAware):
             **({"same_bytes_as": self.backtest.named(repeated)} if repeated else {}),
         }
         if validation_period:
-            # What a test returns of its replay and no more: no record, and
-            # no container readings, which are the strategy's to shape.
+            # The node keeps no record of the replay
+            # (:meth:`SessionValidations.record_validation`): none to name.
             return row
         public_result_ref = f"{node_id}/{VALIDATION_RESULT_ATTACHMENT}"
         if not (self.backtest.tree.root / public_result_ref).is_file():
@@ -2211,43 +2249,20 @@ class ValidateTool(SessionTimeBudgetAware):
                 "Validation result attachment is missing for the recorded step: "
                 f"{public_result_ref}"
             )
-        return {
-            **row,
-            **resource_reading(evaluation.summary.get("resources")),
-            # The node's directory under the ``steps`` root; its
-            # active_daily.csv sits beside the record.
-            "result_ref": public_result_ref,
-        }
+        # The node's directory under the ``steps`` root; its active_daily.csv
+        # sits beside the record.
+        return {**row, "result_ref": public_result_ref}
 
     def _record_failure(
         self,
         result_name: str,
-        error: Exception,
+        row: Mapping[str, object],
         batch_metadata: Mapping[str, object],
-        *,
-        shared_gpu: Sequence[str] = (),
-        validation_period: bool = False,
-    ) -> dict[str, object]:
-        """Record one failed candidate. Over the ``validation_period`` the
-        session reads its fixed sentence alone (:func:`validation_period_failure`)
-        and the host keeps the rest."""
+    ) -> None:
+        """Record one failed candidate as a dead end of the tree and in the
+        manifest, with the ``cause`` and the ``error`` its ``row`` reads."""
 
-        if validation_period:
-            public_error = f"daily Validation failed: {validation_period_failure(error)}"
-            record_validation_period_failure(
-                self.backtest.experiment_dir,
-                error,
-                tool="validate",
-                span=batch_metadata["span"],
-                candidate=batch_metadata["candidate"],
-                batch_id=batch_metadata["batch_id"],
-            )
-        else:
-            public_error = _public_validation_error(error)
-        if shared_gpu:
-            # The dead-end node and the manifest keep the note with the error.
-            public_error += _shared_gpu_note(shared_gpu)
-        cause = _failure_cause(error)
+        cause, public_error = str(row["cause"]), str(row["error"])
         request = self.backtest.request
         metadata = {
             **batch_metadata,
@@ -2276,18 +2291,6 @@ class ValidateTool(SessionTimeBudgetAware):
                 "error": public_error,
             }
         )
-        row: dict[str, object] = {
-            "status": "failed",
-            "cause": cause,
-            "error": public_error,
-        }
-        if not validation_period:
-            # The failed row's telemetry comes off the exception — there is no
-            # result to carry it — and lands where a successful row keeps its own:
-            # a fit that ran out of clock or a card that was taken says so here,
-            # measured in the container it actually ran in.
-            row.update(resource_reading(strategy_resources_of(error)))
-        return row
 
     # ---- readings ----
 
@@ -2344,24 +2347,19 @@ class ValidateTool(SessionTimeBudgetAware):
             end_day=backtest.steps_plan.horizon_after(tested),  # type: ignore[arg-type]
         )
         for (row, _step), replayed in zip(recorded, outcomes, strict=True):
-            if replayed.evaluation is not None:
-                row["revealed"] = self._reading(replayed.evaluation, span, tested)
-                continue
-            error = replayed.error
-            assert error is not None  # a replay holds one of the two
-            record_validation_period_failure(
-                backtest.experiment_dir,
-                error,
-                tool="validate",
-                span=span.label,
-                candidate=row["name"],
-                batch_id=batch_id,
+            row["revealed"] = (
+                self._reading(replayed.evaluation, span, tested)
+                if replayed.evaluation is not None
+                else leg_row(
+                    replayed,
+                    period=True,
+                    experiment_dir=backtest.experiment_dir,
+                    tool="validate",
+                    span=span.label,
+                    candidate=row["name"],
+                    batch_id=batch_id,
+                )
             )
-            row["revealed"] = {
-                "status": "failed",
-                "cause": _failure_cause(error),
-                "error": validation_period_failure(error),
-            }
 
 
 TEST_DESCRIPTION = (
@@ -2386,7 +2384,9 @@ TEST_DESCRIPTION = (
     "is deterministic, so a difference is the strategy's. "
     "record is authoritative, as recorded. significance reads the record as "
     "acceptance_rules.significance defines; significant: "
-    "residual_information_ratio >= threshold and excess > 0."
+    "residual_information_ratio >= threshold and excess > 0. "
+    "budget (also on a validate result): each session budget's used_fraction "
+    "and what is left."
 )
 
 
@@ -2521,15 +2521,14 @@ class TestTool(SessionTimeBudgetAware):
             failed = _failed_leg(outcomes)
             if failed is not None:
                 index, exc = failed
-                cause = _failure_cause(exc)
                 # The step is not recorded, so the session reads the failure's
                 # class alone (the reason, also read by a resumed attempt,
                 # included) and the host keeps its detail.
-                record_validation_period_failure(
-                    backtest.experiment_dir, exc, tool="test", step=step, candidate=node_id,
-                    leg=legs[index].step_id,
+                failed_row = leg_row(
+                    outcomes[index], period=True, experiment_dir=backtest.experiment_dir,
+                    tool="test", step=step, candidate=node_id, leg=legs[index].step_id,
                 )
-                failure = validation_period_failure(exc)
+                cause, failure = failed_row["cause"], failed_row["error"]
                 if cause == BATCH_FAILURE_ENVIRONMENT:
                     self._environment_failed += 1
                     if self._environment_failed >= ENVIRONMENT_BLOCKED_BATCHES:
@@ -2590,6 +2589,15 @@ class TestTool(SessionTimeBudgetAware):
                         "entry": step_entry(leg_replay, leg_analysis, start=window[0], end=window[1]),
                     }
                 )
+            # A replicate registers on its bytes, one seed line from the
+            # candidate's; one whose book repeats the candidate's on every
+            # day of this replay is no other draw of the strategy.
+            book = series_pairs(analysis.get("strategy_daily"))
+            identical = [
+                name
+                for name, read in zip(names, analyses[1:], strict=True)
+                if read is not None and series_pairs(read.get("strategy_daily")) == book
+            ]
             # Every completed leg an earlier test replayed with the same
             # bytes, beside that replay: a reading, not a condition.
             compared = [
@@ -2659,6 +2667,7 @@ class TestTool(SessionTimeBudgetAware):
             "replay": {"start": steps.start, "end": test_horizon, "wall_seconds": round(time.perf_counter() - started, 1)},
             "whole_replay": {"active": active, "book": book_reading(analysis, evaluation.summary, detail=True)},
             "candidate_by_step": by_step,
+            **({"seed_replicates_identical_to_candidate": identical} if identical else {}),
             **(
                 {
                     "reproduction": [

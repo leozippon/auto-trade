@@ -19,6 +19,7 @@ import pytest
 
 from autotrade.common.records import write_json_atomic
 from autotrade.environment.executor import (
+    GpuMemoryContention,
     StrategyExecutionError,
     StrategyRaised,
     StrategyTimedOut,
@@ -65,6 +66,8 @@ class _WindowEvaluator:
         self.raise_for = raise_for or {}
         self.validation_raise_for: dict[str, Exception] = {}
         self.drift: dict[str, str] = {}
+        # A strategy that ignores its seed line: every seed replays one book.
+        self.seedless = False
         self.requests: list[tuple[str, str, str | None]] = []
         # Each replay's source, card and (inference, fit) clocks as it ran.
         self.legs: list[tuple[str, tuple[int, ...] | None, tuple[float, float]]] = []
@@ -78,7 +81,8 @@ class _WindowEvaluator:
         for marker, error in {**self.raise_for, **(self.validation_raise_for if end_day else {})}.items():
             if marker in source:
                 raise error
-        seed = int(hashlib.sha256(source.encode()).hexdigest()[:8], 16)
+        drawn = source.partition("\n")[2] if self.seedless and source.startswith("SEED_BASE") else source
+        seed = int(hashlib.sha256(drawn.encode()).hexdigest()[:8], 16)
         end = min(request.end, end_day) if end_day else request.end
         days = [day.strftime("%Y%m%d") for day in pd.bdate_range(request.start, end)]
         rows = []
@@ -555,6 +559,12 @@ def test_a_failed_revealed_validation_tells_the_session_its_class_alone() -> Non
             ("validate", "revealed:1", "e", "environment"),
         ]
         assert all("LEAKMARK 918273645.5 on 20250815" in row["error"] for row in kept)
+        # Nor does a card that ran out name the siblings that shared it: the
+        # note would say what the class does not.
+        contended = session_tools._Replayed(None, GpuMemoryContention("CUDA out of memory"), 0.0, 1.0, 0)
+        assert session_tools.leg_row(
+            contended, period=True, experiment_dir=harness.backtest.experiment_dir, sharers=["s"], tool="validate"
+        ) == {"status": "failed", "cause": "environment", "error": "the host failed the replay"}
 
 
 def test_a_revealed_node_carries_what_a_test_returns() -> None:
@@ -566,16 +576,25 @@ def test_a_revealed_node_carries_what_a_test_returns() -> None:
     with TemporaryDirectory() as tmp:
         harness = _Harness(Path(tmp))
         harness.test.invoke({"candidate": harness.node("a", "1")})
+        replay = harness.evaluator.evaluate
+
+        def measured(request, **kwargs):
+            # A replay that read its container, as a real one does.
+            result = replay(request, **kwargs)
+            return EvaluationResult({**result.summary, "resources": {"peak_memory_bytes": 918273645}}, result.result_ref)
+
+        harness.evaluator.evaluate = measured
         [row] = harness.session.call("a", span="revealed").value["candidates"]
         assert "result_ref" not in row and "resources" not in row
         node_id = harness.node_of(row)
         [node] = [item for item in harness.backtest.tree.nodes() if item["node_id"] == node_id]
         assert node["attachments"] == {} and not (harness.backtest.tree.root / node_id / "validation").exists()
         assert node["metrics"] and all(not isinstance(value, (dict, list)) for value in node["metrics"].values())
-        readable = _agent_readable(harness)
+        readable = _agent_readable(harness, row)
         # The revealed window is the first step: no day strictly inside it is
-        # anywhere the session reads.
+        # anywhere the session reads, nor is the container reading.
         assert [day for day in DATE.findall(readable) if "20250701" < day < "20250930"] == []
+        assert "918273645" not in readable
         assert Path(harness.backtest.steps[-1].validation.result_ref).is_file()
 
 
@@ -723,6 +742,22 @@ def test_the_readings_over_the_tested_steps_replay_after_the_research_replays_at
         legs.clear()
         assert harness.session.call("z").ok
         assert legs == [(_strategy("23"), None, base)] * 2
+
+
+def test_a_seed_replicate_whose_book_repeats_the_candidate_is_named_in_the_test_result() -> None:
+    """A replicate registers on its bytes, one seed line from the candidate's,
+    whatever the seed does. One whose book repeats the candidate's on every
+    day of the test's replay is no other draw of the strategy: the result
+    names it, and names none while the replicates differ."""
+
+    with TemporaryDirectory() as tmp:
+        harness = _Harness(Path(tmp))
+        nominee, second = (harness.seeded(name, seed) for name, seed in (("a", 1000), ("b", 2000)))
+        call = {"candidate": nominee, "seed_replicates": [second]}
+        assert "seed_replicates_identical_to_candidate" not in harness.test.invoke(call).value
+        harness.evaluator.seedless = True
+        value = harness.test.invoke(call).value
+        assert value["seed_replicates_identical_to_candidate"] == harness.backtest.named([second])
 
 
 def test_seed_replicates_are_replayed_beside_the_candidate_and_read_step_by_step() -> None:

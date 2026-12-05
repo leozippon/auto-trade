@@ -4,7 +4,13 @@ What must hold. A pack mounts into a research session, which never sees Forward
 or Held-out results, so no file a pack's authors wrote quotes a reading after
 the research period. A paper pack (one with a payload manifest) names where
 each paper came from -- a repository at an exact commit, a licence -- and no
-paper whose financial evaluation data runs past the data a session may see.
+paper whose financial evaluation data runs past the validation years: none
+was evaluated on the Forward or Held-out months.
+
+What is not checked. A session's own data ends with its research years, before
+the validation years its tests reveal, so a paper's evaluation data may cover
+the validation years. That overlap is accepted (PROJECT_LOG_2026-11-21), not
+excluded here.
 """
 
 from __future__ import annotations
@@ -35,11 +41,14 @@ def test_no_pack_cites_a_reading_after_the_research_period(pack: Path) -> None:
 
 
 @pytest.mark.parametrize("pack", PAPER_PACKS, ids=lambda path: path.name)
-def test_a_paper_pack_names_its_sources_and_no_data_after_the_research_period(pack: Path) -> None:
+def test_a_paper_pack_names_its_sources_and_no_paper_data_past_the_validation_years(pack: Path) -> None:
     """read_sources refuses an entry without its fields, a 40-hex commit for a
-    named repository or a licence; the research end is the console's default
-    geometry, which every round sends unless it names another."""
-    research_end = date.fromisoformat(DEFAULT_RESEARCH_GEOMETRY.research_end)
+    named repository or a licence. The bound is the last validation year's end
+    in the console's default geometry (its ``research_end``), which every
+    round sends unless it names another: later than the end of a session's
+    research years, so this keeps a paper's data out of Forward and Held-out,
+    not out of the validation years."""
+    validation_end = date.fromisoformat(DEFAULT_RESEARCH_GEOMETRY.research_end)
     for entry in read_sources(pack):
         if entry["data_end"] is not None:
-            assert date.fromisoformat(str(entry["data_end"])) <= research_end, (pack.name, entry["slug"])
+            assert date.fromisoformat(str(entry["data_end"])) <= validation_end, (pack.name, entry["slug"])

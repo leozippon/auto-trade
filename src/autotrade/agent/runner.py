@@ -157,6 +157,10 @@ _VALIDATION_TOOLS = frozenset({"validate"})
 # writer barrier: the null control is a multi-minute host replay of a recorded
 # result, dispatched in order and never beside a child still writing.
 _WRITER_BARRIER_TOOLS = _VALIDATION_TOOLS | frozenset({"run_null_control"})
+# The results that also state where the session's budgets stand: on them the
+# session decides whether to research on or to test, and between two notices
+# it otherwise guesses its use (one took 2 hours of inference time for 60-70).
+_BUDGET_READING_TOOLS = _VALIDATION_TOOLS | _TERMINAL_TOOLS
 _SESSION_TOOLS = frozenset(
     {
         "validate",
@@ -728,6 +732,10 @@ class AgentSessionRunner:
                 else:
                     apply_point = INBOX_SAFE_AFTER_TOOLS_BEFORE_LLM
             for call, record in results:
+                if call.name in _BUDGET_READING_TOOLS and record.get("ok") is True:
+                    record["value"]["budget"] = self._budget_reading(  # type: ignore[index]
+                        time_budget.remaining(), budget_total
+                    )
                 messages.append(tool_message(call.id, record))
                 traced_arguments = dict(call.arguments)
                 if call.name == "agent":
@@ -817,6 +825,19 @@ class AgentSessionRunner:
                 )
             )
         return levels
+
+    def _budget_reading(self, remaining: float, total: float) -> dict[str, object]:
+        """Where each session budget stands as a ``validate`` or ``test``
+        result carries it: its used fraction and what is left of it, the two
+        figures of its notice (:meth:`_budget_levels`)."""
+
+        return {
+            level.budget: {
+                "used_fraction": round(level.used, 4),
+                _BUDGET_REMAINING_KEYS[level.budget]: level.left,
+            }
+            for level in self._budget_levels(remaining, total)
+        }
 
     def _wrap_up_if_due(
         self,
