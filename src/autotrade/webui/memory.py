@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from autotrade.common.records import read_json_object
-from autotrade.environment.runtime import chmod_tree
+from autotrade.environment.runtime import HOST_RUN_MANIFEST_NAME, chmod_tree
 from autotrade.pipelines.hitl_state import HITL_DIR_NAME, PARAMS_NAME
 from autotrade.pipelines.skills import (
     CURATED_MEMORY_SOURCE,
@@ -45,11 +45,6 @@ from autotrade.pipelines.skills import (
 
 from .registry import experiment_directories, resolve_experiment_dir
 
-# The sandbox writes the full host-side manifest beside the Agent-visible one
-# when a run's artifacts are collected (environment/runtime.py,
-# environment/sandbox.py). It is the only per-session record of what was
-# actually mounted, and it keeps the raw session identity this projection needs.
-HOST_RUN_MANIFEST_NAME = "host_run_manifest.json"
 # Errors reach the browser as a category plus a stable phrase: the underlying
 # exceptions embed absolute ledger and library paths in their messages.
 _UNREADABLE_LIBRARY = "curated memory library is unreadable"

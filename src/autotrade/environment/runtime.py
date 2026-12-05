@@ -73,6 +73,9 @@ ARTIFACT_TOP_LEVEL = (
     "steps",
     "logs",
 )
+# The host-only full run manifest, written under the sandbox's runtime dir and
+# collected beside the Agent-visible one into the experiment's run artifacts.
+HOST_RUN_MANIFEST_NAME = "host_run_manifest.json"
 # Python bytecode-cache dirs/suffixes that are never experiment artifacts. Single
 # source for both the artifact-collection ignore list (sandbox._COLLECT_IGNORE, which
 # adds VCS/venv/tooling dirs on top) and the formal-file runtime-cache predicate
@@ -168,7 +171,7 @@ class SandboxPaths:
     @property
     def host_run_manifest(self) -> Path:
         """Host-only full manifest used for audit; never mounted to Agent."""
-        return self.runtime / "host_run_manifest.json"
+        return self.runtime / HOST_RUN_MANIFEST_NAME
 
     @property
     def seed_record(self) -> Path:
@@ -378,8 +381,8 @@ class RunManifest:
 
 def _default_host_manifest_path(public_path: Path) -> Path:
     if public_path.parent.name == "artifacts":
-        return public_path.parent.parent / "runtime" / "host_run_manifest.json"
-    return public_path.with_name("host_run_manifest.json")
+        return public_path.parent.parent / "runtime" / HOST_RUN_MANIFEST_NAME
+    return public_path.with_name(HOST_RUN_MANIFEST_NAME)
 
 
 def append_versioned_jsonl(
