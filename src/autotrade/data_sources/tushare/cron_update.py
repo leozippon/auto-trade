@@ -277,12 +277,11 @@ _CHILD_OPERATIONS: dict[str, tuple[str, list[str], tuple[tuple[str, str], ...], 
     "download_event_flow": (DOWNLOAD_SCRIPT, ["download", "--tier", "event_flow"], _WINDOW, True),
     # The job's tier is appended to the words.
     "download_tier": (DOWNLOAD_SCRIPT, ["download", "--tier"], _WINDOW, True),
-    # The share_float step of the evening ``update`` on its own, over the same
-    # window for both date paths.
+    # The share_float step of the evening ``update`` on its own.
     "share_float_complete": (
         DOWNLOAD_SCRIPT,
         ["download-share-float-complete"],
-        (("--ann-start-date", "start"), ("--ann-end-date", "end"), ("--float-start-date", "start"), ("--float-end-date", "end")),
+        (("--ann-start-date", "start"), ("--ann-end-date", "end")),
         True,
     ),
     # The minute layer on its own: its vendor quota must not be able to fail

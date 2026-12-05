@@ -24,7 +24,6 @@ from .client import TuShareClient, frame, load_token
 from .common import (
     WRITTEN_OUTCOMES,
     date_range_days,
-    load_stock_codes,
     resolve_revision_ledger,
 )
 from .io import committed_partition_intact, parquet_rows
@@ -223,9 +222,6 @@ def download_share_float_ts_code_rescue_by_date(
     raw_dir: Path,
     date_codes: dict[str, list[str]],
     *,
-    date_param: str,
-    dataset_dir: str,
-    source: str,
     force: bool,
     revision_ledger: Path | str | None = None,
 ) -> dict[str, Any]:
@@ -239,12 +235,12 @@ def download_share_float_ts_code_rescue_by_date(
     for day in sorted(date_codes):
         for code in date_codes[day]:
             task_index += 1
-            path = raw_dir / dataset_dir / f"{date_param}={day}" / f"ts_code={code}.parquet"
+            path = raw_dir / "share_float_ann_date_ts_code" / f"ann_date={day}" / f"ts_code={code}.parquet"
             result = query_share_float_to_path(
                 client,
                 path,
-                {date_param: day, "ts_code": code},
-                source,
+                {"ann_date": day, "ts_code": code},
+                "ann_date_ts_code",
                 force,
                 revision_ledger,
             )
@@ -255,11 +251,10 @@ def download_share_float_ts_code_rescue_by_date(
                 limit_hits.append({"date": day, "ts_code": code, "rows": int(result["rows"])})
             if task_index % 500 == 0:
                 print(
-                    f"share_float {source} {task_index}/{total_tasks} skipped={skipped} "
+                    f"share_float ann_date_ts_code {task_index}/{total_tasks} skipped={skipped} "
                     f"written={written} rows_seen={total_rows} limit_hits={len(limit_hits)}"
                 )
     return {
-        "date_param": date_param,
         "dates": sorted(date_codes),
         "date_candidate_counts": {date: len(codes) for date, codes in sorted(date_codes.items())},
         "no_candidate_dates": no_candidate_dates,
@@ -280,15 +275,6 @@ def unique_ordered(values: list[str]) -> list[str]:
             result.append(text)
     return result
 
-def explicit_rescue_stock_codes(args: argparse.Namespace) -> list[str]:
-    requested: list[str] = []
-    requested.extend(args.rescue_code)
-    codes_file = args.rescue_codes_file
-    if codes_file:
-        text = Path(codes_file).read_text(encoding="utf-8")
-        requested.extend(re.split(r"[\s,]+", text))
-    return unique_ordered(requested)
-
 def selected_share_float_rescue_dates(args: argparse.Namespace, ann_limit_hits: list[str]) -> tuple[list[str], list[str]]:
     explicit = unique_ordered(args.rescue_ann_date)
     auto: list[str] = []
@@ -302,12 +288,11 @@ def selected_share_float_rescue_dates(args: argparse.Namespace, ann_limit_hits: 
         skipped_auto = ann_limit_hits
     return unique_ordered(explicit + auto), skipped_auto
 
-def enforce_share_float_rescue_date_code_budget(args: argparse.Namespace, ann_date_codes: dict[str, list[str]], float_date_codes: dict[str, list[str]]) -> int:
-    estimated_calls = sum(len(codes) for codes in ann_date_codes.values()) + sum(len(codes) for codes in float_date_codes.values())
+def enforce_share_float_rescue_date_code_budget(args: argparse.Namespace, ann_date_codes: dict[str, list[str]]) -> int:
+    estimated_calls = sum(len(codes) for codes in ann_date_codes.values())
     if args.max_rescue_calls is not None and estimated_calls > args.max_rescue_calls:
         raise RuntimeError(
-            f"share_float rescue would make {estimated_calls} calls "
-            f"({len(ann_date_codes)} ann_date dates and {len(float_date_codes)} float_date dates), "
+            f"share_float rescue would make {estimated_calls} calls over {len(ann_date_codes)} ann_date dates, "
             f"exceeding --max-rescue-calls={args.max_rescue_calls}"
         )
     return estimated_calls
@@ -320,30 +305,22 @@ def read_ts_codes_from_parquet(path: Path) -> list[str]:
         return []
     return unique_ordered(df["ts_code"].dropna().astype(str).str.strip().tolist())
 
-def share_float_self_candidate_codes(raw_dir: Path, date_param: str, dates: list[str]) -> dict[str, list[str]]:
+def share_float_self_candidate_codes(raw_dir: Path, dates: list[str]) -> dict[str, list[str]]:
     """For an ann_date, every code a kept answer for the day carried: the
     visible partition, its kept versions (a truncated answer that replaced it
     leaves the codes it pushed out in the superseded one) and the day's ts_code
     rescue partitions, so a code once seen stays a candidate."""
     candidates: dict[str, list[str]] = {date: [] for date in dates}
     for day in dates:
-        if date_param == "ann_date":
-            path = raw_dir / "share_float_ann_date" / f"ann_date={day}.parquet"
-            candidates[day].extend(read_ts_codes_from_parquet(path))
-            for version in list_versions(path):
-                candidates[day].extend(read_ts_codes_from_parquet(version_dir(path) / f"{version}.parquet"))
-            rescue_dir = raw_dir / "share_float_ann_date_ts_code" / f"ann_date={day}"
-            candidates[day].extend(
-                item.name.removesuffix(".parquet").removeprefix("ts_code=")
-                for item in sorted(rescue_dir.glob("ts_code=*.parquet"))
-            )
-        elif date_param == "float_date":
-            # No self source: the legacy whole-day share_float/ dir was
-            # archived out of the lake in 2026-05 and has no writer; float_date
-            # rescue candidates come from the ann-path cross lookup instead.
-            pass
-        else:
-            raise RuntimeError(f"unsupported share_float candidate date_param {date_param}")
+        path = raw_dir / "share_float_ann_date" / f"ann_date={day}.parquet"
+        candidates[day].extend(read_ts_codes_from_parquet(path))
+        for version in list_versions(path):
+            candidates[day].extend(read_ts_codes_from_parquet(version_dir(path) / f"{version}.parquet"))
+        rescue_dir = raw_dir / "share_float_ann_date_ts_code" / f"ann_date={day}"
+        candidates[day].extend(
+            item.name.removesuffix(".parquet").removeprefix("ts_code=")
+            for item in sorted(rescue_dir.glob("ts_code=*.parquet"))
+        )
         candidates[day] = unique_ordered(candidates[day])
     return candidates
 
@@ -364,20 +341,6 @@ def anns_unlock_candidate_codes(raw_dir: Path, ann_dates: list[str]) -> dict[str
             candidates.setdefault(str(day), []).extend(group["ts_code"].dropna().astype(str).str.strip().tolist())
     return {date: unique_ordered(codes) for date, codes in candidates.items()}
 
-def share_float_ann_path_float_candidate_codes(raw_dir: Path, float_dates: list[str], ann_start_date: str, ann_end_date: str) -> dict[str, list[str]]:
-    candidates: dict[str, list[str]] = {date: [] for date in float_dates}
-    target_dates = set(float_dates)
-    for day in date_range_days(ann_start_date, ann_end_date):
-        path = raw_dir / "share_float_ann_date" / f"ann_date={day}.parquet"
-        if not path.exists() or parquet_rows(path) == 0:
-            continue
-        df = pd.read_parquet(path, columns=["float_date", "ts_code"])
-        df["float_date"] = df["float_date"].astype(str).str.strip()
-        mask = df["float_date"].isin(target_dates)
-        for float_date, group in df.loc[mask].groupby("float_date"):
-            candidates.setdefault(str(float_date), []).extend(group["ts_code"].dropna().astype(str).str.strip().tolist())
-    return {date: unique_ordered(codes) for date, codes in candidates.items()}
-
 def merge_candidate_maps(*maps: dict[str, list[str]]) -> dict[str, list[str]]:
     merged: dict[str, list[str]] = {}
     for mapping in maps:
@@ -385,72 +348,28 @@ def merge_candidate_maps(*maps: dict[str, list[str]]) -> dict[str, list[str]]:
             merged.setdefault(date_key, []).extend(codes)
     return {date_key: unique_ordered(codes) for date_key, codes in merged.items()}
 
-def select_share_float_rescue_date_codes(
-    raw_dir: Path,
-    args: argparse.Namespace,
-    *,
-    date_param: str,
-    dates: list[str],
-) -> tuple[dict[str, list[str]], dict[str, Any]]:
-    explicit = explicit_rescue_stock_codes(args)
-    all_a_codes: list[str] = []
-    detail: dict[str, Any] = {"date_param": date_param, "mode": args.rescue_universe, "dates": dates}
-    if args.rescue_universe == "all_a":
-        all_a_codes = load_stock_codes(raw_dir)
-        if args.max_codes:
-            all_a_codes = all_a_codes[: args.max_codes]
-        return {date: all_a_codes for date in dates}, {**detail, "all_a_codes": len(all_a_codes)}
-    if args.rescue_universe == "explicit":
-        if not explicit:
-            raise RuntimeError("--rescue-universe explicit requires --rescue-code or --rescue-codes-file")
-        codes = explicit[: args.max_codes] if args.max_codes else explicit
-        return {date: codes for date in dates}, {**detail, "explicit_codes": len(codes)}
-
-    self_candidates = share_float_self_candidate_codes(raw_dir, date_param, dates)
-    explicit_map = {date: explicit for date in dates}
-    if date_param == "ann_date":
-        anns_candidates = anns_unlock_candidate_codes(raw_dir, dates) if not args.no_anns_candidates else {date: [] for date in dates}
-        # The float-dir -> ann cross lookup died with the archived whole-day
-        # share_float/ dir; ann-path candidates come from self + anns sources.
-        cross_candidates = {date: [] for date in dates}
-    else:
-        anns_candidates = {date: [] for date in dates}
-        cross_candidates = (
-            share_float_ann_path_float_candidate_codes(raw_dir, dates, args.ann_start_date, args.ann_end_date)
-            if not args.no_cross_path_candidates
-            else {date: [] for date in dates}
-        )
-    candidates = merge_candidate_maps(self_candidates, anns_candidates, cross_candidates, explicit_map)
-    if args.max_codes:
-        candidates = {date: codes[: args.max_codes] for date, codes in candidates.items()}
-    detail.update({
+def select_share_float_rescue_date_codes(raw_dir: Path, dates: list[str]) -> tuple[dict[str, list[str]], dict[str, Any]]:
+    """The codes to rescue per ann_date: every code a kept answer for the day
+    carried, and every code with an unlock announcement title that day."""
+    self_candidates = share_float_self_candidate_codes(raw_dir, dates)
+    anns_candidates = anns_unlock_candidate_codes(raw_dir, dates)
+    candidates = merge_candidate_maps(self_candidates, anns_candidates)
+    detail = {
+        "dates": dates,
         "self_candidate_counts": {date: len(self_candidates.get(date, [])) for date in dates},
         "anns_candidate_counts": {date: len(anns_candidates.get(date, [])) for date in dates},
-        "cross_path_candidate_counts": {date: len(cross_candidates.get(date, [])) for date in dates},
-        "explicit_codes": len(explicit),
         "final_candidate_counts": {date: len(candidates.get(date, [])) for date in dates},
-        "max_codes": args.max_codes,
-    })
+    }
     return candidates, detail
 
 def share_float_union_files(raw_dir: Path, args: argparse.Namespace) -> list[tuple[Path, str]]:
-    ann_start_date, ann_end_date = args.ann_start_date, args.ann_end_date
-    float_start_date, float_end_date = args.float_start_date, args.float_end_date
     files: list[tuple[Path, str]] = []
-    for day in date_range_days(ann_start_date, ann_end_date):
+    for day in date_range_days(args.ann_start_date, args.ann_end_date):
         path = raw_dir / "share_float_ann_date" / f"ann_date={day}.parquet"
         if path.exists():
             files.append((path, "ann_date"))
         rescue_dir = raw_dir / "share_float_ann_date_ts_code" / f"ann_date={day}"
         files.extend((path, "ann_date_ts_code") for path in sorted(rescue_dir.glob("ts_code=*.parquet")))
-    if not args.skip_float_date_union:
-        # Only the rescue partitions are readable on the float_date path: the
-        # legacy whole-day dirs (share_float/, share_float_float_date/) were
-        # archived out of the lake in 2026-05 and no writer can recreate them
-        # (dev-phase removal 2026-08-02).
-        for day in date_range_days(float_start_date, float_end_date):
-            rescue_dir = raw_dir / "share_float_float_date_ts_code" / f"float_date={day}"
-            files.extend((path, "float_date_ts_code") for path in sorted(rescue_dir.glob("ts_code=*.parquet")))
     return files
 
 def _drop_stale_active_restatements(active: pd.DataFrame) -> tuple[pd.DataFrame, int]:
@@ -462,9 +381,9 @@ def _drop_stale_active_restatements(active: pd.DataFrame) -> tuple[pd.DataFrame,
     fall back to the conservative union. Distinct lots inside one winning
     ``(identity, ann_date)`` group are preserved.
 
-    Datings are normalized first: an undated row (the float_date query path
-    returns rows whose ``ann_date`` the provider left empty) ranks BELOW every
-    real date, so it can never win and delete a dated announcement.
+    Datings are normalized first: an undated row (one whose ``ann_date`` the
+    provider left empty) ranks BELOW every real date, so it can never win and
+    delete a dated announcement.
     """
     if active.empty:
         return active, 0
@@ -591,10 +510,9 @@ def write_share_float_union(raw_dir: Path, args: argparse.Namespace, report: dic
     if not union.empty:
         union = union.drop_duplicates(identity_columns).reset_index(drop=True)
         # The seven-field dedup above cannot collapse an undated row against
-        # its dated twin (they differ in ann_date), so an undated rescue fetch
-        # would re-add a lot the lake already carries and double the supply.
-        # This keeps that class out by construction rather than relying on the
-        # rescue path staying unused.
+        # its dated twin (they differ in ann_date), so an undated row would
+        # carry a lot the lake already holds twice and double the supply.
+        # This keeps that class out by construction.
         undated_duplicates = undated_duplicate_mask(union)
         undated_duplicates_dropped = int(undated_duplicates.sum())
         if undated_duplicates_dropped:
@@ -620,8 +538,6 @@ def write_share_float_union(raw_dir: Path, args: argparse.Namespace, report: dic
             "source_api": "share_float",
             "ann_start_date": args.ann_start_date,
             "ann_end_date": args.ann_end_date,
-            "float_start_date": args.float_start_date,
-            "float_end_date": args.float_end_date,
             "input_files": len(files),
         },
         fields=list(union.columns),
@@ -658,59 +574,23 @@ def download_share_float_complete(args: argparse.Namespace) -> int:
         "scope": {
             "ann_start_date": args.ann_start_date,
             "ann_end_date": args.ann_end_date,
-            "float_start_date": args.float_start_date,
-            "float_end_date": args.float_end_date,
-            "float_rescue_dates": args.float_rescue_date,
-            "max_codes": args.max_codes,
         },
     }
-    ann_limit_hits: list[str] = []
-    if not args.skip_ann_date:
-        ann_limit_hits = download_share_float_ann_dates(client, raw_dir, args, report)
+    ann_limit_hits = download_share_float_ann_dates(client, raw_dir, args, report)
 
     rescue_ann_dates, skipped_ann_rescue = selected_share_float_rescue_dates(args, ann_limit_hits)
-    ann_date_codes: dict[str, list[str]] = {}
-    float_date_codes: dict[str, list[str]] = {}
-    if rescue_ann_dates or args.float_rescue_date:
-        ann_detail: dict[str, Any] = {}
-        float_detail: dict[str, Any] = {}
-        if rescue_ann_dates:
-            ann_date_codes, ann_detail = select_share_float_rescue_date_codes(raw_dir, args, date_param="ann_date", dates=rescue_ann_dates)
-        if args.float_rescue_date:
-            float_date_codes, float_detail = select_share_float_rescue_date_codes(raw_dir, args, date_param="float_date", dates=args.float_rescue_date)
-        report["rescue_candidates"] = {"ann_date": ann_detail, "float_date": float_detail}
-        report["rescue_estimated_calls"] = enforce_share_float_rescue_date_code_budget(args, ann_date_codes, float_date_codes)
-
     if rescue_ann_dates:
+        ann_date_codes, report["rescue_candidates"] = select_share_float_rescue_date_codes(raw_dir, rescue_ann_dates)
+        report["rescue_estimated_calls"] = enforce_share_float_rescue_date_code_budget(args, ann_date_codes)
         report["ann_date_ts_code"] = download_share_float_ts_code_rescue_by_date(
-            client,
-            raw_dir,
-            ann_date_codes,
-            date_param="ann_date",
-            dataset_dir="share_float_ann_date_ts_code",
-            source="ann_date_ts_code",
-            force=args.force,
-            revision_ledger=args.revision_ledger,
+            client, raw_dir, ann_date_codes, force=args.force, revision_ledger=args.revision_ledger,
         )
     report["ann_date_ts_code_skipped_limit_days"] = skipped_ann_rescue
-
-    if args.float_rescue_date:
-        report["float_date_ts_code"] = download_share_float_ts_code_rescue_by_date(
-            client,
-            raw_dir,
-            float_date_codes,
-            date_param="float_date",
-            dataset_dir="share_float_float_date_ts_code",
-            source="float_date_ts_code",
-            force=args.force,
-            revision_ledger=args.revision_ledger,
-        )
 
     if args.write_union:
         write_share_float_union(raw_dir, args, report)
         report_complete(Path(args.union_output).parent.name)
-    if not args.skip_ann_date:
-        report_complete("share_float")
+    report_complete("share_float")
 
     if args.output:
         output = (repo_root / args.output).resolve()
@@ -733,10 +613,9 @@ def audit_share_float_complete_union(raw_dir: Path, add) -> None:
     union_path = raw_dir / "share_float_complete" / "share_float_complete.parquet"
     meta_path = union_path.with_suffix(union_path.suffix + ".meta.json")
     ann_rescue_files = sorted((raw_dir / "share_float_ann_date_ts_code").rglob("*.parquet"))
-    float_rescue_files = sorted((raw_dir / "share_float_float_date_ts_code").rglob("*.parquet"))
     rescue_limit_files: list[str] = []
     rescue_zero_files = 0
-    for path in ann_rescue_files + float_rescue_files:
+    for path in ann_rescue_files:
         rows = parquet_rows(path)
         if rows == 0:
             rescue_zero_files += 1
@@ -746,7 +625,6 @@ def audit_share_float_complete_union(raw_dir: Path, add) -> None:
     base_details: dict[str, Any] = {
         "path": str(union_path),
         "ann_date_ts_code_files": len(ann_rescue_files),
-        "float_date_ts_code_files": len(float_rescue_files),
         "rescue_zero_files": rescue_zero_files,
         "rescue_limit_files": len(rescue_limit_files),
         "rescue_limit_file_sample": rescue_limit_files[:10],
@@ -804,8 +682,8 @@ def audit_share_float_complete_union(raw_dir: Path, add) -> None:
             if union_frame is None:
                 raise union_read_error
             frame = union_frame[identity_columns].copy()
-            # Datings are normalized: an UNDATED row (float_date query path, the
-            # provider left ann_date empty) must rank below every real date, or
+            # Datings are normalized: an UNDATED row (the provider left its
+            # ann_date empty) must rank below every real date, or
             # str(None)=="None" sorts above them and the informative dated row
             # gets reported as the stale one.
             frame["ann_date"] = normalized_date_keys(frame["ann_date"])

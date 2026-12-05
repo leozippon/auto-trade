@@ -1954,14 +1954,12 @@ def audit_event_flow_only(args: argparse.Namespace) -> int:
     if "share_float" in datasets and share_float_complete_union_exists(raw_dir):
         # The union replaces the raw share_float dataset in this audit, but
         # its on-disk inputs and the union itself still deserve the pairing
-        # and commit-pair inventory; they were previously invisible to it.
-        # The rescue trees are created on first need, so an absent one is a
-        # normal state, not a missing dataset (the union audit reports their
-        # file counts either way).
+        # and commit-pair inventory. The rescue tree is created on first
+        # need, so its absence is a normal state, not a missing dataset (the
+        # union audit reports its file count either way).
         filesystem_datasets = filesystem_datasets + [
             name
-            for name in ("share_float_ann_date", "share_float_ann_date_ts_code",
-                         "share_float_float_date_ts_code", "share_float_complete")
+            for name in ("share_float_ann_date", "share_float_ann_date_ts_code", "share_float_complete")
             if (raw_dir / name).exists()
         ]
     audit_integrated_filesystem(raw_dir, filesystem_datasets, add)

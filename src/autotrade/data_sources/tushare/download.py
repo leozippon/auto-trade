@@ -1871,16 +1871,7 @@ def update_share_float_complete_data(
             args,
             ann_start_date=start_date,
             ann_end_date=args.end_date,
-            float_start_date=start_date,
-            float_end_date=args.end_date,
-            skip_ann_date=False,
             rescue_ann_date=[],
-            float_rescue_date=[],
-            rescue_code=[],
-            rescue_codes_file=None,
-            no_anns_candidates=False,
-            no_cross_path_candidates=False,
-            skip_float_date_union=False,
             force=force,
             write_union=True,
             output=args.share_float_process_output,
@@ -2088,7 +2079,6 @@ def add_update_parser(sub: argparse._SubParsersAction) -> None:
         help="Refresh recent share_float partitions and merge them into the durable share_float_complete baseline.",
     )
     parser.add_argument("--rescue-ann-limit-hits", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--rescue-universe", choices=["candidate", "explicit", "all_a"], default="candidate")
     parser.add_argument("--max-rescue-calls", type=int, default=50000)
     parser.add_argument("--union-output", default="data/raw/share_float_complete/share_float_complete.parquet")
     parser.add_argument("--share-float-process-output", help="Optional temporary process report path for share_float_complete.")
@@ -2144,20 +2134,9 @@ def add_share_float_parser(sub: argparse._SubParsersAction) -> None:
     add_raw_arg(parser)
     parser.add_argument("--ann-start-date", default="20100101")
     parser.add_argument("--ann-end-date", default=cn_today())
-    parser.add_argument("--float-start-date", default="20200101")
-    parser.add_argument("--float-end-date", default=cn_today())
-    parser.add_argument("--skip-ann-date", action="store_true")
     parser.add_argument("--rescue-ann-limit-hits", action="store_true", help="Retry ann_date partitions that hit 6000 rows by ann_date + ts_code.")
     parser.add_argument("--rescue-ann-date", action="append", default=[], help="Specific ann_date to retry by ts_code; repeatable.")
-    parser.add_argument("--float-rescue-date", action="append", default=[], help="Specific float_date to retry by ts_code; repeatable.")
-    parser.add_argument("--rescue-universe", choices=["candidate", "explicit", "all_a"], default="candidate")
-    parser.add_argument("--rescue-code", action="append", default=[])
-    parser.add_argument("--rescue-codes-file")
-    parser.add_argument("--no-anns-candidates", action="store_true")
-    parser.add_argument("--no-cross-path-candidates", action="store_true")
     parser.add_argument("--max-rescue-calls", type=int, default=50000, help="Bound on ts_code rescue calls; a run that would exceed it fails before rescuing.")
-    parser.add_argument("--skip-float-date-union", action="store_true")
-    parser.add_argument("--max-codes", type=int)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--write-union", action="store_true")
     parser.add_argument("--union-output", default="data/raw/share_float_complete/share_float_complete.parquet")

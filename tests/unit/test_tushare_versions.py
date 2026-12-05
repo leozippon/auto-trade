@@ -456,7 +456,7 @@ class UuidCommitIdentityTest(unittest.TestCase):
         command = cron_update.build_job_commands(share_float)[0]
         self.assertIn("share_float_complete", cron_update.MUTATING_OPERATIONS)
         parsed = download.parse_args(command[2:])
-        self.assertEqual((parsed.command, parsed.ann_start_date, parsed.float_end_date), ("download-share-float-complete", "20260926", "20261026"))
+        self.assertEqual((parsed.command, parsed.ann_start_date, parsed.ann_end_date), ("download-share-float-complete", "20260926", "20261026"))
         self.assertTrue(parsed.rescue_ann_limit_hits and parsed.force and parsed.write_union)
 
     def test_minute_job_runs_the_by_date_updater_as_a_mutating_job(self) -> None:
