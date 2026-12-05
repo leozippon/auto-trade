@@ -423,12 +423,16 @@ def to_cn_timestamps(series: pd.Series) -> pd.Series:
 
 
 def yyyymmdd(value: date | datetime | str) -> str:
+    """One calendar date as its ``YYYYMMDD`` key; anything that is not a real
+    calendar date (``20231340`` included) raises ``ValueError``."""
+
     if isinstance(value, date):
         return value.strftime("%Y%m%d")
     text = str(value).strip()
-    if len(text) == 8 and text.isdigit():
-        return text
     try:
+        if len(text) == 8 and text.isdigit():
+            date(int(text[:4]), int(text[4:6]), int(text[6:]))
+            return text
         return pd.Timestamp(text).strftime("%Y%m%d")
     except Exception as exc:
         raise ValueError(f"cannot parse date value as YYYYMMDD: {value!r}") from exc

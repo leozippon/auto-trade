@@ -12,6 +12,7 @@ from autotrade.environment.runtime import RunManifest
 from autotrade.environment.step_tree import StepTree
 from autotrade.pipelines.research_session import acceptance_facts
 from tests.unit.support.acceptance_fixture import REQUIRED_RULES
+from tests.unit.support.agent_fixture import RUN_BUDGETS, run_facts
 from tests.unit.support.fixtures_sandbox import write_artifact
 
 NODE = {"epoch_id": "epoch_001", "run_id": "run_x"}
@@ -258,7 +259,7 @@ RESEARCH_MANIFEST = {
         }
     },
     "acceptance_rules": dict(REQUIRED_RULES),
-    "budgets": {"max_null_controls": 3, "deadline_seconds": 43800.0, "validates_per_step": 6},
+    "budgets": {**RUN_BUDGETS, "max_null_controls": 3, "deadline_seconds": 43800.0},
     "benchmark_index": "000300.SH",
     "broker_profile": BrokerProfile().to_record(),
 }
@@ -275,7 +276,6 @@ class SessionFactsTest(unittest.TestCase):
             manifest=RESEARCH_MANIFEST,
             ref_store=self.ref_store,
             data_summary={"views": {"snapshot": {"mount_path": "/mnt/snapshot", "files": []}}},
-            max_llm_calls=10,
             context_compaction={"enabled": True, "token_threshold": 200000, "max_calls": 8},
             model_artifacts_empty=True,
             acceptance_rules=acceptance_facts(RESEARCH_MANIFEST),
@@ -393,40 +393,44 @@ class PromptCompositionTest(unittest.TestCase):
 
     MARKER = "# 环境"
 
+    def setUp(self) -> None:
+        self.facts = run_facts()
+
     def test_the_step_tree_section_is_part_of_the_static_contract(self) -> None:
-        prompt = build_system_prompt()
+        prompt = build_system_prompt(experiment_facts=self.facts)
         self.assertIn("根 `steps` 的 Step 树（`tree.txt`）", prompt)
         self.assertLess(prompt.index("Step 树"), prompt.index(self.MARKER))
 
     def test_the_session_directive_is_optional_and_framed_as_a_hypothesis(self) -> None:
-        without = build_system_prompt()
+        without = build_system_prompt(experiment_facts=self.facts)
         self.assertNotIn("研究者本会话指令", without)
-        with_directive = build_system_prompt(session_directive="优先检验行业中性化后的动量残差。")
+        with_directive = build_system_prompt(experiment_facts=self.facts, session_directive="优先检验行业中性化后的动量残差。")
         self.assertIn("研究者本会话指令", with_directive)
         self.assertIn("优先检验行业中性化后的动量残差。", with_directive)
         # A directive never relaxes the hard contract; it enters as a hypothesis
         # inside the dynamic half.
         self.assertGreater(with_directive.index("研究者本会话指令"), with_directive.index(self.MARKER))
         # Whitespace-only directives collapse to the no-section prompt.
-        self.assertEqual(build_system_prompt(session_directive="  \n"), without)
+        self.assertEqual(build_system_prompt(experiment_facts=self.facts, session_directive="  \n"), without)
 
     def test_the_experiment_level_exploration_direction_is_additive(self) -> None:
         prompt = build_system_prompt(
+            experiment_facts=self.facts,
             exploration_directive="持续检验事件冲击的图传播。",
             session_directive="本会话先做行业边消融。",
         )
         # The standing experiment direction precedes the per-session hypothesis.
         self.assertLess(prompt.index("持续检验事件冲击的图传播。"), prompt.index("本会话先做行业边消融。"))
-        self.assertEqual(build_system_prompt(exploration_directive="   "), build_system_prompt())
+        self.assertEqual(build_system_prompt(experiment_facts=self.facts, exploration_directive="   "), build_system_prompt(experiment_facts=self.facts))
 
     def test_the_static_contract_is_byte_identical_across_two_different_sessions(self) -> None:
         first = build_system_prompt(
-            experiment_facts={"identity": {"run_id": "run_1"}},
+            experiment_facts=run_facts(run_id="run_1"),
             exploration_directive="长期假设 A",
             session_directive="当前假设 A",
         )
         second = build_system_prompt(
-            experiment_facts={"identity": {"run_id": "run_2"}},
+            experiment_facts=run_facts(run_id="run_2"),
             exploration_directive="长期假设 B",
             session_directive="当前假设 B",
         )

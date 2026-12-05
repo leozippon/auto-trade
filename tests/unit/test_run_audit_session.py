@@ -244,8 +244,7 @@ def test_the_pipeline_uses_the_experiments_own_pit_view_seed(
     """The seed is the experiment's resolved one, not a hardcoded default.
 
     An experiment whose dataset selection needs its own prebuilt tree must read that
-    tree here too, and on the same terms: an explicitly chosen seed has to
-    apply rather than fall back to a cold build.
+    tree here too.
     """
 
     captured: dict[str, object] = {}
@@ -265,14 +264,12 @@ def test_the_pipeline_uses_the_experiments_own_pit_view_seed(
         fundamental_events_status=tmp_path / "fundamentals-status.json",
         snapshot_config=object(),
         pit_views_seed=tmp_path / "data/pit_views_seed_ext",
-        pit_views_seed_required=True,
     )
 
     with pytest.raises(_ProviderConstructed):
         _build(options)
 
     assert captured["pit_views_seed"] == tmp_path / "data/pit_views_seed_ext"
-    assert captured["pit_views_seed_required"] is True
 
 
 def test_the_audit_calendar_defaults_are_the_console_geometry() -> None:

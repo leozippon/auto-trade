@@ -18,6 +18,7 @@ import pandas as pd
 import pytest
 
 from autotrade.common.time import CN_TZ
+from autotrade.environment.data.pit import yyyymmdd
 from autotrade.pipelines import calendar
 from autotrade.pipelines.calendar import ResearchGeometry, load_sse_trading_days
 from tests.unit.support.acceptance_fixture import TEST_GEOMETRY
@@ -190,8 +191,8 @@ def test_the_moved_calendar_helpers_behave_as_before(tmp_path: Path) -> None:
         {"cal_date": ["20260102", "20260101", "20251231"], "is_open": ["1", "0", "1"]}
     ).to_parquet(calendar_dir / "year=2026.parquet")
     assert load_sse_trading_days(tmp_path) == ["20251230", "20251231", "20260102"]
-    assert calendar.yyyymmdd(" 2026-01-02 ") == "20260102"
-    assert calendar.yyyymmdd(20260102) == "20260102"
+    assert yyyymmdd(" 2026-01-02 ") == "20260102"
+    assert yyyymmdd(20260102) == "20260102"
 
 
 def test_paper_reads_the_trading_calendar_from_its_new_home() -> None:

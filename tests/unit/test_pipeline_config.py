@@ -1031,7 +1031,6 @@ class PitViewsSeedParameterTest(unittest.TestCase):
             # No seed: every view is built cold.
             options = self._resolve(repo_root, NO_SEED)
             self.assertIsNone(options.pit_views_seed)
-            self.assertFalse(options.pit_views_seed_required)
             # An absent parameter is the console's default, which is named, so a
             # repository without it refuses the create.
             for params in ({}, {"pit_views_seed": str(DEFAULT_PIT_VIEWS_SEED)}):
@@ -1040,14 +1039,12 @@ class PitViewsSeedParameterTest(unittest.TestCase):
             default = self._seed(repo_root, DEFAULT_PIT_VIEWS_SEED.name, {}, generation_id="gen_default")
             options = self._resolve(repo_root, {})
             self.assertEqual(options.pit_views_seed, default)
-            self.assertTrue(options.pit_views_seed_required)
             # A matching tree named explicitly: resolved and mandatory.
             seed = self._seed(repo_root, "pit_views_seed_ext", selection)
             options = self._resolve(
                 repo_root, {**selection, "pit_views_seed": "data/pit_views_seed_ext"}
             )
             self.assertEqual(options.pit_views_seed, seed)
-            self.assertTrue(options.pit_views_seed_required)
 
     def test_a_seed_that_cannot_apply_fails_the_create(self) -> None:
         import tempfile
@@ -1101,7 +1098,6 @@ class PitViewsSeedParameterTest(unittest.TestCase):
             for preflight in (True, False):
                 options = self._resolve(instance, named, preflight=preflight)
                 self.assertEqual(options.pit_views_seed, instance / "data" / "pit_views_seed_ext")
-                self.assertTrue(options.pit_views_seed_required)
             self.assertTrue((instance / "experiments" / "seed_demo" / "research_release").is_dir())
 
     def test_a_benchmark_index_the_release_cannot_key_fails_the_create(self) -> None:
@@ -1207,7 +1203,6 @@ class PitViewsSeedParameterTest(unittest.TestCase):
                 fundamental_events_status=options.fundamental_events_status,
                 config=options.snapshot_config,
                 pit_views_seed=options.pit_views_seed,
-                pit_views_seed_required=options.pit_views_seed_required,
             )
             self.assertEqual(snapshots.release.generation_id, "gen_seed")
             self.assertTrue(
@@ -1273,7 +1268,6 @@ class PitViewsSeedParameterTest(unittest.TestCase):
                 },
             )
             self.assertIsNone(options.pit_views_seed)
-            self.assertFalse(options.pit_views_seed_required)
 
 
 def test_a_session_request_takes_every_experiment_field_from_its_config(tmp_path: Path) -> None:

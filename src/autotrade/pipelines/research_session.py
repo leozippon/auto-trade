@@ -44,6 +44,7 @@ from autotrade.environment.artifacts import (
 )
 from autotrade.environment.commands import PersistentCommandRunner
 from autotrade.environment.contract_fingerprint import assert_image_contract_current
+from autotrade.environment.data.pit import yyyymmdd
 from autotrade.environment.data.summary import write_agent_data_summary
 from autotrade.environment.executor import IMPORTED_RUNTIME_FINGERPRINT
 from autotrade.environment.gpu import GpuUnavailableError
@@ -116,7 +117,6 @@ from .calendar import (
     Slot,
     anchor_before,
     months_before,
-    yyyymmdd,
 )
 from .config import (
     DEFAULT_MAX_API_SPEND_USD,
@@ -1352,7 +1352,6 @@ class LLMResearchDeveloper:
                 acceptance_rules=acceptance_facts(manifest.data),
                 runtime_env=read_json_object(paths.runtime_env),
                 data_summary=read_json_object(paths.data_summary),
-                max_llm_calls=request.max_llm_calls,
                 context_compaction={
                     "enabled": self.compact_llm is not None,
                     "token_threshold": self.context_compaction.token_threshold,

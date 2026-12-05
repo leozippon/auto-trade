@@ -8,7 +8,6 @@ use creates strategy ticks or a minute-driven environment loop.
 
 from __future__ import annotations
 
-import errno
 import fcntl
 import math
 import os
@@ -39,7 +38,7 @@ from autotrade.environment.data.contracts import (
     domain_visible_cutoff,
     read_committed_raw_generation,
 )
-from autotrade.environment.data.pit import PITDataStore, to_cn_timestamps
+from autotrade.environment.data.pit import PITDataStore, to_cn_timestamps, yyyymmdd
 from autotrade.environment.data.research_release import (
     ResearchRelease,
     pin_research_release,
@@ -78,7 +77,7 @@ from autotrade.environment.runtime import chmod_tree, new_id, rmtree_keeping_fil
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.strategy import StrategySchedule
 
-from .calendar import replay_window, yyyymmdd
+from .calendar import replay_window
 from .config import (
     FORWARD_PHASE,
     RESEARCH_PHASE,
@@ -91,6 +90,7 @@ from .config import (
 from .pit_views_seed import (
     PROVIDER_RECORD_ANNOTATIONS,
     contract_identity,
+    hardlink_tree,
     pit_cache_provider_record,
     seed_pit_views,
 )
@@ -157,7 +157,6 @@ class ResearchPITSnapshotProvider:
         config: SnapshotConfig | None = None,
         cache_root: str | Path | None = None,
         pit_views_seed: str | Path | None = None,
-        pit_views_seed_required: bool = False,
         generation_id: str | None = None,
     ) -> None:
         self.experiment_dir = Path(experiment_dir).resolve()
@@ -174,12 +173,7 @@ class ResearchPITSnapshotProvider:
         self.cache_root.mkdir(parents=True, exist_ok=True)
         record = self._bind_cache_contract()
         if pit_views_seed is not None:
-            seed_pit_views(
-                self.cache_root,
-                Path(pit_views_seed),
-                expected_provider=record,
-                required=pit_views_seed_required,
-            )
+            seed_pit_views(self.cache_root, Path(pit_views_seed), expected_provider=record)
         self.builder = SnapshotBuilder(
             self.release.raw_dir,
             self.release.fundamental_events_root,
@@ -1752,7 +1746,7 @@ def prebuild_asof_stash(
     # mode left for the experiment's lock to set would move on the seed's own
     # inodes (2026-11-10: a deploy's verifying rsync found 2,013 parts changed
     # under it). Hidden entries are the publish locks, which a resumed
-    # prebuild opens for writing and no seed shares (_hardlink_replay_entry).
+    # prebuild opens for writing and no seed shares (hardlink_tree).
     for slot in slots:
         for path in slot.stash_dir.rglob("*"):
             if path.is_file() and not path.name.startswith("."):
@@ -1959,30 +1953,7 @@ def _hardlink_replay_payload(source: Path, dest: Path) -> None:
             or child.name == "manifest.json"
         ):
             continue
-        _hardlink_replay_entry(child, dest / child.name)
-
-
-def _hardlink_replay_entry(source: Path, dest: Path) -> None:
-    if source.is_symlink():
-        raise RuntimeError(f"symbolic link is forbidden in a PIT replay slot: {source}")
-    if source.is_dir():
-        dest.mkdir()
-        for child in sorted(source.iterdir()):
-            if child.name.startswith("."):
-                continue
-            _hardlink_replay_entry(child, dest / child.name)
-        return
-    if not source.is_file():
-        raise RuntimeError(f"unsupported PIT replay slot entry: {source}")
-    try:
-        os.link(source, dest)
-    except OSError as exc:
-        if exc.errno == errno.EXDEV:
-            raise RuntimeError(
-                f"PIT replay slot is on a different filesystem than {dest}; "
-                "hardlink is required and copy is refused"
-            ) from exc
-        raise
+        hardlink_tree(child, dest / child.name, skip=lambda name: name.startswith("."))
 
 
 def _replay_manifest_matches(

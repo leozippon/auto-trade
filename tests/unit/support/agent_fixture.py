@@ -15,6 +15,7 @@ import tempfile
 import threading
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 
 from autotrade.agent.experiment_facts import build_experiment_facts
 from autotrade.agent.runner import AgentSessionRunner
@@ -25,6 +26,14 @@ from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.llm import LLMProxy, ProviderResponse, ToolCall
 from autotrade.environment.step_tree import StepTree
 from autotrade.environment.tools.base import ToolRegistry, ToolResult, ToolSpec
+from autotrade.pipelines.config import (
+    WORKSPACE_STORAGE_ALLOWANCE_BYTES,
+    AcceptanceRules,
+)
+from autotrade.pipelines.research_session import (
+    acceptance_facts,
+    research_geometry_record,
+)
 from tests.unit.support.llm_fixture import ScriptedLLM
 
 
@@ -126,28 +135,57 @@ def shell_turns(count: int, *, prefix: str = "s") -> list[ProviderResponse]:
     ]
 
 
+# Every budget a research run manifest carries
+# (``research_session.session_manifest_record``), at a current round's values.
+RUN_BUDGETS: dict[str, object] = {
+    "validates_per_step": 6,
+    "max_null_controls": 36,
+    "max_llm_calls": 19200,
+    "max_api_spend_usd": 150.0,
+    "deadline_seconds": 604800.0,
+    "deadline_grace_seconds": 600.0,
+    "strategy_inference_timeout_seconds": 900.0,
+    "strategy_fit_timeout_seconds": 7200.0,
+    "strategy_gpu_count": 0,
+    "strategy_cpus": 8.0,
+    "strategy_memory_bytes": 64 * 1024**3,
+    "strategy_state_disk_bytes": 64 * 1024**3,
+    "batch_validate_max_concurrency": 3,
+    "workspace_storage_bytes": WORKSPACE_STORAGE_ALLOWANCE_BYTES,
+}
+
+
 def run_facts(
     *,
     data_summary: dict[str, object] | None = None,
     acceptance_rules: dict[str, object] | None = None,
     **manifest_overrides: object,
 ) -> dict[str, object]:
+    """A research session's run facts over a complete manifest: four research
+    years to 2025-06-30 and one validation year after them, ``RUN_BUDGETS``
+    and the acceptance facts of its rules unless ``acceptance_rules`` names
+    others. A keyword replaces that manifest key whole."""
+
+    years = [
+        SimpleNamespace(label=f"Y{index}", start=f"{2020 + index}0701", end=f"{2021 + index}0630")
+        for index in range(1, 6)
+    ]
+    rules = AcceptanceRules(alpha=0.05, research_years=4, validates_per_step=6).to_record()
     manifest: dict[str, object] = {
         "experiment_id": "exp",
         "run_id": "run_x",
         "epoch_id": "research",
         "fold_id": "s4",
         "kind": "research",
-        "research": {
-            "decision_time": "2025-06-30T23:59:59+08:00",
-            "input_window": "20230701..20250630",
-            "research_period": "20210701..20250630",
-            "years": [{"label": "Y1", "start": "20210701", "end": "20220630"}],
-        },
+        "research": research_geometry_record(
+            years, research_years=4, test_step_months=3, steps_tested=0, window_months=24
+        ),
         "schedule": {"period": "day", "inference_time": "08:30"},
         "snapshot_config": SnapshotConfig().to_record(),
         "benchmark_index": "000300.SH",
         "broker_profile": BrokerProfile().to_record(),
+        "acceptance_rules": rules,
+        "budgets": dict(RUN_BUDGETS),
     }
     manifest.update(manifest_overrides)
     with tempfile.TemporaryDirectory() as tmp:
@@ -155,7 +193,9 @@ def run_facts(
             manifest=manifest,
             ref_store=AgentRefStore(Path(tmp) / "experiment"),
             data_summary=data_summary,
-            acceptance_rules=acceptance_rules,
+            acceptance_rules=(
+                acceptance_facts(manifest) if acceptance_rules is None else acceptance_rules
+            ),
         )
 
 

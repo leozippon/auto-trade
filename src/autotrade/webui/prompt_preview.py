@@ -195,7 +195,6 @@ def _research_prompt(
         **build_experiment_facts(
             manifest=manifest,
             ref_store=context.ref_store,
-            max_llm_calls=int(budgets["max_llm_calls"]),
             context_compaction=context.context_compaction,
             model_artifacts_empty=True,
             acceptance_rules=acceptance_facts(manifest),

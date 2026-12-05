@@ -23,7 +23,7 @@ import os
 import stat
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -402,16 +402,13 @@ def seed_pit_views(
     seed: Path,
     *,
     expected_provider: Mapping[str, object],
-    required: bool = False,
-) -> bool:
+) -> None:
     """Hardlink completed seed views into an experiment PIT cache.
 
-    Returns True when the seed contract matched and views were applied (or
-    already present). Returns False when the default seed is missing or its
-    contract does not match — the experiment then cold-builds. An explicit
-    seed (``required=True``) fails fast on a missing tree or a mismatch.
-    Never writes outside ``experiment_pit_views``, and re-seeding an already
-    seeded experiment is a no-op.
+    A missing seed or one whose contract differs from ``expected_provider``
+    fails before anything is linked. Never writes outside
+    ``experiment_pit_views``, and re-seeding an already seeded experiment is a
+    no-op.
 
     The result is indistinguishable from a cold build: each view is published
     read-only, exactly as the provider publishes its own, while the layout
@@ -429,9 +426,7 @@ def seed_pit_views(
     dest = Path(experiment_pit_views)
     seed = Path(seed)
     if not seed.exists():
-        if required:
-            raise FileNotFoundError(f"prebuilt view cache does not exist: {seed}")
-        return False
+        raise FileNotFoundError(f"prebuilt view cache does not exist: {seed}")
     if not seed.is_dir() or seed.is_symlink():
         raise RuntimeError(f"prebuilt view cache must be a real directory: {seed}")
     provider_path = seed / "provider.json"
@@ -439,19 +434,16 @@ def seed_pit_views(
         raise RuntimeError(f"prebuilt view cache is missing provider.json: {provider_path}")
     seed_record = read_json_object(provider_path)
     if contract_identity(seed_record) != contract_identity(expected_provider):
-        if required:
-            raise RuntimeError(
-                f"prebuilt view cache {seed} does not match this experiment's provider "
-                "contract; refusing to mix views"
-            )
-        return False
+        raise RuntimeError(
+            f"prebuilt view cache {seed} does not match this experiment's provider "
+            "contract; refusing to mix views"
+        )
     dest_root = dest.resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
     for source_view in _completed_seed_views(seed):
         _publish_seed_entry(source_view, seed, dest_root, dir_mode=0o555)
     for source_stash in _completed_seed_stashes(seed):
         _publish_seed_entry(source_stash, seed, dest_root, dir_mode=0o755)
-    return True
 
 
 def _publish_seed_entry(
@@ -477,7 +469,7 @@ def _publish_seed_entry(
     staging = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
     _assert_inside(staging, dest_root)
     try:
-        _hardlink_tree(source, staging, dest_root=dest_root)
+        hardlink_tree(source, staging, skip=_skip_seed_name)
         chmod_tree(staging, file_mode=0o444, dir_mode=dir_mode)
         try:
             staging.replace(target)
@@ -536,31 +528,32 @@ def _completed_seed_stashes(seed: Path) -> list[Path]:
     )
 
 
-def _hardlink_tree(source: Path, dest: Path, *, dest_root: Path) -> None:
-    _assert_inside(dest, dest_root)
-    source_mode = source.lstat().st_mode
-    if stat.S_ISLNK(source_mode):
-        raise RuntimeError(f"symbolic link is forbidden in a prebuilt view cache: {source}")
-    if stat.S_ISDIR(source_mode):
-        if dest.exists() and not dest.is_dir():
-            raise RuntimeError(f"prebuilt view cache destination is not a directory: {dest}")
-        dest.mkdir(parents=True, exist_ok=True)
-        _assert_inside(dest, dest_root)
-        for child in source.iterdir():
-            if _skip_seed_name(child.name):
-                continue
-            _hardlink_tree(child, dest / child.name, dest_root=dest_root)
+def hardlink_tree(source: Path, dest: Path, *, skip: Callable[[str], bool]) -> None:
+    """Recreate ``source`` at the new path ``dest``, every file a hardlink.
+
+    Names ``skip`` accepts are left out at every depth. A symbolic link or a
+    special file is refused, and so is ``dest`` on another filesystem: a copy
+    would cost the space and time the link saves. One copy for the seed's
+    views and stashes and the provider's phased replay views.
+    """
+
+    mode = source.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        raise RuntimeError(f"symbolic link is forbidden in a PIT view: {source}")
+    if stat.S_ISDIR(mode):
+        dest.mkdir()
+        for child in sorted(source.iterdir()):
+            if not skip(child.name):
+                hardlink_tree(child, dest / child.name, skip=skip)
         return
-    if not stat.S_ISREG(source_mode):
-        raise RuntimeError(f"unsupported prebuilt view cache entry: {source}")
-    if dest.exists():
-        return
+    if not stat.S_ISREG(mode):
+        raise RuntimeError(f"unsupported PIT view entry: {source}")
     try:
         os.link(source, dest)
     except OSError as exc:
         if exc.errno == errno.EXDEV:
             raise RuntimeError(
-                f"prebuilt view cache is on a different filesystem than {dest}; "
+                f"{source} is on a different filesystem than {dest}; "
                 "hardlink is required and copy is refused"
             ) from exc
         raise

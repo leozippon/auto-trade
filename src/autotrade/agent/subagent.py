@@ -176,8 +176,8 @@ class SubAgentRole:
 
 
 # Two capability classes, not missions: the task text carries the intent. The
-# names are Pi's own; a legacy name (auditor, developer) fails the ``agent``
-# schema enum, whose error lists these two.
+# names are Pi's own; any other name fails the ``agent`` schema enum, whose
+# error lists these two.
 SUBAGENT_ROLE_TABLE: tuple[SubAgentRole, ...] = (
     SubAgentRole(
         "general-purpose",

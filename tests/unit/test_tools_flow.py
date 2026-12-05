@@ -1615,8 +1615,9 @@ class ToolContractHintTest(unittest.TestCase):
         descriptions stay within their size caps instead of restating it."""
 
         from autotrade.agent.prompts import FILE_PATH_RULE, build_system_prompt
+        from tests.unit.support.agent_fixture import run_facts
 
-        self.assertIn(FILE_PATH_RULE, build_system_prompt(experiment_facts={}))
+        self.assertIn(FILE_PATH_RULE, build_system_prompt(experiment_facts=run_facts()))
         caps = {
             "read_file": 700, "grep": 800, "glob": 450,
             "write_file": 300, "edit_file": 450, "shell": 1300,
