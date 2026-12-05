@@ -46,6 +46,7 @@ from autotrade.environment.tools.shell import SandboxShellTool
 from autotrade.environment.tools.workspace import SafeWorkspace
 from autotrade.pipelines.research_session import SessionBudgetLLM, SessionCallBudget
 from tests.unit.support.agent_fixture import (
+    CONTEXT_COMPACTION_FACTS,
     DeclaredReadOnlyShell,
     TerminalTool,
     make_engine,
@@ -1529,6 +1530,8 @@ def test_prompt_and_facts_encode_daily_json_and_hidden_stage_boundaries(
         },
         ref_store=AgentRefStore(tmp_path / "experiment"),
         acceptance_rules={},
+        context_compaction=CONTEXT_COMPACTION_FACTS,
+        model_artifacts_empty=True,
         runtime_env={"sandbox_spec": {"network": "none"}},
     )
     # The facts carry no visibility policy: the hidden periods are the

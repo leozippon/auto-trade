@@ -12,7 +12,11 @@ from autotrade.environment.runtime import RunManifest
 from autotrade.environment.step_tree import StepTree
 from autotrade.pipelines.research_session import acceptance_facts
 from tests.unit.support.acceptance_fixture import REQUIRED_RULES
-from tests.unit.support.agent_fixture import RUN_BUDGETS, run_facts
+from tests.unit.support.agent_fixture import (
+    CONTEXT_COMPACTION_FACTS,
+    RUN_BUDGETS,
+    run_facts,
+)
 from tests.unit.support.fixtures_sandbox import write_artifact
 
 NODE = {"epoch_id": "epoch_001", "run_id": "run_x"}
@@ -276,7 +280,7 @@ class SessionFactsTest(unittest.TestCase):
             manifest=RESEARCH_MANIFEST,
             ref_store=self.ref_store,
             data_summary={"views": {"snapshot": {"mount_path": "/mnt/snapshot", "files": []}}},
-            context_compaction={"enabled": True, "token_threshold": 200000, "max_calls": 8},
+            context_compaction=CONTEXT_COMPACTION_FACTS,
             model_artifacts_empty=True,
             acceptance_rules=acceptance_facts(RESEARCH_MANIFEST),
         )
@@ -312,6 +316,8 @@ class SessionFactsTest(unittest.TestCase):
         facts = build_experiment_facts(
             manifest=RESEARCH_MANIFEST,
             ref_store=self.ref_store,
+            context_compaction=CONTEXT_COMPACTION_FACTS,
+            model_artifacts_empty=True,
             acceptance_rules=acceptance_facts(RESEARCH_MANIFEST),
         )
 

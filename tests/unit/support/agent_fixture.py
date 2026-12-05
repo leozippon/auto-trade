@@ -217,6 +217,14 @@ RUN_BUDGETS: dict[str, object] = {
 }
 
 
+# The compaction block a session's facts carry, at a current round's values.
+CONTEXT_COMPACTION_FACTS: dict[str, object] = {
+    "enabled": True,
+    "token_threshold": 863_808,
+    "max_calls": 10,
+}
+
+
 def run_facts(
     *,
     data_summary: dict[str, object] | None = None,
@@ -258,6 +266,8 @@ def run_facts(
             acceptance_rules=(
                 acceptance_facts(manifest) if acceptance_rules is None else acceptance_rules
             ),
+            context_compaction=CONTEXT_COMPACTION_FACTS,
+            model_artifacts_empty=True,
         )
 
 
