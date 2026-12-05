@@ -558,15 +558,18 @@ class ExperimentManager:
         """Experiments whose hitl/status.json cannot be read (corrupt JSON or
         a foreign schema_version). They are excluded from every running roster
         by construction; /api/health surfaces them so a broken control plane
-        degrades the reported status instead of hiding behind a green check."""
+        degrades the reported status instead of hiding behind a green check.
+        Health is a pathless contract and the read error names the file, so
+        each is reported by its exception category and a fixed phrase."""
         broken: list[dict[str, object]] = []
         for entry in experiment_directories(self.experiments_root):
             state = experiment_state(entry)
             if state.get("state") == ExperimentState.UNREADABLE:
+                category = str(state["error"]).partition(": ")[0]
                 broken.append(
                     {
                         "experiment_id": entry.name,
-                        "error": str(state.get("error") or ""),
+                        "error": f"{category}: HITL control plane is unreadable",
                     }
                 )
         return broken
@@ -855,8 +858,6 @@ class ExperimentManager:
                 control.directives.pop(session_key, None)  # type: ignore[arg-type]
             else:
                 control.directives[session_key] = str(directive)  # type: ignore[index]
-        else:
-            raise ManagerError(f"unknown control action: {action!r}")
 
     @staticmethod
     def _require_pending_research_session(

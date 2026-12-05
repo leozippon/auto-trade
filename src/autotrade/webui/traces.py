@@ -479,7 +479,6 @@ def _compaction_block(event: dict[str, object]) -> dict[str, object]:
         "replaced_call_range": replaced,
         "dropped_messages": _as_int(event.get("dropped_messages")),
         "summary": _clip(event.get("summary"), _BLOCK_TEXT_CHARS),
-        "summary_chars": _as_int(event.get("summary_chars")),
         "error": _clip(event.get("error"), _BLOCK_ERROR_CHARS),
     }
 

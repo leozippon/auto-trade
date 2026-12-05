@@ -60,7 +60,6 @@ from autotrade.pipelines.config import (
     RESEARCH_PHASE,
     AcceptanceRules,
     acceptance_for,
-    experiment_default,
 )
 from autotrade.pipelines.experiment import validation_statistics
 from autotrade.pipelines.experiment_params import PARAMETERS, read_param
@@ -599,9 +598,7 @@ def _budget_totals(params: Mapping[str, object]) -> dict[str, object]:
         "inference_seconds": minutes * 60.0 if minutes is not None else None,
         "llm_calls": calls,
         "null_controls": finite_number(effective.get("max_null_controls")),
-        "api_spend_usd": finite_number(
-            effective.get("max_api_spend_usd", experiment_default("max_api_spend_usd"))
-        ),
+        "api_spend_usd": finite_number(effective.get("max_api_spend_usd")),
         "subagent_calls": (
             float(session_role_quotas(int(calls))[0]) if calls is not None and calls > 0 else None
         ),
@@ -1682,15 +1679,13 @@ def _order_stats(orders: list[dict[str, object]]) -> dict[str, object]:
             continue
         reason = str(row.get("reason") or "unknown")
         reject_reasons[reason] = reject_reasons.get(reason, 0) + 1
-    daily: dict[str, list[float]] = {}
+    daily: dict[str, float] = {}
     for row in filled:
         day = _order_trade_date(row)
         if not day:
             continue
         amount = (finite_number(row.get("price")) or 0.0) * (finite_number(row.get("quantity")) or 0.0)
-        entry = daily.setdefault(day, [0.0, 0.0])
-        entry[0] += 1
-        entry[1] += amount
+        daily[day] = daily.get(day, 0.0) + amount
     return {
         "orders": len(orders),
         "filled": len(filled),
@@ -1700,10 +1695,7 @@ def _order_stats(orders: list[dict[str, object]]) -> dict[str, object]:
         ),
         "by_action": by_action,
         "reject_reasons": dict(sorted(reject_reasons.items(), key=lambda item: -item[1])[:6]),
-        "daily": [
-            {"trade_date": day, "filled_count": int(count), "amount": amount}
-            for day, (count, amount) in sorted(daily.items())
-        ],
+        "daily": [{"trade_date": day, "amount": amount} for day, amount in sorted(daily.items())],
     }
 
 

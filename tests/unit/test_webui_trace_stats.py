@@ -724,7 +724,6 @@ def test_project_compaction_and_notice_blocks() -> None:
         "replaced_call_range": [1, 12],
         "dropped_messages": 40,
         "summary": "strategy state and open threads",
-        "summary_chars": 900,
         "error": "",
     }
     assert (blocks[3]["trigger"], blocks[3]["status"], blocks[3]["error"]) == ("runtime", "error", "provider timeout")

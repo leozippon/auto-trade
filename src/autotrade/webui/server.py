@@ -116,35 +116,7 @@ def _raw_generation_status(repo_root: Path) -> dict[str, object]:
 # whole-history re-pull), which health names.
 _HEALTHY_RAW_STATES = frozenset({"committed", "absent", "updating"})
 
-_UNREADABLE_HITL_HEALTH_ERROR = "HITL control plane is unreadable"
 _UNREADABLE_IDENTITY = "experiment identity state is unreadable"
-
-
-def _health_unreadable_experiments(
-    items: list[dict[str, object]],
-) -> list[dict[str, object]]:
-    """HTTP-boundary view of broken experiment control planes.
-
-    Health is a pathless contract. ``read_status`` ValueError text embeds the
-    absolute HITL path; keep experiment id and exception category, replace the
-    body with a stable phrase.
-    """
-    public: list[dict[str, object]] = []
-    for item in items:
-        raw = str(item.get("error") or "").strip()
-        category, sep, _detail = raw.partition(": ")
-        error = (
-            f"{category}: {_UNREADABLE_HITL_HEALTH_ERROR}"
-            if sep and category
-            else _UNREADABLE_HITL_HEALTH_ERROR
-        )
-        public.append(
-            {
-                "experiment_id": str(item.get("experiment_id") or ""),
-                "error": error,
-            }
-        )
-    return public
 
 
 class _Body(BaseModel):
@@ -347,7 +319,7 @@ def create_app(repo_root: Path, experiments_root: Path | None = None) -> FastAPI
 
     @app.get("/api/health")
     def health() -> dict[str, object]:
-        unreadable = _health_unreadable_experiments(manager.unreadable_experiments())
+        unreadable = manager.unreadable_experiments()
         raw_generation = _raw_generation_status(root)
         # Honest status: degraded while the raw lake has an open issue or its
         # stamp cannot be read (absent = dev/test roots without a lake), or
