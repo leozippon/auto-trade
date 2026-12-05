@@ -2386,7 +2386,7 @@ function experimentCard(item, { archived = false } = {}) {
     readable ? cardEquityNode(item) : null,
   );
   const actions = el("div", { class: "actions" });
-  if (!archived && item.kind === "hitl" && item.resumable) {
+  if (!archived && item.resumable) {
     actions.append(
       el(
         "button",
@@ -2964,14 +2964,10 @@ async function renderDetailPage(experimentId, selectedKey) {
   const reason = endingReason(detail);
   if (reason) head.append(reason);
   if (errors.length) head.append(el("div", { class: "sub" }, errors.join(" ｜ ")));
-  const container = el("div", {}, head);
-  let barHost = null;
-  if (detail.kind === "hitl") {
-    // The state, what the worker is doing, the budget and the controls that
-    // act on it; where the experiment is, step by step, is the process list's job.
-    barHost = controlPanel(detail);
-    container.append(barHost);
-  }
+  // The state, what the worker is doing, the budget and the controls that
+  // act on it; where the experiment is, step by step, is the process list's job.
+  const barHost = controlPanel(detail);
+  const container = el("div", {}, head, barHost);
   // Creation-time context, one line high: it frames what follows without
   // pushing the live content down.
   container.append(mountedMemoryPanel(detail));
@@ -3012,8 +3008,7 @@ async function renderDetailPage(experimentId, selectedKey) {
       route(true);
     else if (detailView && fresh.revision !== detailView.detail.revision)
       await rereadDetail();
-    else if (detailView && detailView.barHost)
-      detailView.barHost.__follow(fresh);
+    else if (detailView) detailView.barHost.__follow(fresh);
   }, 4000);
 }
 
@@ -3996,7 +3991,7 @@ function sessionDetailPanel(detail, selectedKey) {
       panel.append(liveTracePanel(detail, session));
     panel.append(injectMessagePanel(detail, session));
   } else {
-    if (detail.kind === "hitl" && detail.stage === "research")
+    if (detail.stage === "research")
       panel.append(directivePanel(detail, session));
     // A session that stopped before it recorded anything has no record, but
     // the trace it wrote is still its own: its counters and its replay.
@@ -4632,11 +4627,9 @@ async function rereadDetail() {
   // The reader moved to another page while the read was in flight.
   if (detailView !== view) return;
   detailView.detail = detail;
-  if (detailView.barHost) {
-    const bar = controlPanel(detail);
-    detailView.barHost.replaceWith(bar);
-    detailView.barHost = bar;
-  }
+  const bar = controlPanel(detail);
+  detailView.barHost.replaceWith(bar);
+  detailView.barHost = bar;
   selectStep(detailView.selectedKey);
 }
 
