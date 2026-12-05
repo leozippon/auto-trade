@@ -840,7 +840,7 @@ class CreatePreflightTest(unittest.TestCase):
         template.parent.mkdir(parents=True)
         template.write_text("def generate_orders(context):\n    return []\n", encoding="utf-8")
         (repository / str(read_param(params, "llm_env_file"))).write_text(
-            "LIGHTING_API_KEY=test-only\nDEEPSEEK_API_KEY=test-only\n", encoding="utf-8"
+            "LIGHTING_API_KEY=test-only\n", encoding="utf-8"
         )
         heldout = pd.bdate_range(
             pd.Timestamp(DEFAULT_RESEARCH_GEOMETRY.heldout_start), periods=MIN_REGRESSION_DAYS

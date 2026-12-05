@@ -85,16 +85,12 @@ def _count(value: object) -> int | None:
 def cached_prompt_tokens(usage: Mapping[str, object]) -> int | None:
     """Prompt tokens the provider served from its cache, ``None`` if unreported.
 
-    DeepSeek reports ``prompt_cache_hit_tokens``; Chat Completions providers
-    (MiMo, the relay's chat ids) ``prompt_tokens_details.cached_tokens``; the
-    relay's responses dialect ``input_tokens_details.cached_tokens``. A usage
-    with none of them (vLLM) served nothing from a priced cache, but whether
-    it hit an unpriced one is unknown, not zero.
+    The relay's chat ids report ``prompt_tokens_details.cached_tokens``, its
+    responses dialect ``input_tokens_details.cached_tokens``. A usage with
+    neither (vLLM) served nothing from a priced cache, but whether it hit an
+    unpriced one is unknown, not zero.
     """
 
-    hit = _count(usage.get("prompt_cache_hit_tokens"))
-    if hit is not None:
-        return hit
     for key in ("prompt_tokens_details", "input_tokens_details"):
         details = usage.get(key)
         if isinstance(details, Mapping):
@@ -109,8 +105,8 @@ def cache_write_tokens(usage: Mapping[str, object]) -> int:
 
     Writes are part of ``prompt_tokens`` and not of the cached count. The
     relay reports them for its responses dialect as
-    ``input_tokens_details.cache_write_tokens``; its chat ids, DeepSeek, MiMo
-    and vLLM report no write.
+    ``input_tokens_details.cache_write_tokens``; its chat ids and vLLM report
+    no write.
     """
 
     details = usage.get("input_tokens_details")

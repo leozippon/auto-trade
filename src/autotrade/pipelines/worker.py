@@ -208,11 +208,10 @@ class LLMWorkerSettings:
         """One conversation role's compaction budget (main or subagent).
 
         Its bound is the role's own model's window less
-        ``COMPACTION_SAFETY_MARGIN_TOKENS`` and, where the output shares that
-        window (``ModelProfile.output_shares_context_window``), less that
-        role's output budget, so prompt plus output never exceeds what the
-        model accepts; the compaction model, which must read the whole
-        conversation, bounds it the same way with its own output budget. The
+        ``COMPACTION_SAFETY_MARGIN_TOKENS`` and that role's output budget, so
+        prompt plus output never exceeds what the model accepts; the
+        compaction model, which must read the whole conversation, bounds it
+        the same way with its own output budget. The
         threshold is the smaller bound unless the experiment's
         ``compact_token_threshold`` names a lower one; a higher one is
         refused, as is a window with no room for the output budget at all.
@@ -227,13 +226,10 @@ class LLMWorkerSettings:
             profile = model_profile(self.model_for(bound_role))
             if profile.context_window_tokens is None:
                 continue
-            output = (
-                self.max_tokens_for(bound_role)
-                if profile.output_shares_context_window
-                else 0
-            )
             bound = (
-                profile.context_window_tokens - output - COMPACTION_SAFETY_MARGIN_TOKENS
+                profile.context_window_tokens
+                - self.max_tokens_for(bound_role)
+                - COMPACTION_SAFETY_MARGIN_TOKENS
             )
             if bound <= 0:
                 raise ValueError(
@@ -252,7 +248,7 @@ class LLMWorkerSettings:
                 f"compact_token_threshold {threshold:,} exceeds the {role} conversation's "
                 f"bound {bound:,}: the context window of its model and of the compaction "
                 f"model, less {COMPACTION_SAFETY_MARGIN_TOKENS:,} tokens and each "
-                f"one's output budget where the output shares the window"
+                f"one's output budget"
             )
         return replace(self.compaction, token_threshold=threshold)
 

@@ -588,7 +588,7 @@ _FIELDS: list[dict[str, object]] = [
         "type": "choice",
         "choices": list(reversed(REASONING_EFFORTS)),
         "choice_labels": {"xhigh": "极高", "medium": "中", "low": "低"},
-        "help": "启用推理模式时 Agent 主对话与子代理的推理强度；三档即本机 Qwen 模板在线上真正区分的档位。推理只有开关、没有强度档的模型（mimo-v2.6-flash）不使用此项。",
+        "help": "启用推理模式时 Agent 主对话与子代理的推理强度；三档即本机 Qwen 模板在线上真正区分的档位。",
     },
     {
         "key": "no_thinking",
@@ -613,7 +613,7 @@ _FIELDS: list[dict[str, object]] = [
         "type": "int",
         "optional": True,
         "advanced": True,
-        "help": "估算上下文 token 超过该值时触发语义压缩。留空（默认）时主对话与子代理各按自己的上限压缩：该角色模型的上下文窗口 − 8,192，输出与窗口共用时再减输出上限，且不超过压缩模型按同一算式的上限（百万窗口的模型约 96 万，窗口只算输入的 Gemini 约 98 万）。填入的值是更低的阈值，超过上限即拒绝创建。",
+        "help": "估算上下文 token 超过该值时触发语义压缩。留空（默认）时主对话与子代理各按自己的上限压缩：该角色模型的上下文窗口 − 8,192 − 输出上限，且不超过压缩模型按同一算式的上限。填入的值是更低的阈值，超过上限即拒绝创建。",
     },
     {
         "key": "compact_keep_recent_messages",

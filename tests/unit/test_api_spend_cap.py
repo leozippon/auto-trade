@@ -15,8 +15,8 @@ from autotrade.environment.llm import (
     estimate_chat_request_tokens,
     model_profile,
 )
-from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL, MIMO_FLASH_MODEL
-from autotrade.environment.llm.pricing import FREE, TokenPrices
+from autotrade.environment.llm.model_profiles import LOCAL_QWEN_MODEL
+from autotrade.environment.llm.pricing import FREE
 from autotrade.environment.time_budget import InferenceTimeBudget
 from autotrade.pipelines.config import BudgetUsed
 from autotrade.pipelines.research_session import SessionBudgetLLM, SessionCallBudget
@@ -32,14 +32,7 @@ def _response(usage: dict[str, object], content: str = "ok") -> ProviderResponse
 @pytest.mark.parametrize(
     "usage",
     [
-        # DeepSeek (and the relay's DeepSeek id): hit/miss split.
-        {
-            "prompt_tokens": 1_000,
-            "completion_tokens": 300,
-            "prompt_cache_hit_tokens": 600,
-            "prompt_cache_miss_tokens": 400,
-        },
-        # MiMo and the relay's chat ids: OpenAI prompt details.
+        # The relay's chat ids: OpenAI prompt details.
         {
             "prompt_tokens": 1_000,
             "completion_tokens": 300,
@@ -56,7 +49,7 @@ def _response(usage: dict[str, object], content: str = "ok") -> ProviderResponse
             "completion_tokens": 300,
         },
     ],
-    ids=["deepseek", "chat-completions", "responses"],
+    ids=["chat-completions", "responses"],
 )
 def test_every_cached_usage_shape_bills_the_same_split(usage):
     # None of these shapes reports a cache write, so none is billed.
@@ -112,19 +105,11 @@ def test_a_reply_without_usage_is_estimated_never_free():
 
 
 def test_costs_follow_the_catalog_price_of_the_configured_model():
-    prices = model_profile(MIMO_FLASH_MODEL).prices
-
-    assert prices == TokenPrices(0.141, 0.0028, 0.282, 0.141)
-    assert prices.cost_usd((1_000_000, 1_000_000, 1_000_000, 0)) == pytest.approx(0.4258)
-    # The relay's single-tier Chat Completions ids at their listed prices,
-    # DeepSeek-V4.1-Flash at the weekday peak: a million each of uncached,
-    # cached and completion tokens.
-    for model, cost in (
-        ("DeepSeek-V4.1-Flash", 0.2975 + 0.0059 + 1.1901),
-        ("qwen3.8-max-0902", 1.7851 + 0.2231 + 5.3553),
-    ):
-        tokens = (1_000_000, 1_000_000, 1_000_000, 0)
-        assert model_profile(model).prices.cost_usd(tokens) == pytest.approx(cost), model
+    # The relay's DeepSeek-V4.1-Flash at its weekday-peak list prices: a
+    # million each of uncached, cached and completion tokens.
+    tokens = (1_000_000, 1_000_000, 1_000_000, 0)
+    cost = model_profile("DeepSeek-V4.1-Flash").prices.cost_usd(tokens)
+    assert cost == pytest.approx(0.2975 + 0.0059 + 1.1901)
 
 
 def test_the_local_model_is_free_and_every_hosted_model_is_priced():
@@ -216,17 +201,17 @@ def test_the_local_model_meters_zero():
 
 def test_the_cap_refuses_every_role_once_the_charged_spend_reaches_it():
     budget = SessionCallBudget(
-        max_calls=40, max_api_spend_usd=0.002, time_budget=InferenceTimeBudget(duration_seconds=60)
+        max_calls=40, max_api_spend_usd=0.005, time_budget=InferenceTimeBudget(duration_seconds=60)
     )
     usage = {"prompt_tokens": 10_000, "completion_tokens": 1_000}
-    gateway = _priced(MIMO_FLASH_MODEL, "mimo", [_response(usage)] * 3)
+    gateway = _priced("DeepSeek-V4.1-Flash", "lighting", [_response(usage)] * 3)
     main = SessionBudgetLLM(gateway, budget=budget, role="main")
     child = SessionBudgetLLM(gateway, budget=budget, role="subagent")
 
     main.complete(MESSAGES)
     child.complete(MESSAGES)
 
-    assert budget.api_spend_usd == pytest.approx(2 * 0.001692)
+    assert budget.api_spend_usd == pytest.approx(2 * 0.0041651)
     for role in (main, child):
         with pytest.raises(ApiSpendExhausted, match="API spend budget exhausted"):
             role.complete(MESSAGES)

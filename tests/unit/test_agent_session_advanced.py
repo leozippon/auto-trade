@@ -1757,7 +1757,6 @@ def test_context_fit_sends_with_the_gateway_clamp_when_only_the_output_budget_ov
         requested_max_tokens=5_000,
         estimated_prompt_tokens=prompt_tokens,
         context_window=window,
-        output_shares_window=True,
     )
     assert prompt_fits and clamped == window - prompt_tokens - CONTEXT_OUTPUT_TOKEN_MARGIN
     # Untouched content: no compactor is attached and there is no tool result

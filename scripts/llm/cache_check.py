@@ -8,7 +8,7 @@ prompt, so the first call cannot read an earlier run's cache. Prints each
 call's prompt, cached, write and output tokens, its list price and the
 model id the upstream reported.
 
-    <quant python> scripts/llm/cache_check.py gemini-4-argon
+    <quant python> scripts/llm/cache_check.py gpt-6.1-sol
     <quant python> scripts/llm/cache_check.py DeepSeek-V4.1-Flash --calls 3
 
 Exit status 1 when no call after the first shows a cache read or write. The

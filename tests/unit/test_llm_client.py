@@ -21,6 +21,7 @@ from autotrade.environment.llm import (
     ChatMessage,
     LLMProxyError,
     MalformedToolCallError,
+    ProviderRefusalError,
     build_model_gateway,
     estimate_chat_request_tokens,
     malformed_tool_call_messages,
@@ -38,9 +39,9 @@ from tests.unit.support.llm_fixture import FakeTransport
 def make_config(**kwargs) -> OpenAICompatibleConfig:
     values = {
         "api_key": "secret",
-        "provider": "deepseek",
-        "model": "deepseek-flash",
-        "base_url": "https://api.deepseek.com",
+        "provider": "lighting",
+        "model": "DeepSeek-V4.1-Flash",
+        "base_url": "https://lightingtheword.com/v1",
         "request_dialect": "deepseek",
         "conversation_log_dir": None,
     }
@@ -210,7 +211,7 @@ def _provider_server():
 
 def _response(message):
     return {
-        "model": "deepseek-flash",
+        "model": "DeepSeek-V4.1-Flash",
         "choices": [{"message": message}],
         "usage": {"total_tokens": 3},
     }
@@ -277,7 +278,7 @@ INVALID_COMPLETE_TOOL_CALLS = (
 
 def test_config_repr_redacts_api_key():
     fake_secret = "sk-" + "testsecret123456"
-    config = make_config(api_key=fake_secret, model="deepseek-flash")
+    config = make_config(api_key=fake_secret)
     assert fake_secret not in repr(config)
     assert fake_secret not in json.dumps(config.safe_metadata())
 
@@ -285,12 +286,11 @@ def test_config_repr_redacts_api_key():
 def test_config_rejects_unsupported_values():
     for update, message in (
         ({"api_key": ""}, "api_key"),
-        ({"base_url": "http://api.deepseek.com"}, "HTTPS"),
+        ({"base_url": "http://lightingtheword.com/v1"}, "HTTPS"),
         ({"max_tokens": 0}, "positive"),
         ({"retry_backoff_seconds": 0}, "retry_backoff_seconds"),
         ({"temperature": 3.0}, "temperature"),
         ({"reasoning_effort": "turbo"}, "reasoning_effort"),
-        ({"user_id": "bad id"}, "user_id"),
         ({"conversation_log_dir": ""}, "conversation_log_dir"),
     ):
         with pytest.raises(ValueError, match=message):
@@ -391,27 +391,24 @@ def test_response_without_reasoning_keeps_legacy_message_shape():
     )
 
 
-def test_proxy_sends_model_thinking_reasoning_user_id_and_response_budget():
+def test_proxy_sends_model_thinking_reasoning_and_response_budget():
     transport = FakeTransport([_response({"content": "done"})])
     proxy = OpenAICompatibleProxy(
         make_config(
-            model="deepseek-flash",
             thinking_enabled=True,
             reasoning_effort="xhigh",
             max_tokens=900,
             temperature=0.25,
-            user_id="autotrade_user-1",
         ),
         transport=transport,
     )
     proxy.complete([ChatMessage("user", "research")], max_tokens=700)
     body = transport.requests[0][2]
-    assert body["model"] == "deepseek-flash"
+    assert body["model"] == "DeepSeek-V4.1-Flash"
     assert body["thinking"] == {"type": "enabled"}
     assert body["reasoning_effort"] == "max"
     assert body["max_tokens"] == 700
     assert body["temperature"] == 0.25
-    assert body["user_id"] == "autotrade_user-1"
     assert "api_key" not in body
 
 
@@ -448,65 +445,11 @@ def test_catalog_refuses_a_model_it_does_not_list():
         model_profile("not-a-catalog-model")
 
 
-def test_recorded_deepseek_flash_stream_with_usage_on_the_last_choice_chunk():
-    """The shape deepseek-flash streamed to the 2026-10-02 smoke (thinking on,
-    one tool call), ids shortened: usage is null on every chunk and arrives on
-    the final chunk that also carries the finish_reason."""
-
-    def chunk(delta: dict[str, object], finish_reason=None, usage=None):
-        return {
-            "id": "rec-1",
-            "object": "chat.completion.chunk",
-            "model": "deepseek-flash",
-            "system_fingerprint": "fp",
-            "choices": [
-                {"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish_reason}
-            ],
-            "usage": usage,
-        }
-
-    call = {"index": 0, "id": "call_00_Q", "type": "function"}
-    raw = _stream_response(
-        chunk({"role": "assistant", "content": None, "reasoning_content": ""}),
-        chunk({"content": None, "reasoning_content": "The user"}),
-        chunk({"content": None, "reasoning_content": " wants a quote."}),
-        chunk({"tool_calls": [{**call, "function": {"name": "get_quote", "arguments": ""}}]}),
-        chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"symbol": "600519.SH"}'}}]}),
-        chunk(
-            {"content": "", "reasoning_content": None},
-            "tool_calls",
-            {
-                "prompt_tokens": 318,
-                "completion_tokens": 64,
-                "total_tokens": 382,
-                "prompt_tokens_details": {"cached_tokens": 0},
-                "completion_tokens_details": {"reasoning_tokens": 22},
-                "prompt_cache_hit_tokens": 0,
-                "prompt_cache_miss_tokens": 318,
-            },
-        ),
-    )
-    transport = FakeTransport([raw])
-    proxy = OpenAICompatibleProxy(
-        make_config(thinking_enabled=True, reasoning_effort="xhigh"), transport=transport
-    )
-
-    response = proxy.complete([ChatMessage("user", "quote")], tools=[{"type": "function"}])
-
-    assert transport.requests[0][2]["stream_options"] == {"include_usage": True}
-    assert response.reasoning_content == "The user wants a quote."
-    assert [(c.id, c.name, c.arguments) for c in response.tool_calls] == [
-        ("call_00_Q", "get_quote", {"symbol": "600519.SH"})
-    ]
-    assert response.usage["prompt_cache_miss_tokens"] == 318
-    assert response.usage["completion_tokens_details"] == {"reasoning_tokens": 22}
-
-
 def test_proxy_reassembles_streamed_native_tool_call():
     chunks = [
         {},
         {
-            "model": "deepseek-flash",
+            "model": "DeepSeek-V4.1-Flash",
             "choices": [
                 {
                     "delta": {
@@ -544,7 +487,7 @@ def test_proxy_reassembles_streamed_native_tool_call():
         + "\n\ndata: [DONE]\n"
     ).encode()
     transport = FakeTransport([raw])
-    proxy = OpenAICompatibleProxy(make_config(model="deepseek-flash"), transport=transport)
+    proxy = OpenAICompatibleProxy(make_config(), transport=transport)
     result = proxy.complete(
         [ChatMessage("user", "inspect")],
         tools=[{"type": "function"}],
@@ -597,6 +540,7 @@ def _loopback_proxy(base_url: str, *, timeout: float) -> OpenAICompatibleProxy:
             provider="vllm",
             model=LOCAL_QWEN_MODEL,
             base_url=base_url,
+            request_dialect="vllm-qwen",
             timeout_seconds=timeout,
             retry_transient=False,
             conversation_log_dir=None,
@@ -672,6 +616,7 @@ def test_http_error_redacts_long_credential_before_final_truncation():
                 provider="vllm",
                 model=LOCAL_QWEN_MODEL,
                 base_url=f"{root}/credential-boundary/v1",
+                request_dialect="vllm-qwen",
                 conversation_log_dir=None,
             )
         )
@@ -696,6 +641,7 @@ def test_http_error_redacts_long_endpoint_before_final_truncation():
                 provider="vllm",
                 model=LOCAL_QWEN_MODEL,
                 base_url=base_url,
+                request_dialect="vllm-qwen",
                 conversation_log_dir=None,
             )
         )
@@ -1305,7 +1251,7 @@ def test_stream_tool_call_complete_at_max_tokens_is_still_delivered():
 
 def test_json_tool_call_cut_at_max_tokens_is_rejected_without_retry():
     payload = {
-        "model": "deepseek-flash",
+        "model": "DeepSeek-V4.1-Flash",
         "choices": [
             {
                 "message": {
@@ -1332,6 +1278,21 @@ def test_json_tool_call_cut_at_max_tokens_is_rejected_without_retry():
     with pytest.raises(LLMProxyError, match="finish_reason=length") as caught:
         proxy.complete([ChatMessage("user", "hello")], tools=({"type": "function"},))
     assert caught.value.retryable is False
+    assert len(transport.requests) == 1
+
+
+def test_content_filter_reply_is_a_refusal_never_an_answer():
+    """A reply under finish_reason content_filter is the provider's refusal:
+    rejected once, without a retry, and its text is never the answer."""
+
+    refusal = _response({"content": "The request was considered high risk"})
+    refusal["choices"][0]["finish_reason"] = "content_filter"
+    transport = FakeTransport([refusal])
+    proxy = OpenAICompatibleProxy(make_config(), transport=transport)
+
+    with pytest.raises(ProviderRefusalError, match="considered high risk") as raised:
+        proxy.complete([ChatMessage("user", "summarize")])
+    assert raised.value.retryable is False
     assert len(transport.requests) == 1
 
 
@@ -1365,7 +1326,7 @@ def test_complete_writes_conversation_log(tmp_path: Path):
         [
             {
                 "id": "resp",
-                "model": "deepseek-flash",
+                "model": "DeepSeek-V4.1-Flash",
                 "choices": [{"message": {"content": '{"action":"hold"}'}}],
                 "usage": {"total_tokens": 12},
             }
@@ -1381,7 +1342,7 @@ def test_complete_writes_conversation_log(tmp_path: Path):
     records = _log_records(tmp_path)
     started, record = records[0], records[-1]
     assert [item["status"] for item in records] == ["started", "ok"]
-    assert record["provider"] == "deepseek"
+    assert record["provider"] == "lighting"
     # The payload is stored once (the first attempt's started record); the
     # terminal record joins it via call_id, not a duplicate.
     assert started["payload"]["messages"][1]["content"] == "json please"
@@ -1599,7 +1560,7 @@ def test_invalid_stream_structure_is_not_retried(chunk: object):
 def test_conversation_log_redacts_sensitive_dict_keys(tmp_path: Path):
     payload = {
         "id": "resp-sk-secretvalue123456",
-        "model": "deepseek-flash",
+        "model": "DeepSeek-V4.1-Flash",
         "choices": [{"message": {"content": '{"action":"hold"}'}}],
         "usage": {"total_tokens": 12, "secret": "usage-secret"},
         "api_key": "plain-secret",
@@ -1633,7 +1594,7 @@ def test_conversation_log_redacts_configured_credential_value_everywhere(
     credential = "opaque-configured-value-4815162342"
     returned_content = f"prefix {credential} suffix"
     payload = {
-        "model": "deepseek-flash",
+        "model": "DeepSeek-V4.1-Flash",
         "choices": [{"message": {"content": returned_content}}],
         "usage": {
             "total_tokens": 3,
@@ -1685,6 +1646,7 @@ def test_configured_provider_url_never_enters_persistent_audit(tmp_path: Path):
             provider="vllm",
             model=LOCAL_QWEN_MODEL,
             base_url=custom_url,
+            request_dialect="vllm-qwen",
             conversation_log_dir=tmp_path,
         ),
         transport=FakeTransport([_response({"content": custom_url})]),
@@ -1737,7 +1699,6 @@ def test_local_vllm_uses_shared_stream_parser_without_deepseek_fields():
             reasoning_effort="xhigh",
             max_tokens=8_000,
             max_output_tokens=16_384,
-            user_id="",
             conversation_log_dir=None,
         ),
         transport=transport,
@@ -1753,7 +1714,7 @@ def test_local_vllm_uses_shared_stream_parser_without_deepseek_fields():
         "enable_thinking": True,
         "reasoning_effort": "xhigh",
     }
-    assert not {"thinking", "reasoning_effort", "user_id"} & body.keys()
+    assert not {"thinking", "reasoning_effort"} & body.keys()
     assert body["max_tokens"] == 8_000
     assert response.tool_calls[0].arguments == {"path": "main.py"}
     assert response.usage == {"total_tokens": 17}
@@ -1777,6 +1738,7 @@ def test_openai_compatible_config_rejects_invalid_output_cap():
             provider="vllm",
             model=LOCAL_QWEN_MODEL,
             base_url="http://127.0.0.1:8010/v1",
+            request_dialect="vllm-qwen",
             max_output_tokens=0,
         )
 
@@ -1788,6 +1750,7 @@ def test_generic_provider_rejects_model_path_traversal():
             provider="vllm",
             model="../../escaped",
             base_url="http://127.0.0.1:8010/v1",
+            request_dialect="vllm-qwen",
         )
 
 
@@ -1821,27 +1784,6 @@ def test_model_factory_reads_local_endpoint_and_key_from_export_env(tmp_path: Pa
         == "bounded"
     )
     assert transport.requests[0][2]["max_tokens"] == 8_000
-
-
-def test_model_factory_reads_deepseek_endpoint_from_fixed_env_key(tmp_path: Path):
-    path = tmp_path / ".env"
-    path.write_text(
-        "export DEEPSEEK_API_KEY='provider-key'\n"
-        "export DEEPSEEK_BASE_URL='https://trusted-deepseek.example.test/v1'\n",
-        encoding="utf-8",
-    )
-    proxy = build_model_gateway("deepseek-flash", env_file=path, max_tokens=8_000)
-    assert isinstance(proxy, OpenAICompatibleProxy)
-    assert (proxy.provider, proxy.config.request_dialect) == ("deepseek", "deepseek")
-    # The DeepSeek dialect is the one that sends a user id.
-    assert proxy.config.user_id == "autotrade-hl"
-    assert proxy.config.base_url == "https://trusted-deepseek.example.test/v1"
-    assert proxy.config.max_tokens == 8_000
-    # What the account's GET /models reports for deepseek-flash.
-    assert proxy.context_window_tokens == 1_048_576
-    assert proxy.config.max_output_tokens == 393_216
-    capped = build_model_gateway("deepseek-flash", env_file=path, max_tokens=500_000)
-    assert capped.config.max_tokens == 393_216
 
 
 def test_local_conversation_log_uses_truthful_provider_path(tmp_path: Path):
