@@ -3794,7 +3794,6 @@ def test_child_thinking_level_reaches_the_budget_wrapped_gateway() -> None:
             request_dialect="vllm-qwen",
             thinking_enabled=True,
             reasoning_effort="xhigh",
-            stream_tool_calls=False,
             conversation_log_dir=None,
             context_window_tokens=262_144,
         ),

@@ -270,7 +270,6 @@ class OpenAICompatibleConfig:
     temperature: float = 0.0
     thinking_enabled: bool = False
     reasoning_effort: str | None = None
-    stream_tool_calls: bool = True
     user_id: str = "autotrade-hl"
     conversation_log_dir: str | Path | None = None
     context_window_tokens: int | None = None
@@ -512,7 +511,7 @@ class OpenAICompatibleProxy:
             # MiMo would answer a "none" as "auto"; a model that sees no tool
             # schema cannot call one, which is what "none" asks for.
             tools = ()
-        stream = bool(tools and self.config.stream_tool_calls)
+        stream = bool(tools)
         requested_max_tokens = max_tokens or self.config.max_tokens
         if self.config.max_output_tokens is not None:
             requested_max_tokens = min(

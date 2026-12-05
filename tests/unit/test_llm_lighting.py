@@ -9,7 +9,6 @@ event sequence ``output_item.added`` / ``function_call_arguments.delta`` /
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -94,7 +93,6 @@ def _proxy(
     *,
     model: str = MODEL,
     env_text=None,
-    stream_tool_calls: bool | None = None,
     **kwargs,
 ):
     env_file = _env(tmp_path, env_text)
@@ -106,12 +104,9 @@ def _proxy(
     )
     assert isinstance(gateway, LightingProxy)
     transport = FakeTransport(outcomes)
-    config = gateway.config
-    if stream_tool_calls is not None:
-        config = replace(config, stream_tool_calls=stream_tool_calls)
     return (
         LightingProxy(
-            config,
+            gateway.config,
             fallback_api_key=gateway.fallback_api_key,
             fallback_key_env=gateway.fallback_key_env,
             transport=transport,
@@ -643,7 +638,10 @@ def test_responses_usage_is_normalized_to_the_shared_names(tmp_path: Path):
     assert plain.usage["completion_tokens"] == 3
 
 
-def test_responses_non_stream_parses_a_message_and_a_function_call(tmp_path: Path):
+def test_responses_json_answer_to_a_stream_parses_a_message_and_a_function_call(
+    tmp_path: Path,
+):
+    """A transport that ignores ``stream=true`` answers with the JSON body."""
     proxy, transport = _proxy(
         tmp_path,
         [
@@ -652,12 +650,11 @@ def test_responses_non_stream_parses_a_message_and_a_function_call(tmp_path: Pat
                 call=("call_1", "get_quote", '{"symbol":"600519.SH"}'),
             )
         ],
-        stream_tool_calls=False,
     )
 
     response = proxy.complete([ChatMessage("user", "quote")], tools=TOOLS)
 
-    assert transport.bodies[0]["stream"] is False
+    assert transport.bodies[0]["stream"] is True
     assert response.content == "600519.SH closed at 1432.50."
     assert [(call.id, call.name, call.arguments) for call in response.tool_calls] == [
         ("call_1", "get_quote", {"symbol": "600519.SH"})

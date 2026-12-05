@@ -1325,7 +1325,7 @@ def test_json_tool_call_cut_at_max_tokens_is_rejected_without_retry():
     }
     transport = FakeTransport([payload])
     proxy = OpenAICompatibleProxy(
-        make_config(stream_tool_calls=False),
+        make_config(),
         transport=transport,
         sleep=lambda _seconds: None,
     )
