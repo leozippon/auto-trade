@@ -13,10 +13,7 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
-
-from autotrade.common.env import env_value
+from typing import Any, cast
 
 from .openai_compatible import (
     OpenAICompatibleConfig,
@@ -27,15 +24,11 @@ from .openai_compatible import (
 from .pricing import LongContextTier, TokenPrices
 from .proxy import (
     ChatMessage,
-    LLMProxy,
     LLMProxyError,
     ProviderRefusalError,
     ProviderResponse,
     ToolCall,
 )
-
-if TYPE_CHECKING:  # annotation-only: model_profiles imports this module
-    from .model_profiles import ModelProfile
 
 API_KEY_ENV = "LIGHTING_API_KEY"
 API_KEY_ALT_ENV = "LIGHTING_API_KEY_ALT"
@@ -142,61 +135,6 @@ def is_credential_failure(error: LLMProxyError) -> bool:
         message = str(error).lower()
         return any(marker in message for marker in _EXHAUSTED_ACCOUNT_MARKERS)
     return False
-
-
-def build_gateway(
-    *,
-    profile: ModelProfile,
-    model: str,
-    api_key: str,
-    base_url: str,
-    env_file: str | Path,
-    timeout_seconds: float,
-    retry_transient: bool,
-    retry_backoff_seconds: float,
-    max_tokens: int,
-    temperature: float,
-    thinking_enabled: bool,
-    reasoning_effort: str | None,
-    conversation_log_dir: str | Path | None,
-    llm_key: str,
-) -> LLMProxy:
-    """Build one relay role gateway; called only by ``model_profiles``.
-
-    The endpoint and both credentials come from the profile's fixed
-    environment keys, so no experiment parameter can point them elsewhere.
-    ``api_key`` is the ``llm_key`` credential, already resolved; the other
-    one is read here as the fallback.
-    """
-
-    fallback_key_env = API_KEY_ALT_ENV if llm_key == "primary" else API_KEY_ENV
-    return cast(
-        LLMProxy,
-        LightingProxy(
-            OpenAICompatibleConfig(
-                api_key=api_key,
-                provider=profile.provider,
-                model=model,
-                base_url=base_url,
-                request_dialect=profile.request_dialect,
-                timeout_seconds=timeout_seconds,
-                retry_transient=retry_transient,
-                retry_backoff_seconds=retry_backoff_seconds,
-                max_tokens=max_tokens,
-                max_output_tokens=profile.max_output_tokens,
-                temperature=temperature,
-                thinking_enabled=thinking_enabled,
-                # A level rides only with thinking on: the responses dialect
-                # sends no field when thinking is off (the relay's gpt-6 ids
-                # have no "none" tier).
-                reasoning_effort=reasoning_effort if thinking_enabled else None,
-                conversation_log_dir=conversation_log_dir,
-                context_window_tokens=profile.context_window_tokens,
-            ),
-            fallback_api_key=env_value(fallback_key_env, env_file),
-            fallback_key_env=fallback_key_env,
-        ),
-    )
 
 
 class LightingProxy(OpenAICompatibleProxy):
@@ -810,6 +748,5 @@ __all__ = [
     "MODEL_CHOICES",
     "MODEL_PROFILES",
     "LightingProxy",
-    "build_gateway",
     "is_credential_failure",
 ]

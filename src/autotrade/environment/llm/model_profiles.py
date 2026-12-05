@@ -178,62 +178,52 @@ def build_model_gateway(
     """
 
     profile = model_profile(model)
+    relay = profile.provider == "lighting"
     if llm_key not in LLM_KEYS:
         raise ValueError(f"llm_key must be one of {', '.join(LLM_KEYS)}, got {llm_key!r}")
-    if llm_key != "primary" and profile.provider != "lighting":
+    if llm_key != "primary" and not relay:
         raise ValueError(
             f"llm_key {llm_key} chooses the relay's key, and model {model} is "
             f"served by {profile.provider}, which has one"
         )
-    effective_max_tokens = effective_max_output_tokens(model, max_tokens)
-    key_env = (
-        _lighting.LLM_KEY_ENVS[llm_key]
-        if profile.provider == "lighting"
-        else profile.api_key_env
-    )
+    key_env = _lighting.LLM_KEY_ENVS[llm_key] if relay else profile.api_key_env
     key = _api_key(key_env, model, env_file, required=require_credentials) or "preflight"
     base_url = (
         env_value(profile.base_url_env, env_file)
         if profile.base_url_env is not None
         else ""
     ) or profile.default_base_url
-    if profile.provider == "lighting":
-        return _lighting.build_gateway(
-            profile=profile,
-            model=model,
-            api_key=key,
-            base_url=base_url,
-            env_file=env_file,
-            timeout_seconds=timeout_seconds,
-            retry_transient=retry_transient,
-            retry_backoff_seconds=retry_backoff_seconds,
-            max_tokens=effective_max_tokens,
-            temperature=temperature,
-            thinking_enabled=thinking_enabled,
-            reasoning_effort=reasoning_effort,
-            conversation_log_dir=conversation_log_dir,
-            llm_key=llm_key,
-        )
+    config = OpenAICompatibleConfig(
+        api_key=key,
+        provider=profile.provider,
+        model=model,
+        base_url=base_url,
+        request_dialect=profile.request_dialect,
+        timeout_seconds=timeout_seconds,
+        retry_transient=retry_transient,
+        retry_backoff_seconds=retry_backoff_seconds,
+        max_tokens=effective_max_output_tokens(model, max_tokens),
+        max_output_tokens=profile.max_output_tokens,
+        temperature=temperature,
+        thinking_enabled=thinking_enabled,
+        # A level rides only with thinking on: no dialect sends one with
+        # thinking off (the relay's gpt-6 ids have no "none" tier).
+        reasoning_effort=reasoning_effort if thinking_enabled else None,
+        conversation_log_dir=conversation_log_dir,
+        context_window_tokens=profile.context_window_tokens,
+    )
+    if not relay:
+        return cast(LLMProxy, OpenAICompatibleProxy(config))
+    # The relay's other key is the fallback, read from its fixed variable too.
+    fallback_key_env = (
+        _lighting.API_KEY_ALT_ENV if llm_key == "primary" else _lighting.API_KEY_ENV
+    )
     return cast(
         LLMProxy,
-        OpenAICompatibleProxy(
-            OpenAICompatibleConfig(
-                api_key=key,
-                provider=profile.provider,
-                model=model,
-                base_url=base_url,
-                request_dialect=profile.request_dialect,
-                timeout_seconds=timeout_seconds,
-                retry_transient=retry_transient,
-                retry_backoff_seconds=retry_backoff_seconds,
-                max_tokens=effective_max_tokens,
-                max_output_tokens=profile.max_output_tokens,
-                temperature=temperature,
-                thinking_enabled=thinking_enabled,
-                reasoning_effort=reasoning_effort,
-                conversation_log_dir=conversation_log_dir,
-                context_window_tokens=profile.context_window_tokens,
-            )
+        _lighting.LightingProxy(
+            config,
+            fallback_api_key=env_value(fallback_key_env, env_file),
+            fallback_key_env=fallback_key_env,
         ),
     )
 
