@@ -130,6 +130,13 @@ def session_meter(
     )
 
 
+def silent_compactor(meter: SessionCallBudget) -> ContextCompactor:
+    """A default-configured compactor on ``meter`` whose model has no reply:
+    what a runner or an engine gets from these builders, because a test about
+    compaction brings its own."""
+    return ContextCompactor(SessionBudgetLLM(ScriptedLLM([]), budget=meter, role="compact"))
+
+
 def subagent_config(**limits: object) -> SubAgentConfig:
     """A sub-agent engine's limits: replies up to the narrowest catalog
     model's limit, the engine's own turn budget and pool width unless named."""
@@ -145,17 +152,16 @@ def make_runner(
     **kwargs: object,
 ) -> AgentSessionRunner:
     """A session runner over ``responses`` (or ``llm``) and ``tools`` under
-    ``config`` (``session_config()`` unless given). Unless given,
-    ``session_budget`` is a ``session_meter()`` on ``time_budget``, the
-    session's clock is that meter's (twenty minutes unless ``time_budget``
-    says otherwise) and ``compactor`` is a default-configured one on the
-    meter, whose model has no reply: a test about compaction brings its own.
-    Any other keyword goes to ``AgentSessionRunner`` unchanged."""
-    time_budget = kwargs.pop("time_budget", None)
-    meter = kwargs.pop("session_budget", None) or session_meter(time_budget=time_budget)  # type: ignore[arg-type]
-    compactor = kwargs.pop("compactor", None) or ContextCompactor(
-        SessionBudgetLLM(ScriptedLLM([]), budget=meter, role="compact")  # type: ignore[arg-type]
+    ``config`` (``session_config()`` unless given). The session's clock is
+    ``time_budget``, else its ``subagent`` engine's, else twenty minutes.
+    Unless given, ``session_budget`` is a ``session_meter()`` on that clock
+    and ``compactor`` a ``silent_compactor`` on the meter. Any other keyword
+    goes to ``AgentSessionRunner`` unchanged."""
+    time_budget = kwargs.pop("time_budget", None) or getattr(
+        kwargs.get("subagent"), "time_budget", None
     )
+    meter = kwargs.pop("session_budget", None) or session_meter(time_budget=time_budget)  # type: ignore[arg-type]
+    compactor = kwargs.pop("compactor", None) or silent_compactor(meter)  # type: ignore[arg-type]
     return AgentSessionRunner(
         llm=_scripted(responses, llm),
         tools=ToolRegistry(list(tools)),
@@ -177,12 +183,21 @@ def make_engine(
 ) -> SubAgentEngine:
     """A sub-agent engine over ``responses`` (or ``llm``) under ``config``
     (``subagent_config()`` unless given) whose tools default to one
-    ``DeclaredReadOnlyShell``; any other keyword goes to ``SubAgentEngine``
-    unchanged."""
+    ``DeclaredReadOnlyShell``. The children's clock is ``time_budget``, else
+    the ``compactor``'s, else twenty minutes; unless given, ``compactor`` is a
+    ``silent_compactor`` on that clock. A test whose gateways share a meter
+    hands in a compactor on the same meter. Any other keyword goes to
+    ``SubAgentEngine`` unchanged."""
+    time_budget = kwargs.pop("time_budget", None)
+    compactor = kwargs.pop("compactor", None) or silent_compactor(
+        session_meter(time_budget=time_budget)  # type: ignore[arg-type]
+    )
     return SubAgentEngine(
         llm=_scripted(responses, llm),
         tools=ToolRegistry([DeclaredReadOnlyShell()] if tools is None else list(tools)),
         config=config or subagent_config(),
+        time_budget=time_budget or compactor.session_time_budget,  # type: ignore[arg-type,union-attr]
+        compactor=compactor,  # type: ignore[arg-type]
         **kwargs,  # type: ignore[arg-type]
     )
 

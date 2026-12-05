@@ -375,11 +375,6 @@ class AgentSessionRunner:
         if self.subagent is not None:
             if self.subagent.event_sink is None:
                 self.subagent.event_sink = self._locked_event_sink
-            if self.subagent.compactor is None:
-                # Children get the parent's context window discipline: the
-                # same compaction gateway and thresholds, one fresh instance
-                # per child conversation.
-                self.subagent.compactor = compactor
             self.tools.register(AgentTool(self._launch_subagent))
         # The context-window discipline around every main-conversation call;
         # each child runs its own fitter over its own model and compactor.
@@ -393,7 +388,7 @@ class AgentSessionRunner:
         bindings: list[TimeBudgetBinding] = []
         if isinstance(llm, SessionTimeBudgetAware):
             bindings.append(TimeBudgetBinding("main_llm", llm.session_time_budget))
-        if subagent is not None and subagent.session_time_budget is not None:
+        if subagent is not None:
             bindings.append(TimeBudgetBinding("subagent", subagent.session_time_budget))
         bindings.append(TimeBudgetBinding("compactor", compactor.session_time_budget))
         bindings.extend(tools.time_budget_bindings())

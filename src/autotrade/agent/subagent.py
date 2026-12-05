@@ -544,7 +544,7 @@ class SubAgentConfig:
     max_tokens: int
     # Turn budget for a child whose launch omits ``max_turns``; None = only the
     # parent session deadline bounds it. Context is not a bound: a child
-    # compacts at the parent's threshold (``SubAgentEngine.compactor``).
+    # compacts at its own threshold (``SubAgentEngine.compactor``).
     max_turns: int | None = DEFAULT_SUBAGENT_MAX_TURNS
     # Children running at once; further launches queue in the same pool.
     max_concurrent: int = DEFAULT_SUBAGENT_MAX_CONCURRENT
@@ -567,17 +567,17 @@ class SubAgentEngine(SessionTimeBudgetAware):
         llm: LLMProxy,
         tools: ToolRegistry,
         config: SubAgentConfig,
-        time_budget: InferenceTimeBudget | None = None,
+        time_budget: InferenceTimeBudget,
+        compactor: ContextCompactor,
         event_sink: Callable[[TraceEvent, dict[str, object]], None] | None = None,
-        compactor: ContextCompactor | None = None,
     ) -> None:
         self.llm = llm
         self.tools = tools
         self.config = config
         self.event_sink = event_sink
-        # The parent session's compactor (gateway and thresholds); each child
-        # runs a fresh instance of it over its own conversation. The runner
-        # hands its own compactor down when none is given here.
+        # The children's compactor (the session's compaction gateway, at the
+        # threshold the children's own model allows); each child runs a fresh
+        # instance of it over its own conversation.
         self.compactor = compactor
         # Seconds of the shared session budget reserved for the parent alone:
         # a child's deadline is the session's remaining time minus this tail,
@@ -590,17 +590,15 @@ class SubAgentEngine(SessionTimeBudgetAware):
         bindings: list[TimeBudgetBinding] = []
         if isinstance(llm, SessionTimeBudgetAware):
             bindings.append(TimeBudgetBinding("subagent_llm", llm.session_time_budget))
-        if compactor is not None:
-            bindings.append(
-                TimeBudgetBinding("subagent_compactor", compactor.session_time_budget)
-            )
-        self.time_budget = validate_time_budget_bindings(
-            time_budget, tuple(bindings), owner="Sub-agent"
+        bindings.append(
+            TimeBudgetBinding("subagent_compactor", compactor.session_time_budget)
         )
+        validate_time_budget_bindings(time_budget, tuple(bindings), owner="Sub-agent")
+        self.time_budget = time_budget
         self._validate_tools()
 
     @property
-    def session_time_budget(self) -> InferenceTimeBudget | None:
+    def session_time_budget(self) -> InferenceTimeBudget:
         return self.time_budget
 
     def attach_cancel_event(self, event: threading.Event) -> None:
@@ -653,7 +651,7 @@ class SubAgentEngine(SessionTimeBudgetAware):
         context = ContextFitter(
             llm,
             max_tokens=self.config.max_tokens,
-            compactor=self.compactor.fresh() if self.compactor is not None else None,
+            compactor=self.compactor.fresh(),
             result_store=self.tools.result_store(),
             record=lambda event, payload: self._record_context(
                 event,
@@ -1060,8 +1058,6 @@ class SubAgentEngine(SessionTimeBudgetAware):
             )
 
     def _remaining_seconds(self) -> float:
-        if self.time_budget is None:
-            return float("inf")
         return max(self.time_budget.remaining() - self.parent_reserve_seconds, 0.0)
 
     def _provider_tools(self, allowed: frozenset[str]) -> tuple[dict[str, object], ...]:
@@ -1134,10 +1130,7 @@ class SubAgentEngine(SessionTimeBudgetAware):
         budget once took the parent's whole wrap-up window with it.
         """
 
-        return (
-            self.time_budget is not None
-            and self.time_budget.remaining() <= self.parent_reserve_seconds
-        )
+        return self.time_budget.remaining() <= self.parent_reserve_seconds
 
     def _validate_tools(self) -> None:
         # The role tables are the single allowlist: nesting, backtest, finish
