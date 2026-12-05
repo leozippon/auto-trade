@@ -746,6 +746,14 @@ class ExperimentManager:
             except (KeyError, ValueError) as exc:
                 raise ManagerError(str(exc)) from exc
             path = directory / HITL_DIR_NAME / CONTROL_NAME
+            if action == "resume":
+                # Before the control state is written: a resume starts the
+                # worker of an experiment whose worker has stopped.
+                _require_unfinished(
+                    experiment_id,
+                    directory,
+                    read_json_object_or_empty(directory / HITL_DIR_NAME / STATUS_NAME),
+                )
             # The two worker-signalling actions wait out a SIGTERM grace, so
             # they must not hold control_lock: an exiting worker still consumes
             # its own session controls under that lock, and blocking it there
