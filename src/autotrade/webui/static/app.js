@@ -596,23 +596,15 @@ function fmtSharpe(value) {
     : Number(value).toFixed(2);
 }
 
-/* What the worker is doing right now: a stage glyph, the stage, its progress
-   and the tool or call it is on, then a clock since the stage began. The clock
-   is an elapsed node, so whoever holds the line ticks it with
-   tickElapsedClocks; a caller that has its own duration passes elapsed: false.
-   `fraction: false` leaves out the progress, which only reads as done over
-   total: the home card's line carries no such fraction. Null when the status
-   carries no stage. */
-function activityNode(status, { elapsed = true, className = "activity", fraction = true } = {}) {
+/* What the worker is doing right now: a stage glyph, the stage and the tool
+   or call it is on, then a clock since the stage began. The clock is an
+   elapsed node, so whoever holds the line ticks it with tickElapsedClocks; a
+   caller that has its own duration passes elapsed: false. Null when the
+   status carries no stage. */
+function activityNode(status, { elapsed = true, className = "activity" } = {}) {
   const stage = status && status.environment_stage;
   if (!stage) return null;
   const progress = (status && status.environment_progress) || {};
-  const done = Number(progress.completed ?? progress.day_index);
-  const total = Number(progress.total ?? progress.total_days);
-  const measured =
-    fraction && Number.isFinite(done) && Number.isFinite(total) && total > 0
-      ? ` ${done}/${total}`
-      : "";
   const action = progress.tool
     ? ` · ${progress.tool}`
     : progress.call_index
@@ -622,7 +614,7 @@ function activityNode(status, { elapsed = true, className = "activity", fraction
     "span",
     { class: className },
     el("span", { class: "activity-icon", "aria-hidden": "true" }, ENVIRONMENT_STAGE_ICONS[stage] || "⏳"),
-    `${ENVIRONMENT_STAGE_LABELS[stage] || stage}${measured}${action}`,
+    `${ENVIRONMENT_STAGE_LABELS[stage] || stage}${action}`,
   );
   if (elapsed) {
     const clock = elapsedClockNode(
@@ -1517,7 +1509,7 @@ function fmtMonth(yyyymmdd) {
 
 /* A calendar range as a bar, with segments filled inside it and tick labels
    under it. Null when the range has no two dates. */
-function spanBar(start, end, segments, ticks, { mini = false, pending = false, progress = null } = {}) {
+function spanBar(start, end, segments, ticks, { mini = false, pending = false } = {}) {
   const from = dayIndex(start),
     to = dayIndex(end);
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
@@ -1535,14 +1527,6 @@ function spanBar(start, end, segments, ticks, { mini = false, pending = false, p
           title: segment.title || null,
         }),
       ),
-      // How far a running replay has got, over the whole range.
-      Number.isFinite(progress)
-        ? el("span", {
-            class: "span-progress",
-            style: `width:${(Math.max(0, Math.min(1, progress)) * 100).toFixed(1)}%`,
-            title: `回测进度 ${Math.round(Math.max(0, Math.min(1, progress)) * 100)}%`,
-          })
-        : null,
     ),
     el(
       "span",
@@ -2417,7 +2401,7 @@ function experimentCard(item, { archived = false } = {}) {
     attentionLine(item),
     readable ? pipelineStepper(item) : null,
     readable && item.worker_alive
-      ? activityNode(item.status, { className: "activity meta-line", fraction: false })
+      ? activityNode(item.status, { className: "activity meta-line" })
       : null,
     readable ? budgetBars(item.budget_used, item.budget, { mini: true }) : null,
     readable ? evidenceTiles(item) : null,
@@ -3333,22 +3317,15 @@ function mandateRows(capToken, bandToken, measured, row, t) {
   ];
 }
 
-/* What the three replay stages share: the plan's replay span, how the record
-   will be read (the experiment's own stamped rules), and how far a running
-   replay has got. */
+/* What the three replay stages share: the plan's replay span and how the
+   record will be read (the experiment's own stamped rules). */
 function replayContext(detail) {
   const forward = detail.forward;
   const session = (detail.sessions || []).find((entry) => entry.kind === "forward") || {};
-  const status = detail.status || {};
-  const progress = status.environment_progress || {};
-  const done = Number(progress.completed ?? progress.day_index);
-  const total = Number(progress.total ?? progress.total_days);
-  const replaying = detail.worker_alive && status.session_key === "forward";
   return {
     forward,
     replay: forward ? forward.replay || {} : session.replay || {},
     thresholds: session.thresholds,
-    progress: replaying && Number.isFinite(done) && Number.isFinite(total) && total > 0 ? done / total : null,
   };
 }
 
@@ -3412,17 +3389,17 @@ function forwardPoolBlock(readouts) {
   );
 }
 
-/* 前推回测: the forward slice alone — its span (progress while replaying),
-   once recorded the holder's line and its seed replicates, and the slice's
-   own statistics. Reported, never judged. */
+/* 前推回测: the forward slice alone — its span, once recorded the holder's
+   line and its seed replicates, and the slice's own statistics. Reported,
+   never judged. */
 function forwardStagePanel(detail) {
-  const { forward, replay, progress } = replayContext(detail);
+  const { forward, replay } = replayContext(detail);
   const f = ((forward || {}).slices || {}).forward;
   return el(
     "div",
     { class: "panel section-gap" },
     stageHead("forward", detail),
-    replaySpanBar(replay, "forward", { pending: !forward, progress }),
+    replaySpanBar(replay, "forward", { pending: !forward }),
     replayErrorNode(forward),
     holderLine("前推", f, cashShare(forward, "forward")),
     seedReadingsTable((forward || {}).slices, ["forward"]),
@@ -3441,13 +3418,13 @@ function forwardStagePanel(detail) {
 
 /* Held-out: the tail of the same replay — its span and its statistics. */
 function heldoutStagePanel(detail) {
-  const { forward, replay, progress } = replayContext(detail);
+  const { forward, replay } = replayContext(detail);
   const h = ((forward || {}).slices || {}).heldout;
   return el(
     "div",
     { class: "panel section-gap" },
     stageHead("heldout", detail),
-    replaySpanBar(replay, "heldout", { pending: !forward, progress }),
+    replaySpanBar(replay, "heldout", { pending: !forward }),
     el("div", { class: "meta-line" }, "与前推是同一次连续回测的尾段，读数一并记入读出"),
     replayErrorNode(forward),
     holderLine("Held-out", h, cashShare(forward, "heldout")),
