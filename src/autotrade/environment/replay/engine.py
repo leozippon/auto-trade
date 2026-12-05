@@ -304,8 +304,9 @@ def run_daily_replay(
     """``corporate_actions`` is the replay slot's ex-date table and
     ``delistings`` the release's delisting table (see ``DailyMarketData``);
     both travel with a bar frame, so a prebuilt market must already carry
-    them. A formal slot always passes the ex-date table; None is only for
-    synthetic frames in unit tests."""
+    them. A formal slot always passes the ex-date table; None is only for the
+    local ``daily`` development backend and synthetic frames in unit tests,
+    which replay without dividends."""
 
     # One timer spans the market build and the replay loop, so a single
     # phase_seconds breakdown covers the whole call.

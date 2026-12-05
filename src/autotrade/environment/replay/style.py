@@ -28,10 +28,14 @@ strategy's own, and the active series (strategy minus composite) read as it
 is (``stats.plain_statistics``), which is what ``pipelines/verdict.py``
 grades.
 
-Everything degrades to None/empty blocks when inputs are missing —
-attribution is advisory and must never fail a backtest. It refuses only what
-it cannot read truthfully: a Broker profile that pins no boards (the random
-baseline refuses it too) and a warm-up that is not wholly before the replay.
+The blocks are of two kinds. ``style`` (tilts, industries, holdings) and the
+sidecar's own ``factor_regression`` describe the book and degrade to None or
+empty blocks when an input is missing. ``strategy_daily``, ``baseline_daily``
+and the factor legs (:data:`FACTOR_SERIES`) are graded: ``pipelines/verdict.py``
+fits them with :func:`factor_ols` for the verdict and the validation record
+alike. So the analysis refuses what it cannot read truthfully: a Broker profile
+that pins no boards (the random baseline refuses it too) and a warm-up that is
+not wholly before the replay.
 """
 
 from __future__ import annotations
