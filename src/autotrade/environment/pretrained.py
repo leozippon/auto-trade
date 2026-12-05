@@ -38,7 +38,7 @@ MANIFEST_NAME = "MANIFEST.sha256"
 # The store's link to the generation a new experiment pins.
 CURRENT_NAME = "current"
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
-_OPERATIONS = "docs/DEPLOYMENT_DOCUMENTATION.md, 预训练模型库"
+_OPERATIONS = "docs/deployment.md, 预训练模型库"
 
 
 class PretrainedStoreError(RuntimeError):

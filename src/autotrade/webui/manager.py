@@ -81,7 +81,7 @@ from .registry import (
 # use about half of that. An experiment whose main session and sub-agents are hosted
 # leaves that service almost idle, so only the total limit, which protects the
 # host's page cache and IO, applies to it. Measured rationale:
-# docs/DEPLOYMENT_DOCUMENTATION.md. GPUs are not a count: a GPU experiment starts only
+# docs/deployment.md. GPUs are not a count: a GPU experiment starts only
 # on cards no running experiment holds that keep the console's admission margin free
 # (``AUTOTRADE_GPU_MIN_FREE_GIB``), and keeps them while its worker lives
 # (hitl_state.select_gpus).

@@ -322,7 +322,7 @@ def require_audited_fundamentals(
             f"Set \"start_date\": \"{month}01\" on job {PIT_EVENT_NODE} in {DEFAULT_CONFIG}, run "
             f"`python scripts/data/tushare_cron_update.py --job {PIT_EVENT_NODE} --force-run` once, "
             f"then create the book. The setting is permanent: every nightly run then rebuilds and audits "
-            f"from that month (its cost: docs/DEPLOYMENT_DOCUMENTATION.md, 建账户)"
+            f"from that month (its cost: docs/deployment.md, 建账户)"
         ) from exc
 
 

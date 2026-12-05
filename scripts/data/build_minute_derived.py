@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the minute-derived raw datasets (docs/DATA_DOCUMENTATION.md §1.7).
+"""Build the minute-derived raw datasets (docs/data-reference.md §1.7).
 
 Reduces each ``stk_mins_1min_by_date`` partition to the PIT-stamped rows of
 every dataset in ``DERIVED`` -- one row per stock-day for ``intraday_flow``

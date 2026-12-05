@@ -6,7 +6,7 @@ create must state it from the record's ``required`` (both read off the record),
 so the form can never drift from what a create stamps. Each console
 parameter has a form field here or is named in ``_FORMLESS``; the check below
 refuses either list drifting from the record. Descriptions follow
-docs/PARAMETERS_REFERENCE.md.
+docs/parameters-reference.md.
 
 Deliberately NOT exposed in the form: the managed and host parameters, which
 the console API rejects outright, so they can only be set in a worker-side

@@ -22,7 +22,7 @@
 # bytes fails the build. The L20 host reaches Docker Hub only through a mirror,
 # and its BuildKit asks the registry for a pinned base even when the image is
 # local, so a build there names the mirror as the base's source with
-# --build-context (docs/DEPLOYMENT_DOCUMENTATION.md, Sandbox 镜像).
+# --build-context (docs/deployment.md, Sandbox 镜像).
 # Project-level build identity is assigned after a successful offline smoke
 # test by the host lifecycle.
 FROM python:3.11-slim@sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce

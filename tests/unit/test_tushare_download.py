@@ -2269,7 +2269,7 @@ UNCOMMITTED_PARTITIONS = [
 def test_a_partition_without_its_commit_identity_is_pulled_again(tmp_path, api_name, partition, held, pull, returned):
     # An interrupted write leaves a parquet without (or with a stale) sidecar;
     # treating it as committed froze such partitions forever. Every landing
-    # loop pulls it again (DATA_DOCUMENTATION §2.3), and the vendor's
+    # loop pulls it again (docs/data-reference.md §2.3), and the vendor's
     # identical answer commits the pair.
     raw_dir = tmp_path / "raw"
     write_trade_cal(raw_dir)

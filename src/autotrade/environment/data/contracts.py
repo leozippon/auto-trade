@@ -337,7 +337,7 @@ SELECTABLE_DATASETS: dict[str, tuple[str, ...]] = {
 
 # Close-published daily tables: the row is public on its data date, after the
 # close at the latest, so the daily core and the same-day macro tables below
-# share one stamp (docs/DATA_DOCUMENTATION.md §3.3).
+# share one stamp (docs/data-reference.md §3.3).
 CLOSE_PUBLISHED_TIME = time(17, 30)
 
 

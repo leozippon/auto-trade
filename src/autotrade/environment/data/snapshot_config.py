@@ -101,7 +101,7 @@ SNAPSHOT_EXCLUDED_COLUMNS: dict[str, tuple[str, ...]] = {
 # when an experiment selects nothing — the A-share daily/weekly stock material,
 # one series per concept. Selectable-but-not-default datasets stay
 # downloadable, auditable and opt-in per experiment; the scope and the evidence
-# behind it are in docs/DATA_DOCUMENTATION.md.
+# behind it are in docs/data-reference.md.
 
 # What a snapshot carries when the experiment selects nothing. Excluded by
 # default and why (measured on the 2025-12-31 decision snapshot; the share is

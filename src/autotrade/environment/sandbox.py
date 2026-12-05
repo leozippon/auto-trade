@@ -185,7 +185,7 @@ def container_numeric_env(cpus: float) -> dict[str, str]:
     fragmented, so every large array madvised MADV_HUGEPAGE stalls in
     synchronous compaction (a 2 GiB copy over 120 s against 4 s without the
     hint, 2026-11-10); host processes get the same from the quant
-    interpreter's site hook (docs/DEPLOYMENT_DOCUMENTATION.md 环境准备).
+    interpreter's site hook (docs/deployment.md 环境准备).
     """
 
     limit = str(max(1, min(MAX_CONTAINER_THREADS, math.ceil(cpus))))
