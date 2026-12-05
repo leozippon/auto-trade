@@ -274,7 +274,6 @@ class SessionFactsTest(unittest.TestCase):
         facts = build_experiment_facts(
             manifest=RESEARCH_MANIFEST,
             ref_store=self.ref_store,
-            runtime_env={"python": {"version": "3.11"}, "tools": {"rg": {"available": True}}},
             data_summary={"views": {"snapshot": {"mount_path": "/mnt/snapshot", "files": []}}},
             max_llm_calls=10,
             context_compaction={"enabled": True, "token_threshold": 200000, "max_calls": 8},

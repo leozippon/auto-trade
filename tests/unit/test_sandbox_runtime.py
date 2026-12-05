@@ -290,11 +290,10 @@ def test_persistent_sandbox_renders_a_quoted_device_list(tmp_path: Path):
     assert command[command.index("--gpus") + 1] == '"device=0,1"'
 
 
-def test_local_sandbox_runtime_contract_has_no_git_and_no_image_record(tmp_path: Path):
+def test_local_sandbox_runtime_contract_has_no_image_record(tmp_path: Path):
     local = LocalSandbox(tmp_path / "session")
     paths = local.prepare_layout()
     payload = json.loads(paths.runtime_env.read_text(encoding="utf-8"))
-    assert payload["policy"]["external_source_control"] == "disabled"
     assert payload["image"] == {}
     assert not list(paths.artifacts.glob("*.jsonl"))
     assert {path.name for path in paths.artifacts.iterdir()} == {

@@ -538,11 +538,6 @@ class LocalSandbox:
             "network": sandbox_spec.network if sandbox_spec else ("host" if mode == "local" else "none"),
             "sandbox_spec": sandbox_spec.to_record() if sandbox_spec else None,
             "image": dict(image_probe or {}),
-            "policy": {
-                "ordinary_agent_network": "disabled",
-                "external_source_control": "disabled",
-                "install_packages_during_session": False,
-            },
         }
         write_json_atomic(self.paths.runtime_env, record)
         self.paths.runtime_env.chmod(0o444)
