@@ -35,9 +35,6 @@
         "--reference-min-interval-seconds",
         "1.00",
         "--refresh-open-window",
-        "--no-include-text",
-        "--no-include-global",
-        "--no-include-intraday",
         "--daily-datasets",
         "daily",
         "adj_factor",
@@ -162,7 +159,7 @@
       "skip_if_already_ok": true
     },
     "cn_nightly_global_full": {
-      "description": "Land the global tier (overseas indices, FX, US treasury rates, economic calendar) every calendar evening. These sources publish through A-share holidays: with the trading-day evening job alone, the first post-holiday session opened on global data up to seven overseas sessions stale (measured National Day 2025). Natural-day window (no end_date_mode); the evening update passes --no-include-global.",
+      "description": "Land the global tier (overseas indices, FX, US treasury rates, economic calendar) every calendar evening. These sources publish through A-share holidays: with the trading-day evening job alone, the first post-holiday session opened on global data up to seven overseas sessions stale (measured National Day 2025). Natural-day window (no end_date_mode); the evening update does not run this tier.",
       "operation": "download_tier",
       "tier": "global",
       "end_date_offset_days": 0,

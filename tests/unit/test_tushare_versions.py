@@ -400,7 +400,13 @@ class UuidCommitIdentityTest(unittest.TestCase):
             job = config["jobs"][name]
             self.assertEqual((job["operation"], job["tier"]), ("download_tier", tier))
             self.assertEqual(job["extra_args"][:2], ["--history-floor", "20140701"])
-        self.assertIn("--no-include-intraday", config["jobs"]["cn_evening_full"]["extra_args"])
+        # The evening job's nightly command is one the update parser accepts.
+        evening = cron_update.RunContext(
+            config=config, repo_root=root, python="/env/python", job_name="cn_evening_full",
+            job=config["jobs"]["cn_evening_full"], start_date="20261104", end_date="20261204",
+            timezone_name="Asia/Shanghai",
+        )
+        self.assertEqual(download.parse_args(cron_update.build_job_commands(evening)[0][2:]).command, "update")
         self.assertEqual(config["jobs"]["cn_nightly_intraday_minutes"]["operation"], "intraday_by_date")
         # A history re-pull rewrites one dataset's whole history; it must never
         # widen to the other disclosure tables the nightly job shares, and

@@ -1225,11 +1225,10 @@ class CronJobTest(LakeTestCase):
         self.assertEqual(code, 1)
         self.assertEqual(calls, commands)
 
-    def test_production_evening_job_excludes_text_and_text_job_covers_the_tier(self):
+    def test_the_natural_day_tiers_land_through_their_own_calendar_day_jobs(self):
         schedule = Path(__file__).resolve().parents[2] / "configs" / "tushare_update_schedule.json"
         config = json.loads(schedule.read_text(encoding="utf-8"))
         jobs = config["jobs"]
-        self.assertIn("--no-include-text", jobs["cn_evening_full"]["extra_args"])
         text_job = jobs["cn_nightly_text_full"]
         self.assertEqual(text_job["operation"], "download_tier")
         self.assertEqual(text_job["tier"], "text_evidence")
@@ -1248,7 +1247,6 @@ class CronJobTest(LakeTestCase):
         # The global tier and the ann-date disclosure tables are natural-day
         # domains too: overseas sessions and weekend announcements must not
         # wait for the next trading evening.
-        self.assertIn("--no-include-global", jobs["cn_evening_full"]["extra_args"])
         global_job = jobs["cn_nightly_global_full"]
         self.assertEqual((global_job["operation"], global_job["tier"]), ("download_tier", "global"))
         self.assertNotIn("end_date_mode", global_job)

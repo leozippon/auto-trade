@@ -104,8 +104,6 @@ from .specs import (
     REFERENCE_DATASETS,
     REFERENCE_PAGE_LIMIT,
     RESEARCH_HISTORY_FLOOR,
-    STK_MINS_BY_DATE_DATASET,
-    TEXT_DATASETS,
     TEXT_SPECS,
     TRADE_DATE_PAGE_LIMIT,
     DatasetSpec,
@@ -1901,8 +1899,7 @@ def update_all_dimensions(args: argparse.Namespace, summary: list[dict[str, Any]
     if parse_yyyymmdd(start_date) > parse_yyyymmdd(args.end_date):
         raise RuntimeError(f"start_date {start_date} is after end_date {args.end_date}")
     macro_start_date = min(start_date, args.macro_start_date, key=parse_yyyymmdd)
-    refresh_open_window = args.refresh_open_window
-    force_open_window = bool(args.force or refresh_open_window)
+    force_open_window = bool(args.force or args.refresh_open_window)
     trade_cal_end_date = format_yyyymmdd(
         parse_yyyymmdd(args.end_date) + timedelta(days=max(args.trade_cal_lookahead_days, 0))
     )
@@ -1921,31 +1918,9 @@ def update_all_dimensions(args: argparse.Namespace, summary: list[dict[str, Any]
     )
     tier("daily", "daily_datasets", args.force)
     tier("macro", "macro_datasets", force_open_window, macro_start_date=macro_start_date)
-    if args.include_global:
-        tier("global", "global_datasets", force_open_window, macro_start_date=macro_start_date)
     tier("event_flow", "event_datasets", force_open_window, zero_rows_not_ready=False)
-    if args.include_intraday:
-        intraday_force_from = None
-        intraday_lookback = args.intraday_refresh_lookback_days
-        if refresh_open_window and intraday_lookback > 0:
-            # Scope FORCE to the tail only, but keep the full window as the
-            # scan range: earlier days whose by-date file is missing or
-            # invalid are re-downloaded (an outage self-heals on the next
-            # evening run instead of requiring a manual backfill).
-            intraday_force_from = max(
-                start_date,
-                format_yyyymmdd(parse_yyyymmdd(args.end_date) - timedelta(days=intraday_lookback - 1)),
-            )
-        run_update_step(
-            "intraday_by_date",
-            update_intraday_by_date,
-            ns_from(args, force=args.force, force_from=intraday_force_from, revision_ledger=revision_ledger),
-            summary,
-        )
     if args.include_share_float_complete:
         update_share_float_complete_data(args, summary, start_date=start_date, force=force_open_window)
-    if args.include_text:
-        tier("text_evidence", "text_datasets", force_open_window)
     tier("fundamental", "fundamental_datasets", args.force)
     # Board datasets run last: none of them feeds Paper, and a vendor change
     # to one of them (twice in 2026-11, to a table since retired) must not
@@ -2016,10 +1991,13 @@ def add_download_parser(sub: argparse._SubParsersAction) -> None:
     parser.set_defaults(macro_start_date=None)
 
 def add_update_parser(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("update", help="fill missing TuShare data across all retained domains")
+    parser = sub.add_parser(
+        "update",
+        help="the evening update: fill missing reference, daily, macro, event-flow, share_float, fundamental and board data",
+    )
     add_raw_arg(parser)
     parser.add_argument("--end-date", default=cn_today())
-    parser.add_argument("--start-date", required=True, help="Fill missing data from this date through --end-date across all retained data domains.")
+    parser.add_argument("--start-date", required=True, help="Fill missing data from this date through --end-date across the update's tiers.")
     parser.add_argument("--bak-start-date", help="Optional bak_basic lower bound. Defaults to --start-date.")
     parser.add_argument(
         "--trade-cal-lookahead-days",
@@ -2045,7 +2023,7 @@ def add_update_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument(
         "--refresh-open-window",
         action="store_true",
-        help="Force-refresh the rolling update window for macro/global/event/board/text/share_float tiers; intended for cron, not large manual history fills.",
+        help="Force-refresh the rolling update window for the macro/event/board/share_float tiers; intended for cron, not large manual history fills.",
     )
     parser.add_argument("--reference-min-interval-seconds", type=float, help="Optional lower call frequency for the reference refresh step.")
     parser.add_argument(
@@ -2088,7 +2066,6 @@ def add_update_parser(sub: argparse._SubParsersAction) -> None:
         help="Probe recent dividend date fields to discover affected stocks for targeted ts_code snapshot refresh.",
     )
     parser.add_argument("--macro-datasets", nargs="+", choices=MACRO_DATASETS)
-    parser.add_argument("--global-datasets", nargs="+", choices=MACRO_DATASETS)
     parser.add_argument(
         "--macro-start-date",
         default=RESEARCH_HISTORY_FLOOR,
@@ -2102,36 +2079,8 @@ def add_update_parser(sub: argparse._SubParsersAction) -> None:
         default=True,
         help="Update 打板专题数据 by default; use --no-include-board-trading for lightweight refreshes.",
     )
-    parser.add_argument("--text-datasets", nargs="+", choices=TEXT_DATASETS)
-    parser.add_argument(
-        "--include-text",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Update text evidence by default; the production evening job passes --no-include-text because text is a natural-day domain with its own daily job.",
-    )
-    parser.add_argument(
-        "--include-global",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Update the global tier by default; the production evening job passes --no-include-global because overseas indices/FX/rates/economic events publish on A-share holidays and land via their own natural-day job.",
-    )
-    parser.add_argument(
-        "--include-intraday",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Update final by-date 1-minute files by default; use --no-include-intraday for lightweight metadata-only refreshes.",
-    )
-    parser.add_argument("--output-dataset", default=STK_MINS_BY_DATE_DATASET)
-    parser.add_argument("--expected-codes-source", choices=["daily", "active", "minute"], default="minute")
-    parser.add_argument("--codes", nargs="+")
+    parser.add_argument("--codes", nargs="+", help="Optional explicit ts_code list for targeted per-code fundamental refreshes.")
     parser.add_argument("--max-codes", type=int)
-    parser.add_argument("--min-rows-per-day", type=int, default=0)
-    parser.add_argument("--allow-missing-codes", type=int, default=0)
-    parser.add_argument("--existing-allow-missing-codes", type=int, default=50)
-    parser.add_argument("--allow-validation-warnings", action="store_true")
-    parser.add_argument("--intraday-refresh-lookback-days", type=int, default=0, help="When --refresh-open-window is set, force-refresh only this trailing calendar-day window for by-date minute files.")
-    parser.add_argument("--max-retries", type=int, default=3)
-    parser.add_argument("--retry-delay-seconds", type=float, default=5.0)
     parser.add_argument(
         "--include-share-float-complete",
         action=argparse.BooleanOptionalAction,
@@ -2147,8 +2096,6 @@ def add_update_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--skip-bak-basic", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--page-limit", type=int)
-    parser.add_argument("--news-src", action="append", default=[])
-    parser.add_argument("--major-news-src", action="append", default=[])
     add_board_filter_args(parser)
     add_macro_filter_args(parser)
     add_runtime_args(parser, min_interval=None, timeout=None)
@@ -2276,7 +2223,7 @@ def _refuse_manual_production_write(args: argparse.Namespace) -> None:
         "direct manual writes to the production lake are not supported; run the "
         "equivalent job through the cron runner (generation + state + alerts), e.g.:\n"
         "  scripts/data/tushare_cron_update.py --job cn_evening_full "
-        "--start-date <YYYYMMDD> --end-date <YYYYMMDD>   # full window incl. minute gap self-heal\n"
+        "--start-date <YYYYMMDD> --end-date <YYYYMMDD>   # the evening update over a window\n"
         "  scripts/data/tushare_cron_update.py --job cn_open_auction_capture_0927 "
         "--end-date <YYYYMMDD> --force-run               # one auction partition\n"
         "  scripts/data/tushare_cron_update.py --job cn_preopen_margin_backfill_0905 "

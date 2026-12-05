@@ -1001,15 +1001,10 @@ class DownloadTest(LakeTestCase):
             daily_datasets=None,
             refresh_daily_datasets=[],
             macro_datasets=["cn_gdp"],
-            global_datasets=["index_global"],
             event_datasets=[],
             include_board_trading=True,
             board_datasets=None,
-            include_intraday=False,
             include_share_float_complete=False,
-            include_text=True,
-            include_global=True,
-            text_datasets=[],
             fundamental_datasets=[],
             fundamental_refresh_period_count=0,
             fundamental_refresh_ann_month_count=0,
@@ -1031,63 +1026,9 @@ class DownloadTest(LakeTestCase):
         self.assertEqual(seen["event_flow"].start_date, "20260504")
         self.assertEqual(seen["macro"].start_date, "20260504")
         self.assertEqual(seen["macro"].macro_start_date, "20200101")
-        self.assertEqual(seen["global"].start_date, "20260504")
-        self.assertEqual(seen["global"].macro_start_date, "20200101")
-        self.assertIn("text_evidence", seen)
         # Board datasets run after the fundamentals Paper needs, so a vendor
         # change to one of them cannot stop the fundamental refresh.
-        self.assertEqual(list(seen)[-2:], ["fundamental", "board_trading"])
-
-    def test_evening_update_excludes_the_natural_day_text_tier(self):
-        # Text is landed by its own calendar-day job; running it inside the
-        # trading-day evening update would both duplicate the calls and tie
-        # weekend text to a job that never launches on weekends.
-        args = argparse.Namespace(
-            start_date="20260504",
-            end_date="20260603",
-            macro_start_date="20200101",
-            bak_start_date=None,
-            force=False,
-            refresh_open_window=True,
-            trade_cal_lookahead_days=7,
-            raw_dir=str(self.raw_dir),
-            page_limit=None,
-            revision_ledger=str(self.root / "revision_events.jsonl"),
-            reference_min_interval_seconds=None,
-            min_interval_seconds=0,
-            timeout_seconds=1,
-            refresh_reference_datasets=[],
-            namechange_recent_days=0,
-            daily_datasets=None,
-            refresh_daily_datasets=[],
-            macro_datasets=["cn_gdp"],
-            global_datasets=["index_global"],
-            event_datasets=[],
-            include_board_trading=False,
-            include_intraday=False,
-            include_share_float_complete=False,
-            include_text=False,
-            include_global=False,
-            text_datasets=[],
-            fundamental_datasets=[],
-            fundamental_refresh_period_count=0,
-            fundamental_refresh_ann_month_count=0,
-            fundamental_refresh_ts_code_datasets=[],
-            fundamental_refresh_event_days=0,
-            fundamental_dividend_probe_days=0,
-        )
-        seen = {}
-
-        def capture(label, _fn, step_args, summary):
-            seen[label] = step_args
-            summary.append({"step": label, "exit_code": 0})
-
-        with patch.object(download, "run_update_step", side_effect=capture):
-            download.update_all_dimensions(args, [])
-
-        self.assertNotIn("text_evidence", seen)
-        self.assertNotIn("global", seen)
-        self.assertIn("macro", seen)
+        self.assertEqual(list(seen), ["reference", "daily", "macro", "event_flow", "fundamental", "board_trading"])
 
     def test_daily_refresh_datasets_force_only_selected_trade_date_dataset(self):
         self._write_trade_cal("20200102")
