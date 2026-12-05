@@ -384,6 +384,19 @@ def test_start_outside_the_research_period_is_refused(tmp_path: Path) -> None:
         tool.invoke({"start": "not-a-day"})
 
 
+def test_the_example_a_shape_error_returns_is_a_call_the_tool_accepts(tmp_path: Path) -> None:
+    """A shape error answers with the spec's example as one correct call. Every
+    experiment shares the spec, so the example names no date: one inside an
+    experiment's research period is outside another's."""
+
+    example = dict(SmokeBacktestTool.spec.example)
+    tool = _tool(tmp_path, WORKING_STRATEGY)
+    candidate = tmp_path / str(example["path"])
+    candidate.mkdir(parents=True)
+    (candidate / "main.py").write_text(WORKING_STRATEGY, encoding="utf-8")
+    assert tool.invoke(example).value["status"] == "ok"
+
+
 def test_the_one_off_window_build_is_never_reported_per_day(tmp_path: Path) -> None:
     """Opening a late window publishes the whole as-of prefix once, on the
     window's first day, and costs minutes of host wall clock. Divided by the

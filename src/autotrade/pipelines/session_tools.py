@@ -286,7 +286,9 @@ class SmokeBacktestTool(SessionTimeBudgetAware):
             "additionalProperties": False,
         },
         mutating=True,
-        example={"days": 2, "start": "20241008", "path": "candidates/value"},
+        # No ``start``: the spec is shared by every experiment, and a date is
+        # inside the research period of only some of them.
+        example={"days": 2, "path": "candidates/value"},
     )
 
     def __init__(
