@@ -91,6 +91,42 @@ class AuditTest(LakeTestCase):
         self.assertEqual(findings[0][0], "warning")
         self.assertEqual(findings[0][3]["exact_common_limit_row_count_dates"], ["20200102"])
 
+    def test_a_partition_paged_past_its_first_page_is_never_a_truncation(self):
+        # Paging stops only on a short page, so a partition whose sidecar
+        # records more than one page holds every row served even at a round
+        # count, in every family; only the single-page partition is flagged.
+        def write(dataset, name, rows, pages):
+            path = self.raw_dir / dataset / name
+            tushare_io.write_parquet(
+                path, pd.DataFrame({"row": range(rows)}), api_name=dataset,
+                params={"pagination": {"page_limit": rows, "pages": pages}}, fields=["row"],
+            )
+            return path
+
+        news, shibor = specs.TEXT_SPECS["news"], specs.MACRO_SPECS["shibor"]
+        findings = audit.Findings()
+        audit.audit_text_dataset(self.raw_dir, news, {
+            write("news", "src=sina/date=20260701.parquet", news.page_limit, 2),
+            write("news", "src=sina/date=20260702.parquet", news.page_limit, 1),
+        }, findings)
+        audit.audit_macro_dataset(self.raw_dir, shibor, {
+            write("shibor", "year=2020.parquet", 5000, 2),
+            write("shibor", "year=2021.parquet", 5000, 1),
+        }, findings)
+        write("income_vip", "period=20200331.parquet", 5000, 2)
+        write("income_vip", "period=20200630.parquet", 5000, 1)
+        audit.audit_fundamental_dataset(self.raw_dir, specs.FUNDAMENTAL_SPECS["income_vip"], {"20200331", "20200630"}, "period", findings)
+        flagged = {
+            item["check"]: [Path(value).name for value in item["details"]["exact_limit_sample"]]
+            for item in findings
+            if item["check"].endswith("_partitions")
+        }
+        self.assertEqual(flagged, {
+            "news_text_partitions": ["date=20260702.parquet"],
+            "shibor_macro_partitions": ["year=2021.parquet"],
+            "income_vip_partitions": ["20200630"],
+        })
+
     def test_trailing_zero_run_warns_for_zero_tolerant_dataset(self):
         # zero_rows_ok suppresses per-partition zero warnings, so a feed that
         # stops publishing (slb_len_mm: one year of empty partitions) never
@@ -196,6 +232,34 @@ class AuditTest(LakeTestCase):
         self.assertEqual(severity, "warning")
         self.assertEqual(details["trailing_zero_row_partitions"], 3)
         self.assertEqual(details["stale_feed_sources"], ["src=deadfeed"])
+
+    def test_every_domain_shares_the_empty_dataset_and_request_contract_rules(self):
+        # A dataset with no partition file is an error in every domain, even
+        # with nothing expected yet, and every domain's payload check holds the
+        # newest partition to the fields its spec requests.
+        cases = (
+            ("text", audit.audit_text_dataset, specs.TEXT_SPECS["npr"]),
+            ("macro", audit.audit_macro_dataset, specs.MACRO_SPECS["shibor"]),
+            ("event", audit.audit_event_dataset, specs.EVENT_FLOW_SPECS["moneyflow"]),
+            ("board", audit.audit_board_dataset, specs.BOARD_TRADING_SPECS["limit_list_d"]),
+        )
+        for domain, auditor, spec in cases:
+            with self.subTest(domain=domain):
+                dataset_dir = self.raw_dir / spec.api_name
+                dataset_dir.mkdir(parents=True)
+                findings = audit.Findings()
+                auditor(self.raw_dir, spec, set(), findings)
+                self.assertIn(("error", f"{spec.api_name}_{domain}_partitions"), [(item["severity"], item["check"]) for item in findings])
+
+                fields = audit.spec_fields_tuple(spec)
+                dropped = next(field for field in reversed(fields) if field not in spec.key_columns)
+                pd.DataFrame([{field: "1" for field in fields if field != dropped}]).to_parquet(
+                    dataset_dir / "trade_date=20260701.parquet", index=False
+                )
+                findings = audit.Findings()
+                auditor(self.raw_dir, spec, set(), findings)
+                payload = next(item for item in findings if item["check"] == f"{spec.api_name}_{domain}_payload")
+                self.assertEqual((payload["severity"], payload["details"]["missing_expected_fields"]), ("warning", [dropped]))
 
     def test_fundamental_cap_plateau_flags_periods_pinned_at_dataset_max(self):
         # A vendor per-call cap pins many periods at exactly the dataset

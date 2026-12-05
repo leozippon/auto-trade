@@ -1898,8 +1898,9 @@ class DownloadTest(LakeTestCase):
         self.assertEqual(hot.loc[0, "available_at"], "2020-01-02 10:00:00+08:00")
 
         # limit_list_d is a regular board dataset: give it a valid partition
-        # with the PIT stamp columns.
+        # carrying its requested fields and the PIT stamp columns.
         limit_rows = pd.DataFrame([{
+            **{field: "1.0" for field in specs.BOARD_TRADING_SPECS["limit_list_d"].fields.split(",")},
             "trade_date": "20231101", "ts_code": "000001.SZ", "limit": "U",
             "available_at": "2023-11-01 16:00:00+08:00",
             "available_at_rule": "official_16_from:trade_date",
