@@ -313,6 +313,37 @@ def gpu_request(params: Mapping[str, object]) -> int:
     return int(read_param(params, "gpu_count") or 0)  # type: ignore[call-overload]
 
 
+def creation_stamps(merged: Mapping[str, object]) -> dict[str, object]:
+    """What creation stamps into a merged create request
+    (``experiment_params.console_request``) that its pre-flight accepted, so that
+    a later change of a default or of the host cannot move an experiment created
+    now: the pretrained store generation every container of the experiment
+    mounts, the acceptance rules resolved (``config.acceptance_for``), the boards
+    the initial cash qualifies for unless the request named them, the exchange's
+    delisting rules (an experiment created before them has no key and keeps the
+    Broker it was created with) and the time.
+
+    The console's create, the round launcher's starter smoke and the audit
+    entrypoint (``scripts/experiments/run_audit_session.py``) all stamp through
+    this one function. A host without a pretrained store raises
+    ``pretrained.PretrainedStoreError``: no experiment whose contract promises
+    one is created there.
+    """
+
+    boards = merged["permitted_boards"]
+    return {
+        "pretrained_manifest_sha256": pretrained.manifest_digest(),
+        **acceptance_for(merged).to_record(),
+        "permitted_boards": (
+            list(default_permitted_boards(float(merged["initial_cash"])))  # type: ignore[arg-type]
+            if boards is None
+            else boards
+        ),
+        "delisting_rules": True,
+        "_created_at": utc_now("auto"),
+    }
+
+
 class ManagerError(RuntimeError):
     pass
 
@@ -328,6 +359,38 @@ def _open_ref_store(directory: Path) -> AgentRefStore:
         raise ManagerError(str(exc)) from exc
     except ValueError as exc:
         raise ManagerError("experiment identity state is unreadable") from exc
+
+
+def create_experiment_record(directory: Path, params: Mapping[str, object], *, repo_root: Path) -> None:
+    """Create a new experiment's directory and the record it starts from: its
+    identity store, the read-only skill-library snapshot every session mounts
+    (resolved once, here, so a library change reaches the next experiment
+    instead of the middle of this one), ``params`` (a stamped create request,
+    :func:`creation_stamps`), an empty control state and the ``created`` status.
+
+    The console's create and the audit entrypoint
+    (``scripts/experiments/run_audit_session.py``) both create through it, each
+    after refusing a directory that exists. A failure part-way leaves no
+    directory and never masks why it failed; the tree can already hold the
+    snapshot's read-only copies, which a plain ``rmtree`` leaves behind.
+    """
+
+    _open_ref_store(directory)
+    hitl = directory / HITL_DIR_NAME
+    hitl.mkdir(parents=True)
+    try:
+        create_skill_library_snapshot(
+            directory, mode=str(params.get("skill_library") or ""), repo_root=repo_root
+        )
+    except Exception:
+        try:
+            _remove_readonly_tree(directory)
+        except OSError:
+            shutil.rmtree(directory, ignore_errors=True)
+        raise
+    write_json_atomic(hitl / PARAMS_NAME, params)
+    write_control(hitl / CONTROL_NAME, ControlState())
+    write_json_atomic(hitl / STATUS_NAME, {"schema_version": 1, "state": ExperimentState.CREATED})
 
 
 class ExperimentManager:
@@ -396,65 +459,16 @@ class ExperimentManager:
             self._require_free_space()
             merged["_creation_surface"] = "webui"
             self._preflight(merged, directory)
-            # The store generation every container of this experiment will mount:
-            # the current one, pinned by its manifest's digest before anything is
-            # written. Each container start mounts the pinned generation's own
-            # directory, so a generation installed later reaches only experiments
-            # created after it, and a host without a store creates no experiment
-            # whose contract promises one.
+            # Stamped before anything is written. The pretrained generation is
+            # pinned by its manifest's digest and each container start mounts that
+            # generation's own directory, so a generation installed later reaches
+            # only experiments created after it.
             try:
-                merged["pretrained_manifest_sha256"] = pretrained.manifest_digest()
+                merged.update(creation_stamps(merged))
             except pretrained.PretrainedStoreError as exc:
                 raise ManagerError(str(exc)) from exc
-            _open_ref_store(directory)
-            hitl = directory / HITL_DIR_NAME
-            hitl.mkdir(parents=True)
-            # Skill library is fixed for the life of the experiment: resolve
-            # the curated library once, here, and copy the result in read-only.
-            # Every session then mounts that snapshot, so a library change
-            # reaches the next experiment instead of the middle of this one.
-            try:
-                create_skill_library_snapshot(
-                    directory,
-                    mode=str(merged.get("skill_library") or ""),
-                    repo_root=self.repo_root,
-                )
-            except Exception:
-                self._discard_half_created(directory)
-                raise
-            # The acceptance rules are resolved once, here, and stamped in
-            # like every other default this table merges: an experiment's gates then
-            # live in its own params.json, and a later change to the defaults
-            # or to the beta band that travels with a cap cannot move an experiment
-            # that has already been created.
-            merged.update(acceptance_for(merged).to_record())
-            # So are the boards the account may buy on, from the capital the
-            # pre-flight has just accepted, unless the request named them.
-            if merged["permitted_boards"] is None:
-                merged["permitted_boards"] = list(default_permitted_boards(float(merged["initial_cash"])))  # type: ignore[arg-type]
-            # Every experiment created from now on settles delistings and
-            # refuses consolidation-period buys; one created before has no key
-            # and keeps the Broker it was created with.
-            merged["delisting_rules"] = True
-            merged["_created_at"] = utc_now("auto")
-            write_json_atomic(hitl / "params.json", merged)
-            write_control(hitl / "control.json", ControlState())
-            write_json_atomic(
-                hitl / "status.json", {"schema_version": 1, "state": ExperimentState.CREATED}
-            )
+            create_experiment_record(directory, merged, repo_root=self.repo_root)
             return {"experiment_id": experiment_id, **self.start_worker(experiment_id)}
-
-    def _discard_half_created(self, directory: Path) -> None:
-        """Leave no half-created experiment, and never mask why it failed.
-
-        The tree can already hold read-only copies (the skill-library
-        snapshot), which a plain ``rmtree`` leaves behind.
-        """
-
-        try:
-            _remove_readonly_tree(directory)
-        except OSError:
-            shutil.rmtree(directory, ignore_errors=True)
 
     def _preflight(self, merged: dict[str, object], directory: Path) -> None:
         """Reject a bad create in the browser, not minutes later on disk.
@@ -578,14 +592,9 @@ class ExperimentManager:
         with self._experiment_lock(experiment_id), self._slots:
             directory = self._experiment_dir(experiment_id)
             _open_ref_store(directory)
-            # Archived is finished for good: the prunes may already have taken
-            # the views and release a worker would run on.
-            if experiment_is_archived(directory):
-                raise ManagerError(
-                    f"experiment {experiment_id!r} is archived: an archived experiment is never run again"
-                )
             status_path = directory / HITL_DIR_NAME / STATUS_NAME
             status = read_json_object_or_empty(status_path)
+            _require_unfinished(experiment_id, directory, status)
             if _worker_live(status):
                 raise ManagerError(
                     f"experiment {experiment_id!r} already has a live worker"
@@ -737,6 +746,14 @@ class ExperimentManager:
             except (KeyError, ValueError) as exc:
                 raise ManagerError(str(exc)) from exc
             path = directory / HITL_DIR_NAME / CONTROL_NAME
+            if action == "resume":
+                # Before the control state is written: a resume starts the
+                # worker of an experiment whose worker has stopped.
+                _require_unfinished(
+                    experiment_id,
+                    directory,
+                    read_json_object_or_empty(directory / HITL_DIR_NAME / STATUS_NAME),
+                )
             # The two worker-signalling actions wait out a SIGTERM grace, so
             # they must not hold control_lock: an exiting worker still consumes
             # its own session controls under that lock, and blocking it there
@@ -923,6 +940,9 @@ class ExperimentManager:
             raise ManagerError("restart at must be immediate or session_boundary")
         status_path = directory / HITL_DIR_NAME / STATUS_NAME
         status = read_json_object_or_empty(status_path)
+        # Before any signal: a worker that has just written its completion is
+        # still releasing the experiment's trees.
+        _require_unfinished(experiment_id, directory, status)
         if at == "session_boundary":
             # Only a live worker can consume the flag; without one the
             # researcher would watch a request that never applies.
@@ -1019,6 +1039,24 @@ class ExperimentManager:
         ):
             raise ManagerError(f"unknown experiment: {experiment_id}")
         return directory
+
+
+def _require_unfinished(experiment_id: str, directory: Path, status: Mapping[str, object]) -> None:
+    """Refuse to run an experiment that is finished for good. Archived: the
+    prunes may already have taken the views and release a worker would run on.
+    Completed: its verdict is final and its worker has released its workspace and
+    views, so a worker started on it can only rewrite its record, and one whose
+    options no longer resolve (a reference workspace since removed) overwrites
+    ``completed`` with ``failed``."""
+
+    if experiment_is_archived(directory):
+        raise ManagerError(
+            f"experiment {experiment_id!r} is archived: an archived experiment is never run again"
+        )
+    if status.get("state") == ExperimentState.COMPLETED:
+        raise ManagerError(
+            f"experiment {experiment_id!r} is completed: a completed experiment is never run again"
+        )
 
 
 def _worker_live(status: Mapping[str, object]) -> bool:

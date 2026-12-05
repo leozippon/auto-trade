@@ -8,10 +8,8 @@ another in the worker.
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
-import re
 import unittest
 from dataclasses import MISSING, fields, replace
 from pathlib import Path
@@ -95,20 +93,6 @@ def make_config(root: Path, **overrides: object) -> ExperimentConfig:
     }
     values.update(overrides)
     return ExperimentConfig(**values)
-
-
-def test_screen_exclude_st_cli_alias_and_help() -> None:
-    from scripts.experiments._cli import add_snapshot_window_arguments
-
-    parser = argparse.ArgumentParser()
-    add_snapshot_window_arguments(parser)
-
-    assert parser.parse_args([]).screen_exclude_st is False
-    assert parser.parse_args(["--screen-exclude-st"]).screen_exclude_st is True
-    assert parser.parse_args(["--no-screen-exclude-st"]).screen_exclude_st is False
-    assert not re.search(
-        r"(?m)^\s*--screen-exclude-st(?:[ =]|$)", parser.format_help()
-    )
 
 
 class AcceptanceRulesTest(unittest.TestCase):

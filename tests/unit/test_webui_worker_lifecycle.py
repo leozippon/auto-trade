@@ -492,6 +492,32 @@ class WorkerLifecycleTest(unittest.TestCase):
             "running_session",
         )
 
+    def test_a_completed_experiment_is_never_started_again(self) -> None:
+        """Completed is final. The page offers neither restart nor resume for
+        it, but the API took a restart and started a worker, which rewrote the
+        record: one whose reference workspace had left the repository failed
+        its option resolution and overwrote `completed` with `failed`; and a
+        resume rewrote the control state although it started nothing. Every
+        start path refuses it before anything is signalled, claimed, written or
+        spawned."""
+        self._install_worker_script()
+        write_json_atomic(
+            self.status_path,
+            {"schema_version": 1, "pid": 999_999_999, "state": "completed", "verdict": "rejected"},
+        )
+        record = {path: path.read_bytes() for path in (self.status_path, self.control_path)}
+        for action in ("resume", "restart"):
+            refused = self._post(action=action)
+            self.assertEqual(refused.status_code, 400, refused.text)
+            self.assertIn("is completed", refused.json()["detail"])
+        with self.assertRaisesRegex(ManagerError, "is completed"):
+            manager_module.ExperimentManager(
+                self.repo_root, self.experiments_root
+            ).start_worker("exp_ctl")
+        self.assertFalse((self.repo_root / "logs/workers/exp_ctl.log").exists())
+        self.assertFalse((self.hitl / GPU_CLAIM_NAME).exists())
+        self.assertEqual({path: path.read_bytes() for path in record}, record)
+
     def test_start_worker_keeps_worker_temp_files_off_the_shared_tmpfs(self) -> None:
         """The worker's temp root is its experiment's own dir, emptied at start.
 

@@ -99,18 +99,16 @@ ROUND = Round(
         **FUND_TITLE_TEN_YEAR_CSI1000,
         **BARS30_TEXT_TEN_YEAR_SELECTION,
         "research_years": 7,
-        "initial_cash": 200_000,
         "permitted_boards": ["main", "gem"],
         # The instance's one A100, claimed by the console when it starts the
         # worker; six concurrent replays in `validate`, so the batch of six
         # candidates each Pack asks for replays at once.
         "gpu_count": 1,
         "batch_validate_max_concurrency": 6,
-        # A week of research time, 19,200 model calls, 36 null controls and
-        # USD 150, ample at Flash's prices.
+        # With the console's week of research time, 19,200 model calls, 36
+        # null controls and USD 150, ample at Flash's prices.
         "max_api_spend_usd": 150.0,
         "max_llm_calls": 19_200,
-        "max_research_minutes": 10_080,
         "max_null_controls": 36,
         # The threshold round 20261113b's Flash arm ran with.
         "compact_token_threshold": 221_184,

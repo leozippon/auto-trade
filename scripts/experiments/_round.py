@@ -11,10 +11,10 @@ point.
 
 Two decisions are shared rather than per-round because the console runs rounds
 side by side and their verdicts only compare while they agree: BASE_OVERRIDES
-carries the account, the cost stress and the per-session budgets, and
+carries the account, the cost stress and the model-call budget, and
 BASE_EXPECTED_DEFAULTS pins the console creation defaults every round relies
 on -- the research geometry and dataset selection the default seed was built
-for, and above all the model roles an experiment does not name, so a change of
+for, the research time, and above all the model roles an experiment does not name, so a change of
 the console's model defaults must stop the launcher rather than silently move
 an experiment onto another model, and the residual statistic's level. A round states what it decides for itself in `overrides`,
 and anything it states there stops being an expected default; the rules the
@@ -115,7 +115,6 @@ from _bootstrap import add_repo_src
 REPO_ROOT = add_repo_src(__file__)
 
 from autotrade.common.records import read_json_object
-from autotrade.environment import pretrained
 from autotrade.environment.artifacts import ArtifactRevision, FilesystemArtifactStore
 from autotrade.environment.gpu import GpuUnavailableError, host_min_free_gpu_memory_mib
 from autotrade.environment.runtime import rmtree_keeping_file_modes
@@ -135,9 +134,9 @@ from autotrade.pipelines.ledger import ExperimentLedger
 from autotrade.pipelines.pit_views_seed import UNFINISHED_BUILD_MARKER
 from autotrade.pipelines.worker import build_experiment_pipeline, resolve_worker_options
 
-# The console's own id, local-experiment and GPU-request rules; importing them keeps
-# this module from growing a second copy of the create contract.
-from autotrade.webui.manager import gpu_request, uses_local_model
+# The console's own local-experiment and GPU-request rules and creation stamps;
+# importing them keeps this module from growing a second copy of the create contract.
+from autotrade.webui.manager import creation_stamps, gpu_request, uses_local_model
 
 EXPERIMENTS_ROOT = REPO_ROOT / "experiments"
 # Where the Packs (reference workspaces) an experiment names live.
@@ -184,6 +183,8 @@ BASE_EXPECTED_DEFAULTS: dict[str, object] = {
     # Derived from SandboxConfig.fit_timeout_seconds; reference workspaces promise the Agent a
     # fit budget of this size.
     "strategy_fit_timeout_seconds": 3600,
+    # A week of research time for the one research session, spent across every attempt.
+    "max_research_minutes": 10_080,
     "skill_library": "curated",
     "reasoning_effort": "xhigh",
     "inference_time": "08:00",
@@ -214,14 +215,13 @@ BASE_OVERRIDES: dict[str, object] = {
     "gpu_count": 0,
     # The researcher's real account, where the CNY 5 minimum commission and lot
     # sizes are a real cost rather than a rounding error.
-    "initial_cash": 100_000,
+    "initial_cash": 200_000,
     # The forward verdict's cost stress. The drawdown limits and the tracking
     # mandate are not stated here: an experiment gets a mandate only by naming its own
     # `tracking_error_cap` (config.acceptance_for). Unnamed drawdowns stay
     # 0.45 / 0.30; an experiment that wants other bars names them.
     "cost_stress_multiplier": 2.0,
-    # The one research session's budgets, spent across every attempt.
-    "max_research_minutes": 10_080,
+    # The one research session's model calls, spent across every attempt.
     "max_llm_calls": 6400,
 }
 
@@ -396,27 +396,21 @@ def smoke(merged: Mapping[str, object]) -> str:
 
 def _smoke_replays(merged: Mapping[str, object], starter: Path) -> str:
     """The replays of :func:`smoke`, in a scratch experiment assembled exactly
-    as the worker assembles one (its seed hardlinked in, the
-    configured sandbox image, the pretrained store pinned as the console will
-    pin it, no Agent run); "" or the first failure."""
+    as the worker assembles one (its seed hardlinked in, the configured sandbox
+    image, the console's creation stamps, the pretrained pin among them, no
+    Agent run); "" or the first failure."""
 
     scratch = REPO_ROOT / ".runtime" / "round_smoke" / uuid.uuid4().hex
     experiment_dir = scratch / str(merged["experiment_id"])
     experiment_dir.mkdir(parents=True)
     try:
         options = resolve_worker_options(
-            {
-                **merged,
-                "experiments_root": str(scratch),
-                "pretrained_manifest_sha256": pretrained.manifest_digest(),
-                # Stamped by the console at creation, as the pretrained pin is.
-                "delisting_rules": True,
-            },
+            {**merged, **creation_stamps(merged), "experiments_root": str(scratch)},
             experiment_dir=experiment_dir,
             repo_root=REPO_ROOT,
         )
         # No console claims cards for the smoke, so it takes free ones for its
-        # duration, as scripts/experiments/_cli.py does for a command-line run:
+        # duration, as run_audit_session.py does for an audited session:
         # a strategy container that asks for a GPU and names none refuses to start.
         # The admission margin is the console's own, so a card the console would
         # start the experiment on is not refused here for being busy.

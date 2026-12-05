@@ -845,7 +845,15 @@ def test_a_gpu_smoke_pins_admissible_cards_and_without_one_records_nothing(
     starter = tmp_path / "packs" / "experiment" / "starter"
     starter.mkdir(parents=True)
     (starter / "main.py").write_text("def generate_orders(context):\n    return []\n", encoding="utf-8")
-    merged = {"experiment_id": "experiment", "workspace_reference": "packs/experiment", "pit_views_seed": "", "gpu_count": 1}
+    # A merged create request, as `normalize` hands it on.
+    merged = {
+        **WEB_CREATE_DEFAULTS,
+        **CREATE_RULES,
+        "experiment_id": "experiment",
+        "workspace_reference": "packs/experiment",
+        "pit_views_seed": "",
+        "gpu_count": 1,
+    }
     requested = SandboxSpec(gpu="auto", gpu_count=1)
     with pytest.raises(GpuUnavailableError):
         strategy_sandbox_from_spec(requested, fit_timeout_seconds=1).spec.devices()
