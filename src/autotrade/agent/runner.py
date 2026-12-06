@@ -77,7 +77,6 @@ from .subagent import (
     AgentTool,
     SubAgentEngine,
     deliver_subagent_report,
-    normalize_subagent_thinking,
     resolve_subagent_max_turns,
     subagent_role,
 )
@@ -451,9 +450,11 @@ class AgentSessionRunner:
         interrupt raised through tool dispatch, a trace sink that failed or an
         unexpected bug — the session is closed exactly once: the children are
         cancelled, their pool is shut down and the failure reaches the caller
-        unchanged.
+        unchanged. A runner is built per session and runs it once.
         """
 
+        if self._session_closed:
+            raise RuntimeError("this runner's session has already run")
         try:
             return self._run_conversation(
                 instruction,
@@ -490,25 +491,11 @@ class AgentSessionRunner:
             *preamble,
             ChatMessage("user", instruction.strip()),
         ]
-        self._usage = new_token_totals()
-        self._subagent_totals = None
-        self._llm_calls = 0
-        self._compacted_through_call = 0
-        self._context_notice_sent = False
         llm_failure_streak = 0
         malformed_reissue_used = False
         context_overflow_recovery_used = False
-        self._complete_validation_nodes = set()
         for row in complete_validations:
             self._record_complete_validation(row)
-        self._wrap_up_sent = False
-        self._subagent_attempts = 0
-        self._subagent_roles = set()
-        self._tool_failures = 0
-        self._subagent_jobs = []
-        self._live_messages = []
-        self._cancelled.clear()
-        self._session_closed = False
         self._emit(
             TraceEvent.SESSION_START,
             {
@@ -1158,7 +1145,6 @@ class AgentSessionRunner:
         try:
             # Validated here so a bad value is a tool error on the parent's
             # turn; the engine resolves the same precedence for the record.
-            thinking = normalize_subagent_thinking(arguments.get("thinking"))
             max_turns = resolve_subagent_max_turns(
                 arguments.get("max_turns"), self.subagent.config.max_turns
             )
@@ -1227,7 +1213,7 @@ class AgentSessionRunner:
                 role=role,
                 max_turns=max_turns,
                 parent_call_id=call_id,
-                thinking=thinking,
+                thinking=arguments.get("thinking"),
                 inherit_context=inherit,
                 parent_messages=parent_messages,
                 transcript=transcript,
@@ -1471,7 +1457,7 @@ class AgentSessionRunner:
             future.add_done_callback(_on_done)
             if future.done():
                 return
-        while not completed.is_set() and not self._cancelled.is_set():
+        while not completed.is_set():
             waitable = time_budget.remaining() - floor
             if waitable <= 0:
                 return

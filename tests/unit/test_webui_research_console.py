@@ -443,6 +443,7 @@ def test_a_registered_experiment_passes_on_its_unseen_periods_alone_and_keeps_it
     assert _records(root / "passing")[-1] == restated
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node required for the JS check")
 def test_a_registered_experiment_is_labelled_passed_or_failed_wherever_its_ending_shows(
     tmp_path: Path,
 ) -> None:
@@ -952,6 +953,7 @@ console.log(JSON.stringify({
     assert drawn["stopped"] == ""
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node required for the JS check")
 def test_the_listing_names_the_research_curve_and_the_replay_its_thresholds(tmp_path: Path) -> None:
     """The one curve per experiment starts from the research-period validation of the
     candidate the tiles name — the registered artifact's own once the experiment registered —
@@ -1523,6 +1525,7 @@ def test_no_strategy_is_offered_as_best_when_none_is_labelled_passed(tmp_path: P
     assert "paperHandoff(detail)" in js_function(script, "readoutStagePanel")
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node required for the JS check")
 def test_a_home_card_shows_six_figures_with_a_dash_for_a_reading_not_yet_taken(tmp_path: Path) -> None:
     """A card's evidence is one block of six figures in a fixed order -- the
     validation record's steps out of the validation period's, residual IR,

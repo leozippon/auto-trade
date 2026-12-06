@@ -433,23 +433,15 @@ def subagent_system_prompt(role: str) -> str:
     )
 
 
-def normalize_subagent_thinking(value: object) -> str:
+def normalize_subagent_thinking(value: str | None) -> str:
     """Return the effective thinking level for one launch.
 
     Precedence: the call argument, then ``DEFAULT_SUBAGENT_THINKING``; a child
-    never inherits the parent session's reasoning intensity.
+    never inherits the parent session's reasoning intensity. The ``agent``
+    schema admits only ``SUBAGENT_THINKING_LEVELS``.
     """
 
-    if value is None:
-        return DEFAULT_SUBAGENT_THINKING
-    if not isinstance(value, str):
-        raise ValueError("agent.thinking must be a string")
-    text = value.strip().lower()
-    if text not in SUBAGENT_THINKING_LEVELS:
-        raise ValueError(
-            "agent.thinking must be one of: " + ", ".join(SUBAGENT_THINKING_LEVELS)
-        )
-    return text
+    return DEFAULT_SUBAGENT_THINKING if value is None else value
 
 
 def resolve_subagent_max_turns(value: object, global_default: int | None) -> int | None:

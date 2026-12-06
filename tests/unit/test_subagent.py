@@ -636,10 +636,7 @@ def test_normalize_subagent_thinking_resolves_the_launch_precedence() -> None:
     assert DEFAULT_SUBAGENT_THINKING == "xhigh"
     assert normalize_subagent_thinking(None) == "xhigh"
     assert normalize_subagent_thinking("low") == "low"
-    assert normalize_subagent_thinking("medium") == "medium"
     assert SUBAGENT_THINKING_LEVELS == ("off", "low", "medium", "xhigh")
-    with pytest.raises(ValueError, match=r"agent\.thinking"):
-        normalize_subagent_thinking("turbo")
 
 
 def test_subagent_arguments_are_validated_by_the_registry() -> None:
@@ -1677,8 +1674,7 @@ def test_batch_validate_waits_for_running_subagent() -> None:
     assert any('"observation": "subagent_completed"' in (m.content or "") for m in third)
 
 
-@pytest.mark.parametrize("role", ["Explore"])
-def test_a_backtest_does_not_wait_for_a_read_only_child(role: str) -> None:
+def test_a_backtest_does_not_wait_for_a_read_only_child() -> None:
     """A read-only audit is off the Validation critical path: the backtest
     barrier waits only for children whose role can write the workspace."""
 
@@ -1710,7 +1706,7 @@ def test_a_backtest_does_not_wait_for_a_read_only_child(role: str) -> None:
     llm = ScriptedLLM(
         [
             ProviderResponse(
-                tool_calls=(ToolCall("a", "agent", {"agent": role, "task": "audit"}),)
+                tool_calls=(ToolCall("a", "agent", {"agent": "Explore", "task": "audit"}),)
             ),
             ProviderResponse(tool_calls=(ToolCall("b", "validate", {}),)),
             ProviderResponse(tool_calls=(ToolCall("f", "test", {}),)),
@@ -1730,8 +1726,7 @@ def test_a_backtest_does_not_wait_for_a_read_only_child(role: str) -> None:
     assert seen == [False]
 
 
-@pytest.mark.parametrize("role", ["general-purpose"])
-def test_a_backtest_refuses_a_writer_that_outlives_the_barrier(monkeypatch, role: str) -> None:
+def test_a_backtest_refuses_a_writer_that_outlives_the_barrier(monkeypatch) -> None:
     """After the brief wait a child that can still write the workspace makes
     the backtest refuse instead of snapshotting candidates it may be changing."""
 
@@ -1741,7 +1736,7 @@ def test_a_backtest_refuses_a_writer_that_outlives_the_barrier(monkeypatch, role
 
     monkeypatch.setattr(runner_module, "SUBAGENT_TEARDOWN_WAIT_SECONDS", 0)
     runner = make_runner()
-    writer = runner_module._SubAgentJob("pending", "call", role, 1, Future())
+    writer = runner_module._SubAgentJob("pending", "call", "general-purpose", 1, Future())
     runner._subagent_jobs.append(writer)
     try:
         results, _ = runner._dispatch_tool_calls(
@@ -1750,7 +1745,7 @@ def test_a_backtest_refuses_a_writer_that_outlives_the_barrier(monkeypatch, role
     finally:
         writer.future.cancel()
     assert results[0][1]["error_type"] == "subagent_writers_in_flight"
-    assert results[0][1]["writers"] == [{"task_id": "pending", "role": role}]
+    assert results[0][1]["writers"] == [{"task_id": "pending", "role": "general-purpose"}]
 
 
 def test_agent_tool_schema_through_the_registry() -> None:

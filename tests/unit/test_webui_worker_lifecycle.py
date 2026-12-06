@@ -40,6 +40,7 @@ import autotrade
 from autotrade.common.records import write_json_atomic
 from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.replay.style import MIN_REGRESSION_DAYS
+from autotrade.environment.sandbox import experiment_container_labels
 from autotrade.pipelines.config import DEFAULT_RESEARCH_GEOMETRY
 from autotrade.pipelines.hitl_state import (
     ARCHIVED_NAME,
@@ -1046,3 +1047,17 @@ class RestartSlotRaceTest(unittest.TestCase):
         self.assertEqual(second.get("status"), 400, second.get("detail"))
         self.assertIn("running-experiment limit reached", str(second.get("detail")))
         self.assertFalse((self.experiments_root / "exp_b").exists())
+
+
+def test_reclaim_removes_the_containers_carrying_the_experiments_label() -> None:
+    """A SIGKILLed worker leaves its containers running; the console finds
+    them by the label every container the experiment starts carries and
+    removes them."""
+
+    [(key, value)] = experiment_container_labels("exp_demo").items()
+    listing = subprocess.CompletedProcess([], 0, stdout="c1\nc2\n")
+    with patch.object(manager_module.subprocess, "run", return_value=listing) as run:
+        assert manager_module._reclaim_sandbox_containers("exp_demo") == ["c1", "c2"]
+    listed, removed = (call.args[0] for call in run.call_args_list)
+    assert listed == ["docker", "ps", "-aq", "--filter", f"label={key}={value}"]
+    assert removed == ["docker", "rm", "-f", "c1", "c2"]

@@ -323,16 +323,34 @@ def test_a_summary_over_its_writers_limit_ends_on_a_whole_line_and_says_it_was_c
 
 def test_a_resumed_attempt_opens_with_its_preamble_and_seeded_candidates(tmp_path: Path):
     """The runner accepts the interrupted attempt's summary as a preamble and
-    the Validations it recorded as finalization candidates."""
+    the Validations it recorded as complete Validations, beside every row a
+    validate call of this attempt finished."""
 
     from autotrade.agent.compact import compaction_summary_message
 
+    class BatchValidate:
+        spec = ToolSpec("validate", "one batch", {"type": "object", "properties": {}, "required": []})
+
+        def invoke(self, arguments):
+            # A completed row names its node by handle, by node_id where the
+            # handle is shared; a failed row names none.
+            return ToolResult(
+                True,
+                value={
+                    "candidates": [
+                        {"name": "a", "status": "ok", "handle": "valid_001"},
+                        {"name": "b", "status": "ok", "node_id": "n2"},
+                        {"name": "c", "status": "failed", "error": "boom"},
+                    ]
+                },
+            )
+
     finish, node_id = finish_session_tool(tmp_path)
-    llm = ScriptedLLM([_finish_call(node_id)])
+    llm = ScriptedLLM([ProviderResponse(tool_calls=(ToolCall("v", "validate", {}),)), _finish_call(node_id)])
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
         llm=llm,
-        tools=[finish],
+        tools=[BatchValidate(), finish],
         system_prompt="inspect",
         event_sink=lambda event, payload: events.append((event, payload)),
     )
@@ -348,7 +366,10 @@ def test_a_resumed_attempt_opens_with_its_preamble_and_seeded_candidates(tmp_pat
     assert note.content == "continue from the note"
     start = next(payload for event, payload in events if event == "session_start")
     assert start["preamble"] == [checkpoint.content]
-    assert runner._complete_validation_nodes == {node_id}
+    assert runner._complete_validation_nodes == {node_id, "valid_001", "n2"}
+    # Its state is the session's: a further attempt is a new runner.
+    with pytest.raises(RuntimeError, match="already run"):
+        runner.run("continue again")
 
 
 PACK_README = "# 参考包\n- 对照沿用被测试的配置。\n- 最后一次 `test` 之前记录必须完整。\n"

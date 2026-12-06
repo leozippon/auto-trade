@@ -27,7 +27,10 @@ from autotrade.agent.prompts import (
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.identity import AgentRefStore
+from autotrade.environment.runtime import RunManifest
 from autotrade.environment.sandbox import SandboxSpec
+from autotrade.pipelines.research_session import acceptance_facts
+from tests.unit.support.acceptance_fixture import REQUIRED_RULES
 from tests.unit.support.agent_fixture import (
     CONTEXT_COMPACTION_FACTS,
     RUN_BUDGETS,
@@ -85,10 +88,7 @@ def test_the_geometry_fact_lists_the_research_years_alone() -> None:
     from types import SimpleNamespace
 
     from autotrade.pipelines.config import AcceptanceRules
-    from autotrade.pipelines.research_session import (
-        acceptance_facts,
-        research_geometry_record,
-    )
+    from autotrade.pipelines.research_session import research_geometry_record
 
     years = [
         SimpleNamespace(label=f"Y{index}", start=f"{2014 + index}0701", end=f"{2015 + index}0630")
@@ -111,6 +111,150 @@ def test_the_geometry_fact_lists_the_research_years_alone() -> None:
     rules = facts["artifact_contract"]["acceptance_rules"]
     assert rules["significance"]["threshold_over_validation_period"] == 1.163
     assert "- 研究年：3 个，20150701..20180630。" in build_run_section(facts)
+
+
+# A research run's manifest: three research years to 2024-06-30, the
+# validation year after them, a session started from an earlier node.
+RESEARCH_MANIFEST = {
+    "experiment_id": "exp",
+    "run_id": "run_x",
+    "epoch_id": "research",
+    "fold_id": "research",
+    "kind": "research",
+    "research": {
+        "decision_time": "2024-06-30T23:59:59+08:00",
+        "input_window": "20220701..20240630",
+        "research_period": "20210701..20240630",
+        "test_horizon": "20240630",
+        "validation_period": "20240701..20250630",
+        "step": "quarter",
+        "steps": 4,
+        "steps_tested": 0,
+        "years": [
+            {"label": "Y1", "start": "20210701", "end": "20220630"},
+            {"label": "Y2", "start": "20220701", "end": "20230630"},
+            {"label": "Y3", "start": "20230701", "end": "20240630"},
+        ],
+        "spans": "full (every year), one year such as Y1, or contiguous years such as Y1..Y3",
+    },
+    "start": {"kind": "step_node", "node_id": "research__session_ref_x__run_ref_y__valid_003"},
+    "experiment": {"validations_to_date": 5, "full_span_validations_to_date": 2},
+    "snapshot_config": {
+        "decision_windows": {
+            "daily_months": 24,
+            "fundamentals_months": 24,
+            "events_months": 24,
+            "macro_months": 24,
+            "text_months": 24,
+            "intraday_trade_days": 21,
+        }
+    },
+    "acceptance_rules": dict(REQUIRED_RULES),
+    "budgets": {**RUN_BUDGETS, "max_null_controls": 3, "deadline_seconds": 43800.0},
+    "benchmark_index": "000300.SH",
+    "broker_profile": BrokerProfile().to_record(),
+}
+
+
+def _research_facts(**kwargs: object) -> dict[str, object]:
+    with tempfile.TemporaryDirectory() as tmp:
+        return build_experiment_facts(
+            manifest=RESEARCH_MANIFEST,
+            ref_store=AgentRefStore(Path(tmp) / "experiment"),
+            context_compaction=CONTEXT_COMPACTION_FACTS,
+            model_artifacts_empty=True,
+            acceptance_rules=acceptance_facts(RESEARCH_MANIFEST),
+            **kwargs,
+        )
+
+
+def test_the_prompt_carries_the_research_geometry_but_no_later_date() -> None:
+    facts = _research_facts(
+        data_summary={"views": {"snapshot": {"mount_path": "/mnt/snapshot", "files": []}}}
+    )
+    prompt = build_system_prompt(experiment_facts=facts)
+    assert facts["research_geometry"] == RESEARCH_MANIFEST["research"]
+    # The run by its opaque reference, never its raw id.
+    assert facts["identity"]["experiment_id"] == "exp"
+    assert facts["identity"]["run_id"].startswith("run_ref_")
+    # The periods after the validation year exist and are sealed: no date of them.
+    for later in ("2025-07", "202507", "2026", "20260630", "20260930"):
+        assert later not in prompt
+    execution = facts["visible_timeline"]["execution_policy"]
+    assert execution["strategy_clock"] == "configured_schedule_only"
+    assert execution["historical_minutes_drive_strategy"] is False
+    assert facts["broker_replay"]["missing_exact_price"] == "reject"
+
+
+def test_no_fact_key_names_a_fold_a_parent_or_a_hidden_stage() -> None:
+    facts = _research_facts()
+
+    def keys(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield str(key)
+                yield from keys(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from keys(item)
+
+    names = set(keys(facts))
+    for retired in (
+        "fold",
+        "fold_period",
+        "validation_periods",
+        "parent",
+        "parent_control_available",
+        "confirmation_fold",
+        "test_visible",
+        "heldout_visible",
+        "development_window",
+        "max_backtests_per_fold",
+        "max_steps",
+    ):
+        assert retired not in names
+    assert "data_profile" not in facts
+    assert "paths" not in facts
+
+
+def test_run_manifest_public_view_keeps_research_keys_and_drops_the_rest() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        public_path = Path(tmp) / "artifacts" / "run_manifest.json"
+        manifest = RunManifest.create(
+            public_path,
+            {
+                **RESEARCH_MANIFEST,
+                "test_decision_time": "2025-07-04T09:25:00+08:00",
+                "snapshots": {
+                    "decision_input": {"snapshot_id": "decision"},
+                    "heldout_replay": {"snapshot_id": "heldout_replay"},
+                },
+                "experiment_parameters": {"heldout_end": "20260930"},
+                "backtest_summaries": [
+                    {"mode": "valid", "span": "Y2", "total_return": 0.1},
+                    {"mode": "heldout", "total_return": 0.2},
+                ],
+            },
+            ref_store=AgentRefStore(Path(tmp) / "experiment"),
+        )
+
+        public = json.loads(public_path.read_text(encoding="utf-8"))
+        host = json.loads(manifest.host_path.read_text(encoding="utf-8"))
+
+    assert "test_decision_time" not in public
+    assert "experiment_parameters" not in public
+    assert "heldout_replay" not in public["snapshots"]
+    assert public["backtest_summaries"] == [{"mode": "valid", "span": "Y2", "total_return": 0.1}]
+    for key in ("research", "start", "experiment", "budgets"):
+        assert public[key] == RESEARCH_MANIFEST[key], key
+    # The raw rules record (Paper's kill limits among it) stays host-side;
+    # the session reads only the run fact derived from it.
+    assert "acceptance_rules" not in public
+    assert host["acceptance_rules"] == RESEARCH_MANIFEST["acceptance_rules"]
+    # The raw session id never crosses, only its opaque ref.
+    assert str(public["session_ref"]).startswith("session_ref_")
+    assert host["fold_id"] == "research"
+    assert host["experiment_parameters"]["heldout_end"] == "20260930"
 
 
 def test_the_signal_screen_path_is_a_fact_only_where_the_mount_exists() -> None:

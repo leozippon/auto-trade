@@ -7,6 +7,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
 from autotrade.agent.runner import (
     INBOX_SAFE_AFTER_LLM_BEFORE_TOOLS,
     INBOX_SAFE_AFTER_PARALLEL_READONLY,
@@ -14,10 +16,13 @@ from autotrade.agent.runner import (
     INBOX_SAFE_BEFORE_LLM,
     INBOX_SAFE_BETWEEN_SERIAL_TOOLS,
 )
+from autotrade.common.records import HOST_PATH_MARKER
 from autotrade.environment.artifacts import new_revision_id
+from autotrade.environment.identity import AgentRefStore
 from autotrade.environment.llm import ChatMessage, ProviderResponse, ToolCall
 from autotrade.environment.step_tree import StepTree
 from autotrade.environment.tools.base import ToolResult, ToolSpec
+from autotrade.environment.trace import AgentTraceWriter
 from autotrade.pipelines.agent_inbox import (
     bind_session_inbox,
     enqueue_inbox_message,
@@ -25,7 +30,8 @@ from autotrade.pipelines.agent_inbox import (
     list_unconsumed_messages,
 )
 from autotrade.pipelines.ledger import ExperimentLedger
-from autotrade.webui.traces import project_trace_blocks
+from autotrade.webui.public_identity import PublicIdentity
+from autotrade.webui.server import create_app
 from tests.unit.support.agent_fixture import (
     TerminalTool,
     make_engine,
@@ -283,7 +289,7 @@ def test_non_interrupt_after_llm_waits_for_tool_pairing(tmp_path: Path) -> None:
     tool_then_user = [
         message.role for message in llm.calls[1]["messages"] if message.role in {"tool", "user"}
     ]
-    assert tool_then_user[-2:] == ["tool", "user"] or "tool" in tool_then_user
+    assert tool_then_user[-2:] == ["tool", "user"]
     user_events = [payload for event, payload in events if event == "user_message"]
     assert user_events[0]["safe_point"] == INBOX_SAFE_AFTER_TOOLS_BEFORE_LLM
     assert user_events[0]["interrupt"] is False
@@ -421,26 +427,38 @@ def test_bind_none_without_identity_and_a_recorded_run_does_not_repeat(tmp_path:
     assert again.pending() == ()
 
 
-def test_user_message_trace_projects_into_a_user_block() -> None:
-    events = [
-        {
-            "event_type": "tool_call_started",
-            "tool": "write_file",
-            "tool_call_id": "c1",
-        },
-        {
-            "event_type": "user_message",
-            "message_id": "m9",
-            "interrupt": True,
-            "applied_at": "t0",
-            "safe_point": INBOX_SAFE_AFTER_TOOLS_BEFORE_LLM,
-            "content": "keep /mnt/agent/workspace/main.py drop /Data2/lzp/secret",
-        },
-        {"event_type": "llm_call", "content": "ack"},
-    ]
-    blocks = project_trace_blocks(events)
-    assert [block["kind"] for block in blocks] == ["tool_group", "user", "agent_output"]
-    assert "keep /mnt/agent/workspace/main.py" in str(blocks[1]["text"])
+def test_an_operator_message_reaches_the_console_block_without_its_host_path(
+    tmp_path: Path,
+) -> None:
+    """The runner records the operator's message as it was sent: the host
+    trace keeps a host path in it. The console's trace view projects it into
+    a user block that keeps the sandbox path and drops the host path."""
+
+    experiment = tmp_path / "experiments" / "demo"
+    AgentRefStore(experiment)
+    (experiment / "hitl").mkdir(parents=True)
+    (experiment / "hitl" / "status.json").write_text(
+        json.dumps({"schema_version": 1, "state": "created"}), encoding="utf-8"
+    )
+    trace = AgentTraceWriter(experiment / "artifacts" / "traces" / "run_001.jsonl", ids={})
+    finish, node_id = _finish_tool(tmp_path / "session")
+    text = "keep /mnt/agent/workspace/main.py drop /Data2/lzp/secret"
+    runner = make_runner(
+        ProviderResponse(tool_calls=(ToolCall("f", "test", {"node_id": node_id}),)),
+        tools=[finish],
+        event_sink=trace.emit,
+        inbox=FakeInbox([FakeNotice("m9", text, interrupt=True)]),
+    )
+    runner.run("finish the validated strategy")
+    assert text in trace.path.read_text(encoding="utf-8")
+
+    client = TestClient(create_app(tmp_path))
+    blocks = client.get(
+        "/api/experiments/demo/trace/blocks",
+        params={"run_id": PublicIdentity(experiment).trace_ref("run_001")},
+    ).json()["blocks"]
+    [user] = [block for block in blocks if block["kind"] == "user"]
+    assert user["text"] == f"keep /mnt/agent/workspace/main.py drop {HOST_PATH_MARKER}"
 
 
 def test_the_research_session_backend_binds_its_inbox_hook() -> None:

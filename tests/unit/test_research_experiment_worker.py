@@ -1456,6 +1456,128 @@ def test_a_span_the_host_cannot_replay_ends_the_experiment_environment_blocked(
     assert row["research_outcome"] == "environment_blocked"
 
 
+def test_a_test_replays_the_nominated_revision_whatever_its_cost_stress_reads(
+    tmp_path: Path, synthetic_provider
+) -> None:
+    """``test`` replays the revision the named node recorded, not the working
+    copy: the session rewrites ``output/`` into a strategy that raises after
+    validating it, and the test still records its step. The cost stress is a
+    reading, never a registration condition: under a multiplier that turns the
+    node's excess negative, the node still registers."""
+
+    from autotrade.environment.llm import ProviderResponse, ToolCall
+
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=3, cost_stress_multiplier=20.0)
+    options = load_worker_options(experiment, repo_root=repo)
+    raising = "def generate_orders(context):\n    raise RuntimeError('the working copy was replayed')\n"
+    pipeline = worker.build_experiment_pipeline(
+        options,
+        ledger=ExperimentLedger(options.experiment.ledger_path),
+        store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
+        llm=NominatingLLM(
+            [
+                ProviderResponse(tool_calls=(VALIDATE_WORKING_COPY,)),
+                ProviderResponse(
+                    tool_calls=(ToolCall("w", "write_file", {"path": "output/main.py", "content": raising}),)
+                ),
+                ProviderResponse(tool_calls=(TEST_WORKING_COPY,)),
+            ]
+        ),
+        command_runner_factory=lambda _workspace: NoShellRunner(),
+    ).pipeline
+    research = pipeline.run_research_session()
+
+    events = [
+        json.loads(line)
+        for line in Path(research["agent_trace_ref"]).read_text(encoding="utf-8").splitlines()
+    ]
+    results = {event["tool"]: event["result"] for event in events if event["event_type"] == "tool_call"}
+    [row] = results["validate"]["value"]["candidates"]
+    assert row["active"]["excess"] > 0 > row["active"]["excess_at_cost_stress"]
+    assert results["write_file"]["ok"] and results["test"]["ok"], results["test"]
+    [node] = research["steps"]
+    step = next(
+        row for row in ExperimentLedger(options.experiment.ledger_path).read() if row["record_type"] == "test_step"
+    )
+    assert (step["step"], step["source"], step["candidate"]["step_id"]) == (1, "test", node["step_id"])
+    assert step["candidate"]["revision_id"] == node["revision_id"]
+    assert step["registration"]["passed"] is True
+    assert research["registered"]["source_step_id"] == node["step_id"]
+
+
+def test_no_container_mount_reaches_the_experiments_host_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The experiment's ``.host`` directory (the ref map behind every opaque
+    id, the step sidecars, the run markers) is the host's alone: neither the
+    session container nor any strategy container of a validation, forward or
+    Held-out replay binds it or a directory above it. The real worker renders
+    every container's command; only starting the containers is skipped."""
+
+    from unittest.mock import patch
+
+    from autotrade.environment import contract_fingerprint
+    from autotrade.environment.contract_fingerprint import ImageContract
+    from autotrade.environment.executor import (
+        IMPORTED_RUNTIME_FINGERPRINT,
+        DockerStrategyExecutor,
+    )
+    from autotrade.environment.sandbox import DockerSandbox
+    from autotrade.pipelines import research_session
+
+    session_commands: list[list[str]] = []
+    strategy_commands: list[list[str]] = []
+
+    class UnstartedSandbox(DockerSandbox):
+        def start(self) -> str:
+            session_commands.append(self.docker_command())
+            self._started = True
+            return self.container
+
+        def stop(self) -> None:
+            self._started = False
+
+    def unstarted_strategy_container(path, sandbox, **directories):
+        with patch.object(DockerStrategyExecutor, "_start"):
+            container = DockerStrategyExecutor(path, sandbox, **directories)
+        strategy_commands.append(container.docker_command())
+        container.close()
+        return pit_backend.TrustedStrategyExecutor.from_path(
+            path, state_dir=directories["state_dir"], models_dir=directories["models_dir"]
+        )
+
+    monkeypatch.setattr(research_session, "DockerSandbox", UnstartedSandbox)
+    monkeypatch.setattr(pit_backend, "DockerStrategyExecutor", unstarted_strategy_container)
+    monkeypatch.setattr(
+        contract_fingerprint,
+        "read_image_contract",
+        lambda image, **_kwargs: ImageContract(IMPORTED_RUNTIME_FINGERPRINT, ""),
+    )
+    repo, experiment = make_experiment(
+        tmp_path, max_llm_calls=1, execution_mode="sandbox", gpu_count=0
+    )
+    options = load_worker_options(experiment, repo_root=repo)
+    pipeline = worker.build_experiment_pipeline(
+        options,
+        ledger=ExperimentLedger(options.experiment.ledger_path),
+        store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
+        llm=one_validation_llm(),
+    ).pipeline
+    pipeline.run_research_session()
+    pipeline.run_forward()
+
+    host = (experiment / ".host").resolve()
+    assert (host / "agent-refs.json").is_file()
+    assert len(session_commands) == 1 and strategy_commands
+    for command in (*session_commands, *strategy_commands):
+        assert not {"-v", "--volume"} & set(command)
+        mounts = [command[index + 1] for index, flag in enumerate(command) if flag == "--mount"]
+        assert mounts
+        for mount in mounts:
+            source = Path(re.search(r"(?:^|,)src=([^,]+)", mount).group(1)).resolve()
+            assert not source.is_relative_to(host) and not host.is_relative_to(source), mount
+
+
 def test_a_readme_edit_stops_a_new_session_and_not_one_already_seeded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

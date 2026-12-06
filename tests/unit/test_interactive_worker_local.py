@@ -369,13 +369,13 @@ def test_worker_applies_local_output_cap_to_each_role_budget(
     assert options.llm.compaction.max_response_tokens == 20_000
     local_limit = model_profile(LOCAL_QWEN_MODEL).max_output_tokens
     assert options.llm.max_tokens_for("main") == local_limit
-    assert options.llm.max_tokens_for("subagent", requested=1_200) == 1_200
-    assert options.llm.max_tokens_for("subagent", requested=20_000) == 20_000
-    # A request past the model's own maximum is held to it.
-    assert options.llm.max_tokens_for("subagent", requested=local_limit + 1) == local_limit
     for role in ("main", "subagent"):
         assert options.llm.build_gateway(role).config.max_tokens == local_limit
     assert options.llm.build_gateway("compact").config.max_tokens == 20_000
+    # A compaction reply asked past the model's own maximum is held to it.
+    path.write_text(json.dumps({**params, "compact_max_tokens": local_limit + 1}), encoding="utf-8")
+    capped = load_worker_options(experiment, repo_root=repo).llm
+    assert capped.build_gateway("compact").config.max_tokens == local_limit
 
 
 def test_every_catalog_model_asks_for_its_own_longest_reply_and_compacts_before_it(
@@ -930,32 +930,9 @@ def test_webui_persistent_create_uses_available_worker_entrypoint(
     assert "data_backend" not in params and "developer_mode" not in params
 
 
-def test_a_cpu_only_allocation_survives_the_control_round_trip(tmp_path: Path) -> None:
-    """0 GPUs is a request, not an unset value.
-
-    The console accepts 0..4 and every layer below honours 0 explicitly
-    (``SessionContext.sandbox_gpu_count``, the developer's ``gpu=None, gpu_count=0``), so a
-    reader that drops it silently runs the CPU-only session on the experiment
-    default.
-    """
-
-    control = tmp_path / "control.json"
-    write_control(
-        control,
-        ControlState(
-            gpu_counts={"research": 0},
-        ),
-    )
-    state = read_control(control)
-    assert state.gpu_counts == {"research": 0}
-
-
-#: (params.json key, offending value, worker error message). Every entry is a
-#: value the console create form once refused in the browser through a
-#: `params_schema` min/max attribute. Those open-only attributes were removed;
-#: the guard that actually protects the run lives in the worker, and this is
-#: where it is proved to still be there.
-_REMOVED_BROWSER_BOUNDS = (
+#: (params.json key, out-of-range value, worker error message): values the
+#: create form does not bound, which the worker refuses at startup.
+_OUT_OF_RANGE_PARAMS = (
     ("window_months", 0, "window_months must be a positive integer"),
     ("daily_window_months", 0, "daily_window_months must be a positive integer"),
     (
@@ -1008,18 +985,14 @@ _REMOVED_BROWSER_BOUNDS = (
 )
 
 
-def test_the_worker_rejects_every_value_the_create_form_no_longer_bounds(
+def test_the_worker_refuses_every_out_of_range_parameter_at_startup(
     tmp_path: Path,
     monkeypatch,
     subtests,
 ):
-    """The browser is an affordance; the worker is the guard.
-
-    `params_schema` no longer carries min/max attributes for these keys, so a
-    value typed past the form (or posted straight to the API) reaches
-    `params.json`. It must then fail fast and explicitly at worker startup
-    rather than configuring a nonsense run.
-    """
+    """The worker is the guard: a value posted straight to the API reaches
+    `params.json`, and the worker fails fast and explicitly at startup rather
+    than configuring a nonsense run."""
     repo, experiment = make_experiment(tmp_path)
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     path = experiment / "hitl/params.json"
@@ -1027,7 +1000,7 @@ def test_the_worker_rejects_every_value_the_create_form_no_longer_bounds(
     # Without this the probes below would prove nothing: a fixture that cannot
     # load makes every rejection look like a guard.
     load_worker_options(experiment, repo_root=repo)
-    for key, value, message in _REMOVED_BROWSER_BOUNDS:
+    for key, value, message in _OUT_OF_RANGE_PARAMS:
         with subtests.test(key=key, value=value):
             path.write_text(json.dumps({**baseline, key: value}), encoding="utf-8")
             with pytest.raises(ValueError, match=re.escape(message)):

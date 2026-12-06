@@ -1244,26 +1244,6 @@ class BatchValidateContractTest(unittest.TestCase):
             self.assertIn("unknown argument", result.error)
             self.assertIn("correct call example", result.error)
 
-    def test_the_runner_registers_every_batch_node_as_a_candidate(self) -> None:
-        from autotrade.agent.runner import AgentSessionRunner
-
-        record = {
-            "ok": True,
-            "value": {
-                # A completed row names its node by handle, by node_id where
-                # the handle is shared; a failed row names none.
-                "candidates": [
-                    {"name": "a", "status": "ok", "handle": "valid_001"},
-                    {"name": "b", "status": "ok", "node_id": "n2"},
-                    {"name": "c", "status": "failed", "error": "boom"},
-                ]
-            },
-        }
-        runner = AgentSessionRunner.__new__(AgentSessionRunner)
-        runner._complete_validation_nodes = set()
-        runner._record_complete_validations(record)
-        self.assertEqual(runner._complete_validation_nodes, {"valid_001", "n2"})
-
 
 class BatchTemplateFilesTest(unittest.TestCase):
     """A candidate is laid out from its strategy modules; the read-only

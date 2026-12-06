@@ -142,8 +142,8 @@ class _Evaluator(CannedBackend):
     replay does, one per failure the environment actually produces: a strategy
     clock that ran out and a shared card taken by another process are the host's
     failures, while the strategy's own exception is a measurement of the
-    strategy. Which one it is decides whether the candidate keeps its
-    replay-years; any of them proves one failure does not sink the batch.
+    strategy. Which one it is decides the failed row's ``cause``; any of them
+    proves one failure does not sink the batch.
     """
 
     def __init__(

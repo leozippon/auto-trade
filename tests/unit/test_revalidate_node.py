@@ -58,13 +58,22 @@ def test_a_reading_goes_below_runtime_revalidate_once(tmp_path: Path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "extra",
-    [["--max-days", "0"], ["--start-day", "2024-07-01"], ["--slippage-bps", "-1"], ["--seed", "x"], ["--gpus", "1"]],
+    ("extra", "message"),
+    [
+        (["--max-days", "0"], "--max-days must be positive"),
+        (["--start-day", "2024-07-01"], "--start-day must be YYYYMMDD"),
+        (["--slippage-bps", "-1"], "--slippage-bps must be in [0, 10000)"),
+        (["--seed", "x"], "argument --seed: invalid int value: 'x'"),
+        (["--gpus", "1"], "argument --gpus: invalid choice: 1"),
+    ],
 )
-def test_bad_arguments_are_refused(extra: list[str]) -> None:
+def test_bad_arguments_are_refused(
+    extra: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     with pytest.raises(SystemExit) as exit_info:
         tool.main(["--experiment", "experiment", "--node", "valid_012", "--label", "l", *extra])
     assert exit_info.value.code == 2
+    assert f"error: {message}" in capsys.readouterr().err
 
 
 def test_a_refused_node_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

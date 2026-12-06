@@ -7,7 +7,6 @@ import stat
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
 
 from autotrade.environment.artifacts import (
     artifact_fingerprint,
@@ -25,7 +24,6 @@ from autotrade.pipelines.research_session import (
     seed_output_from_starter,
     session_workspace_map,
 )
-from autotrade.webui.manager import _reclaim_sandbox_containers
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIR = REPO_ROOT / "configs" / "agent_output_template"
@@ -342,17 +340,6 @@ class SeedOutputFromStarterTest(unittest.TestCase):
             with self.assertRaisesRegex(ToolError, "readonly files modified"):
                 check.invoke({})
             self.assertFalse((output / "README.md").exists())
-
-
-class ReclaimSandboxContainersTest(unittest.TestCase):
-    def test_reclaim_filters_adm_experiment_label(self) -> None:
-        listing = Mock(stdout="", returncode=0)
-        with patch("autotrade.webui.manager.subprocess.run", return_value=listing) as run:
-            self.assertEqual(_reclaim_sandbox_containers("exp_demo"), [])
-        command = run.call_args_list[0].args[0]
-        self.assertEqual(command[:3], ["docker", "ps", "-aq"])
-        self.assertIn("label=adm.experiment=exp_demo", command)
-        self.assertFalse(any("mq.experiment" in part for part in command))
 
 
 if __name__ == "__main__":

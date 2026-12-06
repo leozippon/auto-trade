@@ -183,3 +183,76 @@ def test_the_run_section_states_the_workspace_storage_allowance() -> None:
         "（用 `du -sh` 量）；宿主不检查，由你守住，不再需要的文件及时删。"
     )
     assert run.index("- 预算（整个会话共用）") < run.index("- 工作区存储")
+
+
+# The session prompt is a stable contract followed by this run's context,
+# which starts at this heading: the split is what a provider's prompt cache
+# keys on and what tells the Agent what is fixed from what changed this
+# session, so each injectable appears, is omitted when empty, and sits in its
+# half.
+ENVIRONMENT_HEADING = "# 环境"
+
+
+def test_the_step_tree_section_is_part_of_the_static_contract() -> None:
+    prompt = prompts.build_system_prompt(experiment_facts=run_facts())
+    assert "根 `steps` 的 Step 树（`tree.txt`）" in prompt
+    assert prompt.index("Step 树") < prompt.index(ENVIRONMENT_HEADING)
+
+
+def test_the_session_directive_is_optional_and_framed_as_a_hypothesis() -> None:
+    facts = run_facts()
+    without = prompts.build_system_prompt(experiment_facts=facts)
+    assert "研究者本会话指令" not in without
+    with_directive = prompts.build_system_prompt(
+        experiment_facts=facts, session_directive="优先检验行业中性化后的动量残差。"
+    )
+    assert "研究者本会话指令" in with_directive
+    assert "优先检验行业中性化后的动量残差。" in with_directive
+    # A directive never relaxes the hard contract; it enters as a hypothesis
+    # inside the dynamic half.
+    assert with_directive.index("研究者本会话指令") > with_directive.index(ENVIRONMENT_HEADING)
+    # Whitespace-only directives collapse to the no-section prompt.
+    assert prompts.build_system_prompt(experiment_facts=facts, session_directive="  \n") == without
+
+
+def test_the_experiment_level_exploration_direction_is_additive() -> None:
+    facts = run_facts()
+    prompt = prompts.build_system_prompt(
+        experiment_facts=facts,
+        exploration_directive="持续检验事件冲击的图传播。",
+        session_directive="本会话先做行业边消融。",
+    )
+    # The standing experiment direction precedes the per-session hypothesis.
+    assert prompt.index("持续检验事件冲击的图传播。") < prompt.index("本会话先做行业边消融。")
+    assert prompts.build_system_prompt(
+        experiment_facts=facts, exploration_directive="   "
+    ) == prompts.build_system_prompt(experiment_facts=facts)
+
+
+def test_the_static_contract_is_byte_identical_across_two_different_sessions() -> None:
+    first = prompts.build_system_prompt(
+        experiment_facts=run_facts(run_id="run_1"),
+        exploration_directive="长期假设 A",
+        session_directive="当前假设 A",
+    )
+    second = prompts.build_system_prompt(
+        experiment_facts=run_facts(run_id="run_2"),
+        exploration_directive="长期假设 B",
+        session_directive="当前假设 B",
+    )
+    first_prefix, first_context = first.split(ENVIRONMENT_HEADING, 1)
+    second_prefix, second_context = second.split(ENVIRONMENT_HEADING, 1)
+    assert first_prefix == second_prefix
+    assert first_context != second_context
+    # Opening paragraph, how the session advances, research orientation,
+    # readings, boundaries, how to work -- then the environment.
+    order = [
+        first.index("你是本研究框架的 AI 首席量化研究官"),
+        first.index("# 会话怎样推进"),
+        first.index("# 研究取向"),
+        first.index("# 读数"),
+        first.index("# 不可越过的边界"),
+        first.index("# 工作方式"),
+        first.index(ENVIRONMENT_HEADING),
+    ]
+    assert order == sorted(order)
