@@ -317,6 +317,8 @@ class ExecutionSessionTest(unittest.TestCase):
         # The day traded below the limit, so the average-price buy fills, its
         # slipped price (4.98 * 1.0005) held at the limit.
         self.assertEqual(_session_fill(OPENED_AT_LIMIT, "buy", "intraday"), ("filled", None, 4.98))
+        # So is a limit buy above the band, which meets the open.
+        self.assertEqual(_session_fill(OPENED_AT_LIMIT, "buy", "intraday", 5.10), ("filled", None, 4.98))
         # A day locked at the limit fills nothing on the side it locks out,
         # limit order or not, and fills the other side.
         self.assertEqual(_session_fill(LOCKED_UP, "buy", "intraday")[:2], ("rejected", "unfilled_locked"))
@@ -330,21 +332,33 @@ class ExecutionSessionTest(unittest.TestCase):
         self.assertEqual(status, "filled")
         self.assertAlmostEqual(price, 4.52 * BUY_SLIP, places=9)
 
-    def test_a_day_limit_order_fills_at_the_better_of_open_and_limit_without_slippage(self) -> None:
-        # GAPPED: open 8.56, high 8.60, low 8.40.
+    def test_a_day_limit_order_pays_the_opens_slippage_up_to_its_limit(self) -> None:
+        # GAPPED: open 8.56, high 8.60, low 8.40. A limit the open meets fills
+        # at the open plus slippage, never beyond the limit; a limit the day
+        # reaches later fills at the limit, without slippage.
         cases = [
-            ("buy", 8.60, "filled", 8.56),  # the open gapped below the limit
-            ("buy", 8.45, "filled", 8.45),
-            ("buy", 8.40, "filled", 8.40),  # the low touched the limit
-            ("buy", 8.39, "rejected", None),
-            ("sell", 8.50, "filled", 8.56),  # the open gapped above the limit
-            ("sell", 8.58, "filled", 8.58),
-            ("sell", 8.60, "filled", 8.60),  # the high touched the limit
-            ("sell", 8.61, "rejected", None),
+            ("buy", 8.60, 8.56 * BUY_SLIP),  # the open is below the limit
+            ("buy", 8.56, 8.56),  # the open is on the limit
+            ("buy", 8.45, 8.45),
+            ("buy", 8.40, 8.40),  # the low touched the limit
+            ("buy", 8.39, None),
+            ("sell", 8.50, 8.56 * SELL_SLIP),  # the open is above the limit
+            ("sell", 8.56, 8.56),
+            ("sell", 8.58, 8.58),
+            ("sell", 8.60, 8.60),  # the high touched the limit
+            ("sell", 8.61, None),
         ]
-        for action, limit, status, price in cases:
-            reason = None if status == "filled" else "unfilled_limit"
-            self.assertEqual(_session_fill(GAPPED, action, "intraday", limit), (status, reason, price), (action, limit))
+        for action, limit, price in cases:
+            status, reason, filled = _session_fill(GAPPED, action, "intraday", limit)
+            if price is None:
+                self.assertEqual((status, reason), ("rejected", "unfilled_limit"), (action, limit))
+            else:
+                self.assertEqual((status, reason), ("filled", None), (action, limit))
+                self.assertAlmostEqual(filled, price, places=12, msg=(action, limit))
+        # At 100 CNY the open's slippage spans five ticks, and a limit inside them caps the fill.
+        bar = {**GAPPED, "open": 100.0, "high": 101.0, "low": 99.0, "up_limit": 110.0, "down_limit": 90.0}
+        self.assertEqual(_session_fill(bar, "buy", "intraday", 100.03), ("filled", None, 100.03))
+        self.assertEqual(_session_fill(bar, "sell", "intraday", 99.97), ("filled", None, 99.97))
 
     def test_a_session_order_without_its_bar_fields_misses_its_price(self) -> None:
         bar = {key: value for key, value in ORDINARY.items() if key not in ("amount", "high")}

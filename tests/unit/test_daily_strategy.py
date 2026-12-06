@@ -157,8 +157,9 @@ def test_an_order_names_a_session_at_its_minute_and_a_limit_only_intraday():
 
 def test_session_orders_fill_from_their_own_bar_and_expire_with_their_day():
     """600000.SH on its real 2024-08-01 and 2024-08-02 bars: the day's
-    average price, a limit the day never reached (gone the next day), and a
-    limit sale the high reached; each execution records its session."""
+    average price, a limit the day never reached (gone the next day), a limit
+    the open met (the open plus slippage), and a limit sale the high reached;
+    each execution records its session."""
 
     daily = pd.DataFrame(
         [
@@ -178,8 +179,10 @@ def test_session_orders_fill_from_their_own_bar_and_expire_with_their_day():
                 {"symbol": "600000.SH", "action": "buy", "quantity": 200, "execute_at": day, "session": "intraday"},
                 {"symbol": "600000.SH", "action": "buy", "quantity": 100, "execute_at": day,
                  "session": "intraday", "limit_price": 8.30},
+                {"symbol": "600000.SH", "action": "buy", "quantity": 100, "execute_at": day,
+                 "session": "intraday", "limit_price": 8.45},
             ]
-        return [{"symbol": "600000.SH", "action": "sell", "quantity": 200, "execute_at": day,
+        return [{"symbol": "600000.SH", "action": "sell", "quantity": 300, "execute_at": day,
                  "session": "intraday", "limit_price": 8.58}]
 
     result = run_daily_replay(
@@ -194,10 +197,12 @@ def test_session_orders_fill_from_their_own_bar_and_expire_with_their_day():
     ] == [
         ("2024-08-01", "buy", "intraday", None, "filled", None),
         ("2024-08-01", "buy", "intraday", 8.30, "rejected", "unfilled_limit"),
+        ("2024-08-01", "buy", "intraday", 8.45, "filled", None),
         ("2024-08-02", "sell", "intraday", 8.58, "filled", None),
     ]
     assert result.executions[0]["price"] == pytest.approx(464_982_610.0 / 54_560_150.0 * 1.0005, rel=1e-12)
-    assert result.executions[2]["price"] == 8.58
+    assert result.executions[2]["price"] == pytest.approx(8.40 * 1.0005, rel=1e-12)
+    assert result.executions[3]["price"] == 8.58
     assert result.pending_orders == ()
     assert result.equity_curve[-1]["positions"] == {}
 

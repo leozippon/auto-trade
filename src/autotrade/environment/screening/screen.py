@@ -46,8 +46,8 @@ DATA SCOPE
   view), so validation replays remain the selection instrument. Forward
   returns come from the same visible daily bars: adjusted open of t+1 to
   adjusted open of t+1+h (a score dated t is executable at the next open; the
-  Broker fills at the 09:30 open or 15:00 close). The last h+1 days of the
-  history therefore carry no return for horizon h.
+  Broker's close, average-price and limit fills are not modelled here). The
+  last h+1 days of the history therefore carry no return for horizon h.
 
 SIGNAL CONTRACT
   --signal is a Python file defining compute_signal(frames) that returns either

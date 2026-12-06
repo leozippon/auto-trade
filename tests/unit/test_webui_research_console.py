@@ -1862,8 +1862,8 @@ def test_failed_research_validations_are_counted_apart_from_the_replay(tmp_path:
     """A research Validation that fails is no attempt failure: it leaves its
     dead-end node in the step tree and no ledger row, so the replay's attempt
     counter read 0 for an experiment whose four Validations had failed. The detail
-    counts them on their own -- how many, how many the environment failed and
-    refunded, and the last reason -- and leaves the replay counter alone."""
+    counts them on their own -- how many, how many the environment failed,
+    and the last reason -- and leaves the replay counter alone."""
 
     directory = build_experiment(tmp_path, "experiment", "registered_with_record")
     assert experiment_detail(tmp_path, "experiment")["research_validation_failures"] == {

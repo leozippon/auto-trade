@@ -608,8 +608,8 @@ class BatchValidateRunTest(unittest.TestCase):
         error names them, wherever it is read, so the Agent
         can tell its own batch may have overcommitted the card. The CUDA
         report cannot say whose memory filled it, so the failure stays the
-        environment's and is refunded. A failure of the strategy's own code
-        beside them, and a leg that ran alone, name nobody."""
+        environment's. A failure of the strategy's own code beside them, and
+        a leg that ran alone, name nobody."""
 
         note = "of this batch replayed on the same GPU while this candidate ran"
         with TemporaryDirectory() as tmp:
