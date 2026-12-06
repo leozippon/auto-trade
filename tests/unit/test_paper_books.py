@@ -388,8 +388,11 @@ def _kill(root: Path, day: str = "20260105") -> None:
     )
 
 
-def test_a_new_book_pins_its_verdict_rules(tmp_path: Path):
-    book = _registered_book(tmp_path)
+def test_a_new_book_pins_its_verdict_rules_and_the_paper_decision_clock(tmp_path: Path):
+    """A new book carries its verdict rules and no decision clock: every Paper
+    decision call runs under PAPER_DECISION_TIMEOUT_SECONDS, whatever the
+    experiment's."""
+    book = _registered_book(tmp_path, strategy_inference_timeout_seconds=7200)
     record = read_json_object(book.root / BOOK_NAME)
     assert record["schema_version"] == 5
     rules = record["verdict_rules"]
@@ -397,14 +400,17 @@ def test_a_new_book_pins_its_verdict_rules(tmp_path: Path):
     assert (rules["max_drawdown"], rules["active_max_drawdown"]) == (0.45, 0.30)
     assert isinstance(rules["baseline_seed"], int) and book.verdict_rules == rules
     assert read_json_object(book.root / "source_history.json")["series"]
+    assert "timeout_seconds" not in record["sandbox"]
+    assert book.sandbox.timeout_seconds == PAPER_DECISION_TIMEOUT_SECONDS != 7200
+    assert SandboxConfig.from_record({**record["sandbox"], "timeout_seconds": PAPER_DECISION_TIMEOUT_SECONDS}) == book.sandbox
 
 
 def test_a_book_pins_the_boards_its_broker_and_its_verdict_random_baseline_buy_on(tmp_path: Path):
     """The fixture experiment carries no board stamp: a book pins those its
     initial cash qualifies for -- CNY 200,000 unless its creator names other
     capital, whatever the experiment's own -- and of an experiment stamped with
-    boards only those, and that one pinned field is what its Broker enforces and
-    what its random baseline draws from."""
+    boards only those its capital qualifies for, and that one pinned field is
+    what its Broker enforces and what its random baseline draws from."""
 
     default = load_book(_registered_book(tmp_path).root).profile
     assert (default.initial_cash, default.permitted_boards) == (PAPER_INITIAL_CASH, ("main", "gem"))
@@ -415,6 +421,14 @@ def test_a_book_pins_the_boards_its_broker_and_its_verdict_random_baseline_buy_o
         repo_root=tmp_path, initial_cash=1_000_000,
     )
     assert read_json_object(large.root / BOOK_NAME)["profile"]["permitted_boards"] == ["main", "gem", "star", "bj"]
+    # Stamped with every board at CNY 1,000,000, the experiment still opens a
+    # CNY 200,000 account that may not buy on the STAR Market or the Beijing
+    # exchange: both ask CNY 500,000 of assets.
+    every = _registered_book(
+        tmp_path, "every_board", initial_cash=1_000_000.0, permitted_boards=["main", "gem", "star", "bj"]
+    )
+    assert read_json_object(every.root / BOOK_NAME)["profile"]["permitted_boards"] == ["main", "gem"]
+    assert load_book(every.root).profile.permitted_boards == default_permitted_boards(PAPER_INITIAL_CASH)
 
     book = load_book(_registered_book(tmp_path, "main_only", permitted_boards=["main"]).root)
     assert book.profile.permitted_boards == ("main",)
@@ -441,23 +455,6 @@ def test_a_new_book_has_the_delisting_rules_and_one_recorded_before_them_keeps_i
     del record["profile"]["delisting_rules"]
     write_json_atomic(book.root / BOOK_NAME, record)
     assert load_book(book.root).profile == replace(book.profile, delisting_rules=False)
-
-
-def test_a_paper_account_keeps_only_the_boards_its_own_capital_qualifies_for(tmp_path: Path):
-    """An experiment stamped with every board at CNY 1,000,000 opens a CNY 200,000
-    Paper account that may not buy on the STAR Market or the Beijing exchange: both ask
-    CNY 500,000 of assets, whatever the experiment could buy."""
-
-    experiment = build_experiment(tmp_path / "experiments", "exp", "registered_with_record")
-    params = read_json_object(experiment / "hitl" / "params.json")
-    stamp = {"initial_cash": 1_000_000.0, "permitted_boards": ["main", "gem", "star", "bj"]}
-    write_json_atomic(experiment / "hitl" / "params.json", {**params, **stamp})
-    book = create_book(
-        paper_root(tmp_path) / "exp", experiment_dir=experiment, artifact_id="strategy_research_abc",
-        repo_root=tmp_path,
-    )
-    assert read_json_object(book.root / BOOK_NAME)["profile"]["permitted_boards"] == ["main", "gem"]
-    assert load_book(book.root).profile.permitted_boards == default_permitted_boards(PAPER_INITIAL_CASH)
 
 
 def test_the_book_cap_refuses_a_book_and_a_killed_book_frees_its_place(tmp_path: Path):
@@ -556,16 +553,6 @@ def test_a_book_of_an_older_schema_is_refused(tmp_path: Path):
         (book.root / BOOK_NAME).write_text(json.dumps(stale), encoding="utf-8")
         with pytest.raises(ValueError, match=f"unsupported Paper account schema {older}"):
             load_book(book.root)
-
-
-def test_every_book_decides_under_the_paper_decision_clock(tmp_path: Path):
-    """A new book carries no decision clock: every Paper decision call runs under
-    PAPER_DECISION_TIMEOUT_SECONDS, whatever the experiment's."""
-    book = _registered_book(tmp_path, strategy_inference_timeout_seconds=7200)
-    record = read_json_object(book.root / BOOK_NAME)
-    assert "timeout_seconds" not in record["sandbox"]
-    assert book.sandbox.timeout_seconds == PAPER_DECISION_TIMEOUT_SECONDS != 7200
-    assert SandboxConfig.from_record({**record["sandbox"], "timeout_seconds": PAPER_DECISION_TIMEOUT_SECONDS}) == book.sandbox
 
 
 def test_the_vintage_report_names_what_was_restated_since_each_pin(tmp_path: Path):
