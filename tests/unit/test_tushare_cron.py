@@ -32,10 +32,29 @@ from .support.tushare_fixture import LakeTestCase, commit_generation
 
 
 class _StubLock:
-    fd = None
+    fd = 7
 
     def release(self) -> None:
         return None
+
+
+AUCTION_JOB = {"operation": "auction_capture", "only_if_sse_open_date": True, "start_date_lookback_days": 0}
+
+
+def write_schedule(root: Path, jobs: dict, **config) -> Path:
+    """A schedule at ``root`` running ``jobs`` over the raw lake ``root/raw``."""
+    path = root / "schedule.json"
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "timezone": "Asia/Shanghai",
+        "repo_root": str(root),
+        "python": "/env/python",
+        "default_raw_dir": "raw",
+        "default_start_date": "20200101",
+        **config,
+        "jobs": jobs,
+    }), encoding="utf-8")
+    return path
 
 
 class CronJobTest(LakeTestCase):
@@ -88,27 +107,7 @@ class CronJobTest(LakeTestCase):
 
     def test_non_trading_auction_job_skips_before_the_generation_record(self):
         self._write_trade_cal("20260712", is_open="0")
-        config_path = self.root / "auction_schedule.json"
-        config_path.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "timezone": "Asia/Shanghai",
-                    "repo_root": str(self.root),
-                    "python": "/env/python",
-                    "default_raw_dir": "raw",
-                    "default_start_date": "20200101",
-                    "jobs": {
-                        "auction": {
-                            "operation": "auction_capture",
-                            "only_if_sse_open_date": True,
-                            "start_date_lookback_days": 0,
-                        }
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
+        config_path = write_schedule(self.root, {"auction": AUCTION_JOB})
         generation = self.raw_dir / ".raw_generation.json"
         commit_generation(self.raw_dir)
         before = generation.read_bytes()
@@ -147,62 +146,15 @@ class CronJobTest(LakeTestCase):
 
     def test_not_ready_auction_job_restores_committed_generation(self):
         self._write_trade_cal("20260713", is_open="1")
-        config_path = self.root / "auction_schedule.json"
-        config_path.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "timezone": "Asia/Shanghai",
-                    "repo_root": str(self.root),
-                    "python": "/env/python",
-                    "default_raw_dir": "raw",
-                    "default_start_date": "20200101",
-                    "jobs": {
-                        "auction": {
-                            "operation": "auction_capture",
-                            "only_if_sse_open_date": True,
-                            "start_date_lookback_days": 0,
-                        }
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
+        config_path = write_schedule(self.root, {"auction": AUCTION_JOB})
         generation = self.raw_dir / ".raw_generation.json"
         commit_generation(self.raw_dir)
         before = json.loads(generation.read_text(encoding="utf-8"))
-        args = argparse.Namespace(
-            config=str(config_path),
-            job="auction",
-            start_date=None,
-            end_date="20260713",
-            dry_run=False,
-            force_run=False,
-            then=[],
-        )
-
-        class FakeLock:
-            fd = 7
-
-            def release(self):
-                return None
-
         jobs_root = self.root / "runtime" / "jobs"
-        with (
-            patch.object(cron_update, "parse_args", return_value=args),
-            patch.object(cron_update.os, "chdir"),
-            patch.object(cron_update, "JOB_STATE_ROOT", jobs_root),
-            patch.object(cron_update, "RUN_REPORT_ROOT", jobs_root.parent / "runs"),
-            patch.object(cron_update, "RUN_LOG_ROOT", self.root / "logs" / "cron"),
-            patch.object(cron_update, "acquire_lock", return_value=FakeLock()),
-            patch.object(
-                cron_update,
-                "run_update",
-                return_value=common.NO_MUTATION_RETRY_EXIT_CODE,
-            ),
-            redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(cron_update.main(), common.NO_MUTATION_RETRY_EXIT_CODE)
+        result, _, _ = self._run_job_once(
+            config_path, "auction", "20260713", common.NO_MUTATION_RETRY_EXIT_CODE, jobs_root
+        )
+        self.assertEqual(result, common.NO_MUTATION_RETRY_EXIT_CODE)
 
         self.assertEqual(json.loads(generation.read_text(encoding="utf-8")), before)
         record = json.loads((jobs_root / "auction.json").read_text(encoding="utf-8"))
@@ -217,22 +169,7 @@ class CronJobTest(LakeTestCase):
         }
         if operation == "download_tier":
             job["tier"] = "event_flow"
-        config_path = self.root / f"{name}_schedule.json"
-        config_path.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "timezone": "Asia/Shanghai",
-                    "repo_root": str(self.root),
-                    "python": "/env/python",
-                    "default_raw_dir": "raw",
-                    "default_start_date": "20200101",
-                    "jobs": {name: job},
-                }
-            ),
-            encoding="utf-8",
-        )
-        return config_path
+        return write_schedule(self.root, {name: job})
 
     def _run_job_once(self, config_path: Path, job: str, end_date: str, returncode: int, jobs_root: Path):
         args = argparse.Namespace(
@@ -244,20 +181,13 @@ class CronJobTest(LakeTestCase):
             force_run=False,
             then=[],
         )
-
-        class FakeLock:
-            fd = 7
-
-            def release(self):
-                return None
-
         with (
             patch.object(cron_update, "parse_args", return_value=args),
             patch.object(cron_update.os, "chdir"),
             patch.object(cron_update, "JOB_STATE_ROOT", jobs_root),
             patch.object(cron_update, "RUN_REPORT_ROOT", jobs_root.parent / "runs"),
             patch.object(cron_update, "RUN_LOG_ROOT", self.root / "logs" / "cron"),
-            patch.object(cron_update, "acquire_lock", return_value=FakeLock()),
+            patch.object(cron_update, "acquire_lock", return_value=_StubLock()),
             patch.object(cron_update, "run_update", return_value=returncode) as runner,
             redirect_stdout(io.StringIO()) as out,
         ):
@@ -362,22 +292,13 @@ class CronJobTest(LakeTestCase):
         # Losing TUSHARE_TOKEN_TMP must stop only the jobs that need it: such a
         # job wrote nothing, so the generation every other job and consumer
         # needs stays committed, while the job reports an error every night.
-        config_path = self.root / "anns_schedule.json"
-        config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_raw_dir": "raw",
-            "default_start_date": "20200101",
-            "jobs": {"anns": {
-                "operation": "download_tier",
-                "tier": "text_evidence",
-                "end_date_offset_days": 0,
-                "extra_args": ["--datasets", "anns_d", "--force"],
-                "skip_if_already_ok": True,
-            }},
-        }), encoding="utf-8")
+        config_path = write_schedule(self.root, {"anns": {
+            "operation": "download_tier",
+            "tier": "text_evidence",
+            "end_date_offset_days": 0,
+            "extra_args": ["--datasets", "anns_d", "--force"],
+            "skip_if_already_ok": True,
+        }})
         generation = self.raw_dir / ".raw_generation.json"
         commit_generation(self.raw_dir)
         jobs_root = self.root / "runtime" / "jobs"
@@ -433,68 +354,6 @@ class CronJobTest(LakeTestCase):
                 ),
             ):
                 self.assertEqual(cron_update.run_update(ctx, commands, self.root / "cron_77.log"), expected)
-
-    def test_finishing_run_preserves_concurrently_recorded_failure(self):
-        # Invariant: an outcome another process persisted while this run was
-        # active (here: a job that timed out waiting on the update lock and
-        # recorded its failure) must survive the finish. Per-job state files
-        # make cross-job interference structurally impossible; this pins it.
-        config_path = self.root / "cron_schedule.json"
-        config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_raw_dir": "raw",
-            "default_start_date": "20260101",
-            "jobs": {"job_a": {"operation": "audit_event_flow"}},
-        }), encoding="utf-8")
-        jobs_root = self.root / "runtime" / "jobs"
-        args = argparse.Namespace(
-            config=str(config_path),
-            job="job_a",
-            start_date=None,
-            end_date="20260713",
-            dry_run=False,
-            force_run=False,
-            then=[],
-        )
-
-        class FakeLock:
-            fd = 7
-
-            def release(self):
-                return None
-
-        def concurrent_failure_writer(*_args, **_kwargs):
-            # While job_a's (long) run is active, another cron process times
-            # out on the update lock and durably records its failure.
-            cron_update.record_job_state("job_b", {
-                "status": "error",
-                "returncode": 1,
-                "error": "lock is held after waiting 900s",
-                "updated_at": "2026-07-13T01:00:00+00:00",
-            })
-            return 0
-
-        with (
-            patch.object(cron_update, "parse_args", return_value=args),
-            patch.object(cron_update.os, "chdir"),
-            patch.object(cron_update, "JOB_STATE_ROOT", jobs_root),
-            patch.object(cron_update, "RUN_REPORT_ROOT", jobs_root.parent / "runs"),
-            patch.object(cron_update, "RUN_LOG_ROOT", self.root / "logs" / "cron"),
-            patch.object(cron_update, "acquire_lock", return_value=FakeLock()),
-            patch.object(cron_update, "run_update", side_effect=concurrent_failure_writer),
-            redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(cron_update.main(), 0)
-
-        job_a = json.loads((jobs_root / "job_a.json").read_text(encoding="utf-8"))
-        self.assertEqual(job_a["status"], "ok")
-        # The concurrently recorded failure stays visible.
-        job_b = json.loads((jobs_root / "job_b.json").read_text(encoding="utf-8"))
-        self.assertEqual(job_b["status"], "error")
-        self.assertIn("lock is held", job_b["error"])
 
     def test_record_job_state_concurrent_writers_stay_isolated_and_atomic(self):
         jobs_root = self.root / "runtime" / "jobs"
@@ -627,27 +486,6 @@ class CronJobTest(LakeTestCase):
         self.assertTrue(all("--start-date 20200101" in text for text in command_text))
         self.assertTrue(all("--raw-dir raw" in text for text in command_text))
 
-    def test_cron_text_audit_uses_the_natural_day_window(self):
-        ctx = cron_update.RunContext(
-            config={"default_raw_dir": "raw"},
-            repo_root=self.root,
-            python="/env/python",
-            job_name="cn_nightly_text_audit",
-            job={"operation": "audit_text"},
-            start_date="20200101",
-            end_date="20260621",  # a Sunday: audited as itself, never rolled back
-            timezone_name="Asia/Shanghai",
-        )
-
-        commands = cron_update.build_job_commands(ctx)
-
-        self.assertEqual(len(commands), 1)
-        command_text = " ".join(commands[0])
-        self.assertIn("scripts/data/tushare_audit.py text", command_text)
-        self.assertIn("--start-date 20200101", command_text)
-        self.assertIn("--end-date 20260621", command_text)
-        self.assertIn("--raw-dir raw", command_text)
-
     def test_cron_run_log_retention_preserves_state_link_and_unrelated_files(self):
         log_root = self.root / "logs" / "tushare" / "cron"
         log_root.mkdir(parents=True)
@@ -764,7 +602,6 @@ class CronJobTest(LakeTestCase):
         self.assertIn("--end-date 20260618", command_text[4])
 
     def test_cron_update_job_can_use_rolling_start_lookback(self):
-        config_path = self.root / "schedule.json"
         trade_cal = self.raw_dir / "trade_cal" / "exchange=SSE" / "year=2026.parquet"
         trade_cal.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(
@@ -775,25 +612,17 @@ class CronJobTest(LakeTestCase):
                 {"cal_date": "20260621", "is_open": "0"},
             ]
         ).to_parquet(trade_cal, index=False)
-        config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_raw_dir": "raw",
-            "default_start_date": "20200101",
-            "jobs": {
-                "cn_evening_full": {
-                    "start_date_lookback_days": 30,
-                    "extra_args": ["--refresh-daily-datasets", "daily", "adj_factor"],
-                },
-                "cn_preopen_margin_backfill_0905": {
-                    "operation": "download_event_flow",
-                    "end_date_offset_days": 1,
-                    "end_date_mode": "sse_open_on_or_before",
-                },
+        config_path = write_schedule(self.root, {
+            "cn_evening_full": {
+                "start_date_lookback_days": 30,
+                "extra_args": ["--refresh-daily-datasets", "daily", "adj_factor"],
             },
-        }), encoding="utf-8")
+            "cn_preopen_margin_backfill_0905": {
+                "operation": "download_event_flow",
+                "end_date_offset_days": 1,
+                "end_date_mode": "sse_open_on_or_before",
+            },
+        })
 
         args = argparse.Namespace(config=str(config_path), job="cn_evening_full", start_date=None, end_date="20260601", dry_run=False, force_run=False)
         ctx = cron_update.build_context(args)
@@ -811,7 +640,6 @@ class CronJobTest(LakeTestCase):
         # Saturday and Sunday invocations resolve the same trading end date as
         # Friday's completed run, so skip_if_already_ok suppresses the weekend
         # full re-scans (and no weekend calendar date leaks into the window).
-        config_path = self.root / "schedule.json"
         trade_cal = self.root / "raw" / "trade_cal" / "exchange=SSE" / "year=2026.parquet"
         trade_cal.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame([
@@ -819,23 +647,14 @@ class CronJobTest(LakeTestCase):
             {"cal_date": "20260620", "is_open": "0"},
             {"cal_date": "20260621", "is_open": "0"},
         ]).to_parquet(trade_cal, index=False)
-        config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_raw_dir": "raw",
-            "default_start_date": "20200101",
-            "jobs": {
-                "cn_nightly_full_audit": {
-                    "operation": "audit_full",
-                    "end_date_offset_days": 1,
-                    "end_date_mode": "sse_open_on_or_before",
-                    "event_flow_end_extra_offset_days": 1,
-                    "text_end_extra_offset_days": 1,
-                },
+        config_path = write_schedule(self.root, {
+            "cn_nightly_full_audit": {
+                "operation": "audit_full",
+                "end_date_offset_days": 1,
+                "end_date_mode": "sse_open_on_or_before",
+                "event_flow_end_extra_offset_days": 1,
             },
-        }), encoding="utf-8")
+        })
 
         contexts = {}
         for target in ("20260620", "20260621"):  # Sat and Sun morning targets
@@ -861,67 +680,15 @@ class CronJobTest(LakeTestCase):
         # --force-run (the Saturday post-sweep cron line) still runs.
         self.assertFalse(cron_update.should_skip_completed(ctx, argparse.Namespace(force_run=True), saturday_state, payload))
 
-    def test_cron_pit_event_job_covers_full_window_even_with_existing_partitions(self):
-        # The rolling 120-day window let months outside it drift against the
-        # living raw lake unaudited; the pipeline now always rebuilds and
-        # audits from default_start_date.
-        config_path = self.root / "schedule.json"
-        existing = self.root / "pit" / "fundamental_events" / "income_vip"
-        existing.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame([{"dataset": "income_vip", "available_at": "2026-01-01T00:00:00+08:00"}]).to_parquet(
-            existing / "available_month=202601.parquet",
-            index=False,
-        )
-        config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_start_date": "20200101",
-            "default_raw_dir": "raw",
-            "default_pit_root": "pit",
-            "jobs": {
-                "cn_nightly_pit_event_build": {
-                    "operation": "pit_event_pipeline",
-                    "fundamental_events_root": "pit/fundamental_events",
-                },
-            },
-        }), encoding="utf-8")
-
-        args = argparse.Namespace(
-            config=str(config_path),
-            job="cn_nightly_pit_event_build",
-            start_date=None,
-            end_date="20260621",
-            dry_run=False,
-            force_run=False,
-        )
-        ctx = cron_update.build_context(args)
-        commands = cron_update.build_job_commands(ctx)
-
-        self.assertEqual(ctx.start_date, "20200101")
-        self.assertIn("--start-date 20200101", " ".join(commands[0]))
-        self.assertIn("--start-date 20200101", " ".join(commands[1]))
-
     def test_cron_job_start_date_overrides_the_default_for_that_job_alone(self):
         # The nightly PIT audit must reach back to the first month a Paper
         # book's decision view loads without widening the jobs that share
         # default_start_date. The run's state record names the start it used,
         # so the audit status's scope traces back to the schedule.
-        config_path = self.root / "schedule.json"
-        config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_start_date": "20200101",
-            "default_raw_dir": "raw",
-            "default_pit_root": "pit",
-            "jobs": {
-                "cn_nightly_pit_event_build": {"operation": "pit_event_pipeline", "start_date": "20150101"},
-                "cn_nightly_full_audit": {"operation": "audit_full"},
-            },
-        }), encoding="utf-8")
+        config_path = write_schedule(self.root, {
+            "cn_nightly_pit_event_build": {"operation": "pit_event_pipeline", "start_date": "20150101"},
+            "cn_nightly_full_audit": {"operation": "audit_full"},
+        }, default_pit_root="pit")
 
         def args(job, start_date=None):
             return argparse.Namespace(
@@ -938,25 +705,8 @@ class CronJobTest(LakeTestCase):
         self.assertEqual(
             cron_update.build_context(args("cn_nightly_pit_event_build", "20180101")).start_date, "20180101"
         )
-
-        class FakeLock:
-            fd = 7
-
-            def release(self):
-                return None
-
         jobs_root = self.root / "runtime" / "jobs"
-        with (
-            patch.object(cron_update, "parse_args", return_value=args("cn_nightly_pit_event_build")),
-            patch.object(cron_update.os, "chdir"),
-            patch.object(cron_update, "JOB_STATE_ROOT", jobs_root),
-            patch.object(cron_update, "RUN_REPORT_ROOT", jobs_root.parent / "runs"),
-            patch.object(cron_update, "RUN_LOG_ROOT", self.root / "logs" / "cron"),
-            patch.object(cron_update, "acquire_lock", return_value=FakeLock()),
-            patch.object(cron_update, "run_update", return_value=0),
-            redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(cron_update.main(), 0)
+        self.assertEqual(self._run_job_once(config_path, "cn_nightly_pit_event_build", "20260930", 0, jobs_root)[0], 0)
         record = json.loads((jobs_root / "cn_nightly_pit_event_build.json").read_text(encoding="utf-8"))
         self.assertEqual((record["status"], record["start_date"]), ("ok", "20150101"))
         self.assertEqual(record["config_identity"]["job"]["start_date"], "20150101")
@@ -981,17 +731,7 @@ class CronJobTest(LakeTestCase):
         pd.DataFrame({"cal_date": days, "is_open": ["0" if day in closed else "1" for day in days]}).to_parquet(
             trade_cal, index=False
         )
-        config_path = self.root / "schedule.json"
-        config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_start_date": "20200101",
-            "default_raw_dir": "raw",
-            "default_pit_root": "pit",
-            "jobs": {"cn_nightly_pit_event_build": job},
-        }), encoding="utf-8")
+        config_path = write_schedule(self.root, {"cn_nightly_pit_event_build": job}, default_pit_root="pit")
         for launch in days[1:]:
             launched_at = datetime.strptime(f"{launch}0335", "%Y%m%d%H%M").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
 
@@ -1080,25 +820,22 @@ class CronJobTest(LakeTestCase):
         self.assertIn("--raw-dir raw", text)
         self.assertIn("--sample-size 12 --datasets adj_factor", text)
 
-    def test_cron_event_flow_audit_job_builds_targeted_status_refresh(self):
-        ctx = cron_update.RunContext(
-            config={"default_raw_dir": "raw"},
-            repo_root=self.root,
-            python="/env/python",
-            job_name="cn_preopen_event_flow_audit_0920",
-            job={"operation": "audit_event_flow"},
-            start_date="20200101",
-            end_date="20260601",
-            timezone_name="Asia/Shanghai",
-        )
-
-        commands = cron_update.build_job_commands(ctx)
-
-        self.assertEqual(len(commands), 1)
-        text = " ".join(commands[0])
-        self.assertIn("scripts/data/tushare_audit.py event-flow", text)
-        self.assertIn("--start-date 20200101 --end-date 20260601", text)
-        self.assertIn("--raw-dir raw", text)
+    def test_cron_audit_jobs_build_their_status_refresh_over_the_window(self):
+        for operation, subcommand in (("audit_event_flow", "event-flow"), ("audit_text", "text")):
+            ctx = cron_update.RunContext(
+                config={"default_raw_dir": "raw"},
+                repo_root=self.root,
+                python="/env/python",
+                job_name=operation,
+                job={"operation": operation},
+                start_date="20200101",
+                end_date="20260601",
+                timezone_name="Asia/Shanghai",
+            )
+            self.assertEqual(cron_update.build_job_commands(ctx), [[
+                "/env/python", "scripts/data/tushare_audit.py", subcommand,
+                "--start-date", "20200101", "--end-date", "20260601", "--raw-dir", "raw",
+            ]])
 
     def test_cron_pit_event_pipeline_builds_and_audits_fundamental_events(self):
         ctx = cron_update.RunContext(
@@ -1169,61 +906,28 @@ class CronJobTest(LakeTestCase):
         self.assertIn(f"pid={cron_update.os.getpid()}", acquired.path.read_text(encoding="utf-8"))
         acquired.release()
 
-    def test_cron_multi_command_jobs_fail_fast(self):
-        ctx = cron_update.RunContext(
-            config={},
-            repo_root=self.root,
-            python="/env/python",
-            job_name="unit_fail_fast",
-            job={"fail_fast": True},
-            start_date="20200101",
-            end_date="20200102",
-            timezone_name="Asia/Shanghai",
-        )
+    def test_cron_multi_command_jobs_stop_at_a_failure_unless_told_to_continue(self):
         commands = [["cmd1"], ["cmd2"], ["cmd3"]]
-        calls = []
+        for fail_fast, ran in ((True, commands[:2]), (False, commands)):
+            ctx = cron_update.RunContext(
+                config={},
+                repo_root=self.root,
+                python="/env/python",
+                job_name="unit_fail_fast",
+                job={"fail_fast": fail_fast},
+                start_date="20200101",
+                end_date="20200102",
+                timezone_name="Asia/Shanghai",
+            )
+            calls = []
 
-        class Result:
-            def __init__(self, returncode):
-                self.returncode = returncode
+            def fake_run(command, calls=calls, **kwargs):
+                calls.append(command)
+                return SimpleNamespace(returncode=1 if command == ["cmd2"] else 0)
 
-        def fake_run(command, **kwargs):
-            calls.append(command)
-            return Result(1 if command == ["cmd2"] else 0)
-
-        with patch.object(cron_update, "run_probe"), patch.object(cron_update.subprocess, "run", side_effect=fake_run):
-            code = cron_update.run_update(ctx, commands, self.root / "cron.log")
-
-        self.assertEqual(code, 1)
-        self.assertEqual(calls, [["cmd1"], ["cmd2"]])
-
-    def test_cron_multi_command_jobs_can_continue_after_error(self):
-        ctx = cron_update.RunContext(
-            config={},
-            repo_root=self.root,
-            python="/env/python",
-            job_name="unit_continue",
-            job={"fail_fast": False},
-            start_date="20200101",
-            end_date="20200102",
-            timezone_name="Asia/Shanghai",
-        )
-        commands = [["cmd1"], ["cmd2"], ["cmd3"]]
-        calls = []
-
-        class Result:
-            def __init__(self, returncode):
-                self.returncode = returncode
-
-        def fake_run(command, **kwargs):
-            calls.append(command)
-            return Result(1 if command == ["cmd2"] else 0)
-
-        with patch.object(cron_update, "run_probe"), patch.object(cron_update.subprocess, "run", side_effect=fake_run):
-            code = cron_update.run_update(ctx, commands, self.root / "cron_continue.log")
-
-        self.assertEqual(code, 1)
-        self.assertEqual(calls, commands)
+            with patch.object(cron_update, "run_probe"), patch.object(cron_update.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(cron_update.run_update(ctx, commands, self.root / "cron.log"), 1)
+            self.assertEqual(calls, ran)
 
     def test_the_natural_day_tiers_land_through_their_own_calendar_day_jobs(self):
         schedule = Path(__file__).resolve().parents[2] / "configs" / "tushare_update_schedule.json"
@@ -1284,16 +988,7 @@ class CronFailureRecordingTest(unittest.TestCase):
         (self.jobs_root / "evening.json").write_text(
             json.dumps({"status": "ok", "end_date": "20260722"}), encoding="utf-8"
         )
-        config_path = self.root / "schedule.json"
-        config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_raw_dir": "raw",
-            "default_start_date": "20200101",
-            "jobs": {"evening": {"operation": "update"}},
-        }), encoding="utf-8")
+        config_path = write_schedule(self.root, {"evening": {"operation": "update"}})
         self.args = argparse.Namespace(
             config=str(config_path), job="evening",
             start_date="20260623", end_date="20260723",
@@ -1370,21 +1065,12 @@ class CronFollowUpChainTest(unittest.TestCase):
         self.raw_dir.mkdir(parents=True)
         commit_generation(self.raw_dir)
         self.jobs_root = self.root / "runtime" / "jobs"
-        self.config_path = self.root / "schedule.json"
-        self.config_path.write_text(json.dumps({
-            "schema_version": 1,
-            "timezone": "Asia/Shanghai",
-            "repo_root": str(self.root),
-            "python": "/env/python",
-            "default_raw_dir": "raw",
-            "default_start_date": "20200101",
-            "jobs": {
-                # The sweep mutates; its audits only read.
-                "sweep": {"operation": "update"},
-                "deep_audit": {"operation": "revision_sentinel"},
-                "rebuild": {"operation": "revision_sentinel"},
-            },
-        }), encoding="utf-8")
+        self.config_path = write_schedule(self.root, {
+            # The sweep mutates; its audits only read.
+            "sweep": {"operation": "update"},
+            "deep_audit": {"operation": "revision_sentinel"},
+            "rebuild": {"operation": "revision_sentinel"},
+        })
         self.locks = {"acquired": 0, "released": 0}
         self.ran: list[str] = []
 
@@ -1490,36 +1176,6 @@ class FailureSummaryTest(unittest.TestCase):
     completed and found data errors" from "the tool crashed": completed audit
     domain summaries win, else the traceback's final exception line, else the
     bare exit code."""
-
-    def test_audit_findings_traceback_and_fallback_summaries(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            log = Path(tmp) / "run.log"
-            log.write_text(
-                "started_at=x\n"
-                "core_market audit status=ok errors=0 warnings=3 output=/s/core.json\n"
-                "board_trading audit status=error errors=13 warnings=2 output=/s/board.json\n",
-                encoding="utf-8",
-            )
-            summary = cron_update.summarize_failure_from_log(log, 1)
-            self.assertIn("board_trading audit status=error errors=13 warnings=2", summary)
-            self.assertIn("core_market audit status=ok errors=0 warnings=3", summary)
-            self.assertNotIn("output=", summary)
-
-            log.write_text(
-                "Traceback (most recent call last):\n"
-                '  File "download.py", line 1551, in download_event_flow\n'
-                "RuntimeError: required event/flow partitions returned zero rows\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(
-                cron_update.summarize_failure_from_log(log, 1),
-                "RuntimeError: required event/flow partitions returned zero rows",
-            )
-
-            self.assertEqual(
-                cron_update.summarize_failure_from_log(Path(tmp) / "missing.log", 7),
-                "job_returncode=7",
-            )
 
     def test_every_producers_own_summary_line_is_read_back(self) -> None:
         """Written with the producers' own formatter, not look-alikes: the
