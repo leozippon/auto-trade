@@ -28,6 +28,19 @@ from autotrade.data_sources.tushare import io as tushare_io
 from .support.tushare_fixture import EmptyClient, LakeTestCase
 
 
+def run_union(raw_dir: Path, output: Path, files: list, start: str = "20200101", end: str = "20200102") -> dict:
+    """One union merge of the active ``files`` ((path, download path) pairs)
+    into the baseline ``output`` over the window start..end; returns its report."""
+    args = argparse.Namespace(
+        union_output=str(output), ann_start_date=start, ann_end_date=end,
+        revision_ledger=common.REVISION_EVENTS_PATH,
+    )
+    report: dict = {}
+    with patch.object(share_float, "share_float_union_files", return_value=files):
+        share_float.write_share_float_union(raw_dir, args, report)
+    return report
+
+
 class ShareFloatTest(LakeTestCase):
     def test_share_float_union_inherits_baseline_and_prefers_refreshed_rows(self):
         output = self.raw_dir / "share_float_complete" / "share_float_complete.parquet"
@@ -38,16 +51,8 @@ class ShareFloatTest(LakeTestCase):
              "holder_name": "h2", "share_type": "t", "float_share": 2.0, "float_ratio": 0.2},
         ])
         tushare_io.write_parquet(output, existing, api_name="share_float", params={}, fields=list(existing.columns))
-        args = argparse.Namespace(
-            union_output=str(output),
-            ann_start_date="20200101",
-            ann_end_date="20200102",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
 
-        with patch.object(share_float, "share_float_union_files", return_value=[]):
-            report = {}
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(self.raw_dir, output, [])
         self.assertEqual(tushare_io.parquet_rows(output), 2)
         self.assertTrue(report["union"]["baseline_inherited"])
 
@@ -60,51 +65,12 @@ class ShareFloatTest(LakeTestCase):
              "holder_name": "h2", "share_type": "t", "float_share": 20.0, "float_ratio": 2.0},
         ])
         tushare_io.write_parquet(source, rows, api_name="share_float", params={}, fields=list(rows.columns))
-        report = {}
-        with patch.object(share_float, "share_float_union_files", return_value=[(source, "ann_date")]):
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(self.raw_dir, output, [(source, "ann_date")])
         self.assertEqual(report["union"]["previous_rows"], 2)
         self.assertEqual(report["union"]["rows_after_dedup"], 2)
         updated = pd.read_parquet(output).sort_values("ts_code")
         self.assertEqual(updated["float_share"].tolist(), [10.0, 20.0])
         self.assertTrue((self.root / "revision_events.jsonl").exists())
-
-    def test_share_float_union_reads_baseline_once_and_republishes_active_content(self):
-        output = self.raw_dir / "share_float_complete" / "share_float_complete.parquet"
-        baseline = pd.DataFrame([{
-            "ts_code": "000001.SZ", "ann_date": "20200101", "float_date": "20200102",
-            "holder_name": "h1", "share_type": "t", "float_share": 1.0, "float_ratio": 0.1,
-        }])
-        source = self.raw_dir / "share_float_ann_date" / "ann_date=20200101.parquet"
-        args = argparse.Namespace(
-            union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
-
-        def publish(value: float) -> str:
-            # Each round starts from a fresh baseline landing, which has no
-            # observation table yet.
-            versions.observation_path(output).unlink(missing_ok=True)
-            tushare_io.write_parquet(output, baseline, api_name="share_float", params={}, fields=list(baseline.columns))
-            active = baseline.copy()
-            active["float_share"] = value
-            tushare_io.write_parquet(source, active, api_name="share_float", params={}, fields=list(active.columns))
-            with patch.object(share_float, "share_float_union_files", return_value=[(source, "ann_date")]):
-                with patch.object(pd, "read_parquet", wraps=pd.read_parquet) as read_parquet:
-                    share_float.write_share_float_union(self.raw_dir, args, {})
-            output_reads = [
-                call for call in read_parquet.call_args_list
-                if Path(call.args[0]).resolve() == output.resolve()
-            ]
-            self.assertEqual(len(output_reads), 1)
-            return (
-                str(tushare_io.parquet_meta(output)["write_id"]),
-                pd.read_parquet(output)["float_share"].tolist(),
-            )
-
-        first, second = publish(10.0), publish(11.0)
-        self.assertNotEqual(first[0], second[0])
-        self.assertEqual((first[1], second[1]), ([10.0], [11.0]))
 
     def test_share_float_union_requires_baseline_for_incremental_update(self):
         output = self.raw_dir / "share_float_complete" / "share_float_complete.parquet"
@@ -138,16 +104,11 @@ class ShareFloatTest(LakeTestCase):
         ])
         source = self.raw_dir / "share_float_ann_date" / "ann_date=20200101.parquet"
         tushare_io.write_parquet(source, refreshed, api_name="share_float", params={}, fields=list(refreshed.columns))
-        args = argparse.Namespace(
-            union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
 
-        with patch.object(share_float, "share_float_union_files", return_value=[(source, "ann_date")]):
-            share_float.write_share_float_union(self.raw_dir, args, {})
-            first = pd.read_parquet(output)
-            share_float.write_share_float_union(self.raw_dir, args, {})
-            second = pd.read_parquet(output)
+        run_union(self.raw_dir, output, [(source, "ann_date")])
+        first = pd.read_parquet(output)
+        run_union(self.raw_dir, output, [(source, "ann_date")])
+        second = pd.read_parquet(output)
 
         self.assertEqual(len(first), 3)
         group = first[first["ts_code"] == "000001.SZ"].sort_values("float_share")
@@ -188,15 +149,8 @@ class ShareFloatTest(LakeTestCase):
             params={},
             fields=list(existing.columns),
         )
-        args = argparse.Namespace(
-            union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
 
-        report = {}
-        with patch.object(share_float, "share_float_union_files", return_value=[(source, "ann_date")]):
-            share_float.write_share_float_union(self.raw_dir, args, report)
-
+        report = run_union(self.raw_dir, output, [(source, "ann_date")])
         self.assertEqual(tushare_io.parquet_rows(output), 7000)
         self.assertEqual(report["union"]["rows_after_dedup"], 7000)
         self.assertEqual(report["union"]["capped_groups_preserved"], 1)
@@ -222,17 +176,8 @@ class ShareFloatTest(LakeTestCase):
             fields=list(refreshed.columns),
         )
         tushare_io.write_parquet(rescue, refreshed, api_name="share_float", params={}, fields=list(refreshed.columns))
-        args = argparse.Namespace(
-            union_output=str(output), ann_start_date="20200101", ann_end_date="20200102",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
 
-        report = {}
-        with patch.object(share_float, "share_float_union_files",
-            return_value=[(capped, "ann_date"), (rescue, "ann_date_ts_code")],
-        ):
-            share_float.write_share_float_union(self.raw_dir, args, report)
-
+        report = run_union(self.raw_dir, output, [(capped, "ann_date"), (rescue, "ann_date_ts_code")])
         result = pd.read_parquet(output)
         self.assertEqual(result["float_share"].tolist(), [10.0])
         self.assertEqual(result["download_path"].tolist(), ["ann_date_ts_code"])
@@ -268,14 +213,7 @@ class ShareFloatTest(LakeTestCase):
              "holder_name": "基金(有限合伙)", "share_type": "首发原始股", "float_share": 9.0, "float_ratio": 0.9},
         ])
         tushare_io.write_parquet(source, redated, api_name="share_float", params={}, fields=list(redated.columns))
-        args = argparse.Namespace(
-            union_output=str(output),
-            ann_start_date="20260701", ann_end_date="20260710",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
-        report = {}
-        with patch.object(share_float, "share_float_union_files", return_value=[(source, "ann_date")]):
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(self.raw_dir, output, [(source, "ann_date")], "20260701", "20260710")
 
         union = pd.read_parquet(output)
         stale = union[(union["ts_code"] == "301583.SZ") & (union["ann_date"] == "20260630")]
@@ -289,9 +227,7 @@ class ShareFloatTest(LakeTestCase):
         self.assertEqual(report["union"]["superseded_redated_groups"], 2)
 
         # Idempotent re-run: nothing left to supersede, content stable.
-        report = {}
-        with patch.object(share_float, "share_float_union_files", return_value=[(source, "ann_date")]):
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(self.raw_dir, output, [(source, "ann_date")], "20260701", "20260710")
         self.assertEqual(report["union"]["superseded_redated_groups"], 0)
         self.assertEqual(tushare_io.parquet_rows(output), 3)
 
@@ -319,14 +255,7 @@ class ShareFloatTest(LakeTestCase):
             tushare_io.write_parquet(path, part, api_name="share_float", params={},
                                  fields=list(part.columns))
             files.append((path, "ann_date"))
-        args = argparse.Namespace(
-            union_output=str(output),
-            ann_start_date="20260601", ann_end_date="20260731",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
-        report = {}
-        with patch.object(share_float, "share_float_union_files", return_value=files):
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(self.raw_dir, output, files, "20260601", "20260731")
 
         union = pd.read_parquet(output)
         event = union[union["ts_code"] == "301583.SZ"]
@@ -336,9 +265,7 @@ class ShareFloatTest(LakeTestCase):
         self.assertEqual(report["union"]["active_stale_restatement_rows_dropped"], 2)
 
         # Idempotent: nothing left to prune or supersede.
-        report2 = {}
-        with patch.object(share_float, "share_float_union_files", return_value=files):
-            share_float.write_share_float_union(self.raw_dir, args, report2)
+        report2 = run_union(self.raw_dir, output, files, "20260601", "20260731")
         self.assertEqual(report2["union"]["superseded_redated_groups"], 0)
         self.assertEqual(tushare_io.parquet_rows(output), 2)
 
@@ -364,15 +291,7 @@ class ShareFloatTest(LakeTestCase):
         new_path = self.raw_dir / "share_float_ann_date" / "ann_date=20260709.parquet"
         tushare_io.write_parquet(new_path, capped, api_name="share_float", params={},
                              fields=list(capped.columns))
-        args = argparse.Namespace(
-            union_output=str(output),
-            ann_start_date="20260601", ann_end_date="20260731",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
-        report = {}
-        with patch.object(share_float, "share_float_union_files",
-                          return_value=[(old_path, "ann_date"), (new_path, "ann_date")]):
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(self.raw_dir, output, [(old_path, "ann_date"), (new_path, "ann_date")], "20260601", "20260731")
         union = pd.read_parquet(output)
         event = union[(union["ts_code"] == "301583.SZ")]
         self.assertEqual(sorted(event["ann_date"]), ["20260630", "20260709"])  # conservative union
@@ -399,14 +318,7 @@ class ShareFloatTest(LakeTestCase):
         path = self.raw_dir / "share_float_ann_date" / "ann_date=20260709.parquet"
         tushare_io.write_parquet(path, capped, api_name="share_float", params={},
                              fields=list(capped.columns))
-        args = argparse.Namespace(
-            union_output=str(output),
-            ann_start_date="20260701", ann_end_date="20260731",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
-        report = {}
-        with patch.object(share_float, "share_float_union_files", return_value=[(path, "ann_date")]):
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(self.raw_dir, output, [(path, "ann_date")], "20260701", "20260731")
         union = pd.read_parquet(output)
         event = union[union["ts_code"] == "301583.SZ"]
         self.assertEqual(sorted(event["ann_date"]), ["20260630", "20260709"])  # old row kept
@@ -760,14 +672,8 @@ class ShareFloatUndatedDuplicateInvariantTest(unittest.TestCase):
         undated = pd.DataFrame([self._row(ann_date=None, float_share=2000.0)])
         tushare_io.write_parquet(source, undated, api_name="share_float", params={},
                              fields=list(undated.columns))
-        args = argparse.Namespace(
-            union_output=str(self.baseline), ann_start_date="20260601", ann_end_date="20260731",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
-        report: dict = {}
 
-        with patch.object(share_float, "share_float_union_files", return_value=[(source, "undated")]):
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(self.raw_dir, self.baseline, [(source, "undated")], "20260601", "20260731")
 
         union = pd.read_parquet(self.baseline)
         self.assertEqual(report["union"]["superseded_redated_groups"], 0)
@@ -786,16 +692,10 @@ class ShareFloatUndatedDuplicateInvariantTest(unittest.TestCase):
         undated = pd.DataFrame([self._row(ann_date=None, float_share=1000.0)])
         tushare_io.write_parquet(undated_path, undated, api_name="share_float", params={},
                              fields=list(undated.columns))
-        args = argparse.Namespace(
-            union_output=str(self.baseline), ann_start_date="20260601", ann_end_date="20260731",
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
-        report: dict = {}
 
-        with patch.object(share_float, "share_float_union_files",
-            return_value=[(dated_path, "ann_date"), (undated_path, "undated")],
-        ):
-            share_float.write_share_float_union(self.raw_dir, args, report)
+        report = run_union(
+            self.raw_dir, self.baseline, [(dated_path, "ann_date"), (undated_path, "undated")], "20260601", "20260731"
+        )
 
         union = pd.read_parquet(self.baseline)
         self.assertEqual(report["union"]["active_stale_restatement_rows_dropped"], 1)

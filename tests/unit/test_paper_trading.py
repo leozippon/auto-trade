@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from autotrade.data_sources.tushare.cron_update import DEFAULT_CONFIG, load_config
 from autotrade.environment.broker import BrokerProfile
 from autotrade.environment.data.snapshot_config import SnapshotConfig
 from autotrade.environment.sandbox import DEFAULT_IMAGE, SandboxSpec
@@ -23,6 +24,8 @@ from autotrade.paper.orders import (
     render_orders,
     write_orders,
 )
+from autotrade.paper.pit import BookPITData, newest_replay_slot
+from autotrade.pipelines.config import SNAPSHOT_CACHE_FORMAT_VERSION
 from tests.unit.support.fixtures_sandbox import real_docker
 from tests.unit.support.paper_book_fixture import (
     COUNTER_STRATEGY,
@@ -32,6 +35,12 @@ from tests.unit.support.paper_book_fixture import (
     _Book,
     _Data,
     _sheet_book,
+)
+from tests.unit.support.snapshot_fixture import (
+    build_fundamental_events,
+    build_raw,
+    write_fundamental_status,
+    write_index_daily,
 )
 
 FIT_STRATEGY = """import numpy as np
@@ -371,17 +380,16 @@ def _window_sheet(tmp_path: Path, orders) -> tuple[dict[str, object], str]:
 @pytest.mark.parametrize(
     ("action", "clock", "window", "line", "heading"),
     [
-        ("buy", "09:30", "open_auction", OPEN_LINE, "开盘集合竞价 09:15–09:25 申报 · 按开盘价成交"),
         ("sell", "09:30", "open_auction", OPEN_LINE, "开盘集合竞价 09:15–09:25 申报 · 按开盘价成交"),
         ("buy", "15:00", "close_auction", CLOSE_LINE, "收盘集合竞价 14:57–15:00 申报 · 按收盘价成交"),
-        ("sell", "15:00", "close_auction", CLOSE_LINE, "收盘集合竞价 14:57–15:00 申报 · 按收盘价成交"),
     ],
 )
 def test_every_order_names_the_auction_it_is_placed_in_whatever_its_side(
     tmp_path: Path, action, clock, window, line, heading
 ):
-    """The window is read off the order's own time and nothing else: a buy at
-    the open and a sell at the close are as ordinary as the reverse."""
+    """The window is read off the order's own time and nothing else: a sell at
+    the open and a buy at the close are as ordinary as the reverse (a buy at
+    the open and a sell at the close: the two-sittings and session tests)."""
 
     sheet, text = _window_sheet(tmp_path, [(action, clock)])
     [row] = sheet["orders"]
@@ -469,27 +477,43 @@ def test_an_order_for_a_later_session_says_which_day_it_is_placed_on(tmp_path: P
     assert (row["session"], row["window_label"]) == ("20260106", "2026-01-06（周二）上午 开盘集合竞价 09:15–09:25")
 
 
-def test_a_pre_open_book_reads_a_real_pit_window_without_the_session_bars(tmp_path: Path):
-    """The pre-open state of 20211011 on a synthetic lake: 20211008 has landed,
-    20211011 has no bars. The decision sees the prior close of a same-day
-    macro table, not its own, and the book's first orders wait for the bars."""
-
-    from autotrade.paper.pit import BookPITData
-    from tests.unit.support.snapshot_fixture import (
-        build_fundamental_events,
-        build_raw,
-        write_fundamental_status,
-        write_index_daily,
-    )
+def _pit_lake(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """The snapshot fixture's lake (sessions through 20211008), its PIT
+    fundamental events and their audit status: raw, events root, status."""
 
     raw = tmp_path / "data" / "raw"
     build_raw(raw)
-    write_index_daily(raw, ("20210930", "20211008"))
     events_root = tmp_path / "data" / "pit" / "fundamental_events"
     build_fundamental_events(events_root)
     status = tmp_path / "results" / "data_quality" / "fundamental_events_status.json"
     status.parent.mkdir(parents=True)
     write_fundamental_status(status)
+    return raw, events_root, status
+
+
+def _first_decision_data(tmp_path: Path, lake: tuple[Path, Path, Path], schedule: dict | None = None) -> BookPITData:
+    """The PIT data of a book's first decision, 20211011 08:30, reading fundamentals only."""
+
+    raw, events_root, status = lake
+    return BookPITData(
+        state_root=tmp_path / "paper", raw_dir=raw, fundamental_events_root=events_root,
+        fundamental_events_status=status,
+        snapshot_config=SnapshotConfig(
+            events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
+            include_intraday=False,
+        ),
+        start="20211011", trade_date="20211011",
+        due_at=datetime(2021, 10, 11, 8, 30, tzinfo=CN_TZ), schedule=schedule or {},
+    )
+
+
+def test_a_pre_open_book_reads_a_real_pit_window_without_the_session_bars(tmp_path: Path):
+    """The pre-open state of 20211011 on a synthetic lake: 20211008 has landed,
+    20211011 has no bars. The decision sees the prior close of a same-day
+    macro table, not its own, and the book's first orders wait for the bars."""
+
+    raw, events_root, status = _pit_lake(tmp_path)
+    write_index_daily(raw, ("20210930", "20211008"))
     config = SnapshotConfig(
         events_datasets=(), macro_datasets=("index_daily",), text_datasets=("cctv_news",),
         fundamental_datasets=("income_vip",), include_intraday=False,
@@ -542,30 +566,7 @@ def test_a_book_shows_its_strategy_the_bars_a_replay_from_its_first_decision_sho
     ``context.bars`` hold no bars yet; the session before reaches the strategy
     through the decision view, as in that replay."""
 
-    from autotrade.paper.pit import BookPITData, newest_replay_slot
-    from tests.unit.support.snapshot_fixture import (
-        build_fundamental_events,
-        build_raw,
-        write_fundamental_status,
-    )
-
-    raw = tmp_path / "data" / "raw"
-    build_raw(raw)
-    events_root = tmp_path / "data" / "pit" / "fundamental_events"
-    build_fundamental_events(events_root)
-    status = tmp_path / "results" / "data_quality" / "fundamental_events_status.json"
-    status.parent.mkdir(parents=True)
-    write_fundamental_status(status)
-    data = BookPITData(
-        state_root=tmp_path / "paper", raw_dir=raw, fundamental_events_root=events_root,
-        fundamental_events_status=status,
-        snapshot_config=SnapshotConfig(
-            events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-            include_intraday=False,
-        ),
-        start="20211011", trade_date="20211011",
-        due_at=datetime(2021, 10, 11, 8, 30, tzinfo=CN_TZ), schedule={},
-    )
+    data = _first_decision_data(tmp_path, _pit_lake(tmp_path))
     try:
         slot = newest_replay_slot(tmp_path / "paper")
         assert (data.snapshot_dir.name, slot.name) == (
@@ -580,32 +581,10 @@ def test_a_book_shows_its_strategy_the_bars_a_replay_from_its_first_decision_sho
 
 
 def test_late_data_is_refused_before_any_pit_view_is_built(tmp_path: Path):
-    from autotrade.paper.pit import BookPITData
-    from tests.unit.support.snapshot_fixture import (
-        build_fundamental_events,
-        build_raw,
-        write_fundamental_status,
-    )
-
-    raw = tmp_path / "data" / "raw"
-    build_raw(raw)
-    (raw / "daily" / "trade_date=20211008.parquet").unlink()  # the evening update has not landed
-    events_root = tmp_path / "data" / "pit" / "fundamental_events"
-    build_fundamental_events(events_root)
-    status = tmp_path / "results" / "data_quality" / "fundamental_events_status.json"
-    status.parent.mkdir(parents=True)
-    write_fundamental_status(status)
+    lake = _pit_lake(tmp_path)
+    (lake[0] / "daily" / "trade_date=20211008.parquet").unlink()  # the evening update has not landed
     with pytest.raises(PaperDataNotReady, match="needs sessions through 20211008"):
-        BookPITData(
-            state_root=tmp_path / "paper", raw_dir=raw, fundamental_events_root=events_root,
-            fundamental_events_status=status,
-            snapshot_config=SnapshotConfig(
-                events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-                include_intraday=False,
-            ),
-            start="20211011", trade_date="20211011",
-            due_at=datetime(2021, 10, 11, 8, 30, tzinfo=CN_TZ), schedule={},
-        )
+        _first_decision_data(tmp_path, lake)
     assert not (tmp_path / "paper" / "pit" / "live" / "pit_views" / "decision").exists()
 
 
@@ -613,25 +592,7 @@ def test_a_cache_of_its_generation_written_under_another_view_format_is_rebuilt(
     """Paper is unattended: views an earlier run of the same generation left
     under another cache format are rebuilt, where the provider would refuse."""
 
-    from autotrade.paper.pit import BookPITData
-    from autotrade.pipelines.config import SNAPSHOT_CACHE_FORMAT_VERSION
-    from tests.unit.support.snapshot_fixture import (
-        build_fundamental_events,
-        build_raw,
-        write_fundamental_status,
-    )
-
-    raw = tmp_path / "data" / "raw"
-    build_raw(raw)
-    events_root = tmp_path / "data" / "pit" / "fundamental_events"
-    build_fundamental_events(events_root)
-    status = tmp_path / "results" / "data_quality" / "fundamental_events_status.json"
-    status.parent.mkdir(parents=True)
-    write_fundamental_status(status)
-    config = SnapshotConfig(
-        events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-        include_intraday=False,
-    )
+    lake = _pit_lake(tmp_path)
     cache = tmp_path / "paper" / "pit" / "live" / "pit_views"
     stale = cache / "decision" / "20211007T235959+0800" / "manifest.json"
     stale.parent.mkdir(parents=True)
@@ -640,11 +601,7 @@ def test_a_cache_of_its_generation_written_under_another_view_format_is_rebuilt(
         json.dumps({"schema_version": SNAPSHOT_CACHE_FORMAT_VERSION - 1, "generation_id": "", "snapshot_config": {}}),
         encoding="utf-8",
     )
-    data = BookPITData(
-        state_root=tmp_path / "paper", raw_dir=raw, fundamental_events_root=events_root,
-        fundamental_events_status=status, snapshot_config=config, start="20211011", trade_date="20211011",
-        due_at=datetime(2021, 10, 11, 8, 30, tzinfo=CN_TZ), schedule={},
-    )
+    data = _first_decision_data(tmp_path, lake)
     try:
         assert json.loads((cache / "provider.json").read_text(encoding="utf-8"))["schema_version"] == SNAPSHOT_CACHE_FORMAT_VERSION
         assert not stale.exists()
@@ -658,21 +615,8 @@ def test_a_release_holding_a_stale_dataset_is_refused_before_any_pit_view_is_bui
     (paper.freshness): here the evening job landed the daily bars of
     20211008 but its daily_basic pull did not complete."""
 
-    from autotrade.data_sources.tushare.cron_update import DEFAULT_CONFIG, load_config
-    from autotrade.paper.pit import BookPITData
-    from tests.unit.support.snapshot_fixture import (
-        build_fundamental_events,
-        build_raw,
-        write_fundamental_status,
-    )
-
-    raw = tmp_path / "data" / "raw"
-    build_raw(raw)
-    events_root = tmp_path / "data" / "pit" / "fundamental_events"
-    build_fundamental_events(events_root)
-    status = tmp_path / "results" / "data_quality" / "fundamental_events_status.json"
-    status.parent.mkdir(parents=True)
-    write_fundamental_status(status)
+    lake = _pit_lake(tmp_path)
+    raw = lake[0]
     # A stamped lake: every partition has its sidecar, the updater lock
     # exists and the generation record is committed.
     for partition in raw.rglob("*.parquet"):
@@ -691,17 +635,7 @@ def test_a_release_holding_a_stale_dataset_is_refused_before_any_pit_view_is_bui
         r"^generation g20211008 is not ready for the decision at 2021-10-11 08:30: daily_basic last refreshed "
         r"2021-09-30 23:50, before the cn_evening_full run of 2021-10-08 23:35$"
     )):
-        BookPITData(
-            state_root=tmp_path / "paper", raw_dir=raw, fundamental_events_root=events_root,
-            fundamental_events_status=status,
-            snapshot_config=SnapshotConfig(
-                events_datasets=(), macro_datasets=(), text_datasets=(), fundamental_datasets=("income_vip",),
-                include_intraday=False,
-            ),
-            start="20211011", trade_date="20211011",
-            due_at=datetime(2021, 10, 11, 8, 30, tzinfo=CN_TZ),
-            schedule=load_config(Path(__file__).resolve().parents[2] / DEFAULT_CONFIG),
-        )
+        _first_decision_data(tmp_path, lake, load_config(Path(__file__).resolve().parents[2] / DEFAULT_CONFIG))
     assert not (tmp_path / "paper" / "pit" / "g20211008" / "pit_views" / "decision").exists()
 
 

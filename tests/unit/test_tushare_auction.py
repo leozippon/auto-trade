@@ -339,16 +339,15 @@ class AuctionTest(LakeTestCase):
             availability["available_at"],
         )
 
-    def test_stk_auction_recheck_heals_missing_earlier_days_in_window(self):
-        # Standardized with the margin evening self-heal: earlier open days
-        # with a partition are skipped, a MISSING earlier day gets a validated
-        # capture attempt, and the latest day is always re-read.
+    def test_stk_auction_recheck_heals_missing_and_torn_earlier_days_in_window(self):
+        # Standardized with the margin evening self-heal: an earlier open day
+        # with an intact commit is skipped, a MISSING or torn (no sidecar)
+        # earlier day gets a validated capture attempt, and the latest day is
+        # always re-read.
+        days = ["20260708", "20260709", "20260710", "20260713"]
         cal_path = self.raw_dir / "trade_cal" / "exchange=SSE" / "year=2026.parquet"
         cal_path.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({
-            "cal_date": ["20260709", "20260710", "20260713"],
-            "is_open": ["1", "1", "1"],
-        }).to_parquet(cal_path, index=False)
+        pd.DataFrame({"cal_date": days, "is_open": ["1"] * len(days)}).to_parquet(cal_path, index=False)
         fields = specs.DAILY_SPECS["stk_auction"].fields.split(",")
 
         def day_rows(day):
@@ -357,66 +356,18 @@ class AuctionTest(LakeTestCase):
                 ["600000.SH", day, 2000.0, 8.0, 16000.0, 7.9, 0.2, 1.1, 200000.0],
             ]
 
-        # 20260709 already captured as an intact commit; 20260710 missing.
-        existing = pd.DataFrame(day_rows("20260709"), columns=fields)
         target_dir = self.raw_dir / "stk_auction"
         tushare_io.write_parquet(
-            target_dir / "trade_date=20260709.parquet",
-            existing,
+            target_dir / "trade_date=20260708.parquet",
+            pd.DataFrame(day_rows("20260708"), columns=fields),
             api_name="stk_auction",
-            params={"trade_date": "20260709"},
+            params={"trade_date": "20260708"},
             fields=fields,
         )
-
-        queried: list[str] = []
-
-        def fake_query(client, api_name, params, fields_, page_limit):
-            day = params["trade_date"]
-            queried.append(day)
-            return tushare_client.ApiResult(fields, day_rows(day)), 1
-
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20260709",
-            end_date="20260713",
-            page_limit=10000,
-            revision_ledger=str(self.root / "revision_events.jsonl"),
-            min_interval_seconds=0.0,
-            timeout_seconds=1.0,
-            landing_job="cn_evening_auction_backfill",
-        )
-        with (
-            patch.object(auction, "load_token", return_value="token"),
-            patch.object(auction, "TuShareClient"),
-            patch.object(auction, "AUCTION_CAPTURE_MIN_ROWS_FLOOR", 2),
-            patch.object(auction, "query_paged", side_effect=fake_query),
-            redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(auction.recheck_stk_auction(args), 0)
-        self.assertEqual(queried, ["20260710", "20260713"])
-        self.assertTrue((target_dir / "trade_date=20260710.parquet").exists())
-        self.assertTrue((target_dir / "trade_date=20260713.parquet").exists())
-
-    def test_stk_auction_recheck_heals_incomplete_earlier_days_in_window(self):
-        cal_path = self.raw_dir / "trade_cal" / "exchange=SSE" / "year=2026.parquet"
-        cal_path.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({
-            "cal_date": ["20260709", "20260710", "20260713"],
-            "is_open": ["1", "1", "1"],
-        }).to_parquet(cal_path, index=False)
-        fields = specs.DAILY_SPECS["stk_auction"].fields.split(",")
-
-        def day_rows(day):
-            return [
-                ["000001.SZ", day, 1000.0, 10.0, 10000.0, 9.9, 0.1, 1.0, 100000.0],
-                ["600000.SH", day, 2000.0, 8.0, 16000.0, 7.9, 0.2, 1.1, 200000.0],
-            ]
-
-        target_dir = self.raw_dir / "stk_auction"
-        target_dir.mkdir(parents=True, exist_ok=True)
         torn = target_dir / "trade_date=20260709.parquet"
         pd.DataFrame(day_rows("20260709"), columns=fields).to_parquet(torn, index=False)
         self.assertFalse(tushare_io.committed_partition_intact(torn))
+        # 20260710 is missing.
 
         queried: list[str] = []
 
@@ -427,8 +378,8 @@ class AuctionTest(LakeTestCase):
 
         args = argparse.Namespace(
             raw_dir=str(self.raw_dir),
-            start_date="20260709",
-            end_date="20260713",
+            start_date=days[0],
+            end_date=days[-1],
             page_limit=10000,
             revision_ledger=str(self.root / "revision_events.jsonl"),
             min_interval_seconds=0.0,
@@ -445,7 +396,8 @@ class AuctionTest(LakeTestCase):
             self.assertEqual(auction.recheck_stk_auction(args), 0)
         self.assertEqual(queried, ["20260709", "20260710", "20260713"])
         self.assertTrue(tushare_io.committed_partition_intact(torn))
-
+        self.assertTrue(tushare_io.committed_partition_intact(target_dir / "trade_date=20260710.parquet"))
+        self.assertTrue((target_dir / "trade_date=20260713.parquet").exists())
 
 if __name__ == "__main__":
     unittest.main()

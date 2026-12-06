@@ -1,14 +1,19 @@
 """Safety contract for the managed crontab installer."""
 
+import fcntl
 import importlib.util
 import os
 import re
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from stat import S_IMODE
 
 import pytest
+
+from autotrade.data_sources.tushare import common
 
 SCRIPT = Path(__file__).resolve().parents[2] / "ops" / "cron" / "install_cron.py"
 SPEC = importlib.util.spec_from_file_location("install_cron", SCRIPT)
@@ -47,13 +52,25 @@ def running(pid: int) -> bool:
 
 
 class CronInstallerTest(unittest.TestCase):
-    def test_replacement_preserves_unrelated_lines_and_has_one_marker_pair(self) -> None:
-        current = "MAILTO=owner@example.com\n0 1 * * * unrelated\n"
-        managed = f"{BEGIN}\n5 2 * * * managed\n{END}\n"
-        updated = installer.replace_managed_block(current, managed, begin=BEGIN, end=END)
-        self.assertIn("0 1 * * * unrelated", updated)
-        self.assertEqual(updated.count(BEGIN), 1)
-        self.assertEqual(updated.count(END), 1)
+    def test_every_block_installs_beside_unrelated_lines_and_the_other_blocks(self) -> None:
+        """Installing every managed block into a table with unrelated lines
+        keeps those lines and one marker pair per block, and reinstalling every
+        block again -- each one taken from between others, which leaves one
+        blank line where it stood -- yields the same table."""
+        unrelated = "MAILTO=owner@example.com\n0 1 * * * unrelated\n"
+        blocks = {name: installer.build_managed_block(*spec) for name, spec in installer.BLOCKS.items()}
+
+        def reinstall_all(table: str) -> str:
+            for name, (_, begin, end) in installer.BLOCKS.items():
+                table = installer.replace_managed_block(table, blocks[name], begin=begin, end=end)
+            return table
+
+        once = reinstall_all(unrelated)
+        self.assertEqual(reinstall_all(once), once)
+        self.assertTrue(once.startswith(unrelated), once)
+        for name, (_, begin, end) in installer.BLOCKS.items():
+            self.assertIn(blocks[name], once)
+            self.assertEqual((once.count(begin), once.count(end)), (1, 1), name)
 
     def test_replacement_rejects_unpaired_or_duplicate_markers(self) -> None:
         managed = f"{BEGIN}\nmanaged\n{END}\n"
@@ -107,16 +124,7 @@ class CronInstallerTest(unittest.TestCase):
                     self.assertNotIn(job, line)
             self.assertNotIn("--force-run", line)
 
-    def test_the_paper_block_installs_beside_the_tushare_block(self) -> None:
-        template, begin, end = installer.BLOCKS["paper"]
-        tushare = installer.build_managed_block(TEMPLATE, BEGIN, END)
-        paper = installer.build_managed_block(template, begin, end)
-        current = f"0 1 * * * unrelated\n\n{tushare}"
-        once = installer.replace_managed_block(current, paper, begin=begin, end=end)
-        twice = installer.replace_managed_block(once, paper, begin=begin, end=end)
-        self.assertEqual(once, twice)
-        self.assertIn(tushare, twice)
-        self.assertEqual(twice.count(begin), 1)
+    def test_the_paper_block_runs_every_book_on_weekday_mornings_and_checks_on_saturday(self) -> None:
         *jobs, check = job_lines("paper")
         self.assertEqual([job.split()[:2] for job in jobs], [["40", "5"], ["40", "6"], ["55", "7"]])
         for job in jobs:
@@ -134,21 +142,12 @@ class CronInstallerTest(unittest.TestCase):
         )
 
     def test_the_zgca_sync_block_runs_one_pass_over_its_rounds(self) -> None:
-        """The block installs beside the others without touching them, its one job
-        runs every 30 minutes (its lock and log: the locked-jobs test), every round it
-        lists is a round file here (closed ones too: their experiments may still be
-        on the instance), and the job line hands all of them to one sync-rounds pass,
-        whose output and exit status reach the log and cron as they are."""
-        import subprocess
-
-        template, begin, end = installer.BLOCKS["zgca"]
-        block = installer.build_managed_block(template, begin, end)
-        others = [installer.build_managed_block(*installer.BLOCKS[name]) for name in ("paper", "housekeeping")]
-        once = installer.replace_managed_block("0 1 * * * unrelated\n\n" + "\n".join(others), block, begin=begin, end=end)
-        self.assertEqual(installer.replace_managed_block(once, block, begin=begin, end=end), once)
-        for other in others:
-            self.assertIn(other, once)
-        lines = template.read_text(encoding="utf-8").splitlines()
+        """The block's one job runs every 30 minutes (its lock and log: the
+        locked-jobs test), every round it lists is a round file here (closed ones
+        too: their experiments may still be on the instance), and the job line
+        hands all of them to one sync-rounds pass, whose output and exit status
+        reach the log and cron as they are."""
+        lines = installer.BLOCKS["zgca"][0].read_text(encoding="utf-8").splitlines()
         jobs = job_lines("zgca")
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0].split()[:5], ["*/30", "*", "*", "*", "*"])
@@ -199,10 +198,6 @@ class CronInstallerTest(unittest.TestCase):
                 self._exercise_locked_job(command, lock, limit, label, log)
 
     def _exercise_locked_job(self, command: str, lock: str, limit: str, label: str, log: str) -> None:
-        import fcntl
-        import subprocess
-        import time
-
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             stand_in_repository(root)
@@ -249,16 +244,7 @@ class CronInstallerTest(unittest.TestCase):
         conversation log older than 14 days becomes a .zst that reads back byte
         for byte, a younger log and any other file stay as they are, and a log
         zstd cannot compress is kept and fails the run."""
-        import subprocess
-        import time
-
-        template, begin, end = installer.BLOCKS["housekeeping"]
-        block = installer.build_managed_block(template, begin, end)
-        paper = installer.build_managed_block(*installer.BLOCKS["paper"])
-        once = installer.replace_managed_block(f"0 1 * * * unrelated\n\n{paper}", block, begin=begin, end=end)
-        self.assertEqual(installer.replace_managed_block(once, block, begin=begin, end=end), once)
-        self.assertIn(paper, once)
-        jobs = [line for line in template.read_text(encoding="utf-8").splitlines() if line[:1].isdigit()]
+        jobs = job_lines("housekeeping")
         self.assertEqual(len(jobs), 1)
         # Once a week, on Sunday, into its own log.
         self.assertEqual(jobs[0].split()[2:5], ["*", "*", "0"])
@@ -304,11 +290,6 @@ class CronInstallerTest(unittest.TestCase):
         other failure also writes that line with the file's path to stderr, the
         one thing cron mails, and the exit status passes through. A run removes
         the job's files untouched for 14 days, and no other job's."""
-        import subprocess
-        import time
-
-        from autotrade.data_sources.tushare import common
-
         lines = TEMPLATE.read_text(encoding="utf-8").splitlines()
         variables = dict(line.split("=", 1) for line in lines if re.fullmatch(r"[A-Z_]+=.*", line))
         retry = variables["RETRY_EXIT_STATUSES"]
@@ -383,22 +364,6 @@ class CronInstallerTest(unittest.TestCase):
         installer.verify_installed_crontab(removed, removed, begin=begin, end=end, required=False)
         with self.assertRaisesRegex(RuntimeError, "missing managed cron markers"):
             installer.verify_installed_crontab(removed, removed, begin=begin, end=end)
-
-    def test_reinstalling_blocks_between_others_does_not_grow_the_table(self) -> None:
-        """A block taken from between two others leaves one blank line where it
-        stood, so reinstalling every block again yields the same table."""
-
-        names = ("paper", "tushare", "zgca")
-        blocks = {name: installer.build_managed_block(*installer.BLOCKS[name]) for name in names}
-
-        def reinstall_all(table: str) -> str:
-            for name in names:
-                _, begin, end = installer.BLOCKS[name]
-                table = installer.replace_managed_block(table, blocks[name], begin=begin, end=end)
-            return table
-
-        once = reinstall_all("0 1 * * * unrelated\n\n" + "\n".join(blocks.values()))
-        self.assertEqual(reinstall_all(once), once)
 
     def test_backup_permissions_are_private(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

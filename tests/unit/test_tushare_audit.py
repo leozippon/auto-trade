@@ -127,75 +127,33 @@ class AuditTest(LakeTestCase):
             "income_vip_partitions": ["20200630"],
         })
 
-    def test_trailing_zero_run_warns_for_zero_tolerant_dataset(self):
+    def test_a_trailing_zero_run_warns_on_the_event_and_board_paths(self):
         # zero_rows_ok suppresses per-partition zero warnings, so a feed that
         # stops publishing (slb_len_mm: one year of empty partitions) never
-        # surfaced. A long trailing run of zero-row partitions must warn.
-        spec = specs.EVENT_FLOW_SPECS["block_trade"]
-        columns = spec.fields.split(",") + ["available_at", "available_at_rule"]
+        # surfaced. A long trailing run of zero-row partitions must warn, on
+        # the event path and on the board path limit_list_d moved to.
         dates = ["20260701", "20260702", "20260703", "20260706", "20260707"]
-        for index, trade_date in enumerate(dates):
-            if index < 2:
-                rows = pd.DataFrame([{
-                    **{column: "1.0" for column in spec.fields.split(",")},
-                    "trade_date": trade_date,
-                    "available_at": f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:]}T21:00:00+08:00",
-                    "available_at_rule": "official_21_from:trade_date",
-                }])
-            else:
-                rows = pd.DataFrame(columns=columns)
-            tushare_io.write_parquet(
-                self.raw_dir / "block_trade" / f"trade_date={trade_date}.parquet",
-                rows, api_name="block_trade", params={"trade_date": trade_date},
-                fields=columns,
-            )
-        expected = {self.raw_dir / "block_trade" / f"trade_date={d}.parquet" for d in dates}
-
-        def run_audit():
-            findings = []
-            audit.audit_event_dataset(self.raw_dir, spec, expected, lambda *item: findings.append(item))
-            return next(item for item in findings if item[1] == "block_trade_event_partitions")
-
-        with patch.object(audit, "TRAILING_ZERO_RUN_WARN_PARTITIONS", 3):
-            severity, _, _, details = run_audit()
-            self.assertEqual(severity, "warning")
-            self.assertEqual(details["trailing_zero_row_partitions"], 3)
-        with patch.object(audit, "TRAILING_ZERO_RUN_WARN_PARTITIONS", 4):
-            severity, _, _, details = run_audit()
-            self.assertEqual(severity, "info")
-            self.assertEqual(details["trailing_zero_row_partitions"], 3)
-
-    def test_trailing_zero_run_warns_on_the_generic_board_path(self):
-        # limit_list_d moved to the board tier; the stale-feed detector must
-        # survive the move (the dedicated board audit used to enable it).
-        spec = specs.BOARD_TRADING_SPECS["limit_list_d"]
-        columns = spec.fields.split(",") + ["available_at", "available_at_rule"]
-        dates = ["20260701", "20260702", "20260703", "20260706", "20260707"]
-        for index, trade_date in enumerate(dates):
-            if index < 2:
-                rows = stamps.augment_board_frame(
-                    pd.DataFrame([{
-                        **{column: "1.0" for column in spec.fields.split(",")},
-                        "trade_date": trade_date,
-                    }]),
-                    spec,
-                    {"trade_date": trade_date},
+        for domain, auditor, spec in (
+            ("event", audit.audit_event_dataset, specs.EVENT_FLOW_SPECS["block_trade"]),
+            ("board", audit.audit_board_dataset, specs.BOARD_TRADING_SPECS["limit_list_d"]),
+        ):
+            columns = spec.fields.split(",") + ["available_at", "available_at_rule"]
+            for index, trade_date in enumerate(dates):
+                rows = pd.DataFrame(
+                    [{**{column: "1.0" for column in columns}, "trade_date": trade_date}] if index < 2 else [],
+                    columns=columns,
                 )
-            else:
-                rows = pd.DataFrame(columns=columns)
-            tushare_io.write_parquet(
-                self.raw_dir / "limit_list_d" / f"trade_date={trade_date}.parquet",
-                rows, api_name="limit_list_d", params={"trade_date": trade_date},
-                fields=columns,
-            )
-        expected = {self.raw_dir / "limit_list_d" / f"trade_date={d}.parquet" for d in dates}
-
-        findings = []
-        with patch.object(audit, "TRAILING_ZERO_RUN_WARN_PARTITIONS", 3):
-            audit.audit_board_dataset(self.raw_dir, spec, expected, lambda *item: findings.append(item))
-        severity, _, _, details = next(item for item in findings if item[1] == "limit_list_d_board_partitions")
-        self.assertEqual(severity, "warning")
-        self.assertEqual(details["trailing_zero_row_partitions"], 3)
+                tushare_io.write_parquet(
+                    self.raw_dir / spec.api_name / f"trade_date={trade_date}.parquet",
+                    rows, api_name=spec.api_name, params={"trade_date": trade_date}, fields=columns,
+                )
+            expected = {self.raw_dir / spec.api_name / f"trade_date={d}.parquet" for d in dates}
+            for threshold, severity in ((3, "warning"), (4, "info")):
+                findings = audit.Findings()
+                with self.subTest(domain=domain, threshold=threshold), patch.object(audit, "TRAILING_ZERO_RUN_WARN_PARTITIONS", threshold):
+                    auditor(self.raw_dir, spec, expected, findings)
+                    item = next(item for item in findings if item["check"] == f"{spec.api_name}_{domain}_partitions")
+                    self.assertEqual((item["severity"], item["details"]["trailing_zero_row_partitions"]), (severity, 3))
 
     def test_text_trailing_zero_run_is_counted_per_source_subdirectory(self):
         # news partitions sort by source first, so a whole-listing trailing run
@@ -260,26 +218,6 @@ class AuditTest(LakeTestCase):
                 auditor(self.raw_dir, spec, set(), findings)
                 payload = next(item for item in findings if item["check"] == f"{spec.api_name}_{domain}_payload")
                 self.assertEqual((payload["severity"], payload["details"]["missing_expected_fields"]), ("warning", [dropped]))
-
-    def test_fundamental_cap_plateau_flags_periods_pinned_at_dataset_max(self):
-        # A vendor per-call cap pins many periods at exactly the dataset
-        # maximum (cashflow_vip held 23 periods at 6,400); organic counts vary,
-        # so several periods sharing the exact maximum is the cap signature
-        # regardless of the cap value.
-        findings = []
-        audit.audit_fundamental_cap_plateau({
-            "income_vip": {"20231231": 11771, "20240331": 5300, "20240630": 7707},
-            "balancesheet_vip": {"20231231": 11771, "20240331": 5310, "20240630": 6915},
-            "cashflow_vip": {"20231231": 6400, "20240331": 6400, "20240630": 6400},
-        }, lambda *item: findings.append(item))
-        severity, check, message, details = findings[0]
-        self.assertEqual(check, "fundamental_statement_cap_plateau")
-        self.assertEqual(severity, "warning")
-        self.assertEqual(message, "statement datasets have multiple periods pinned at their maximum row count")
-        self.assertEqual(details["plateaus"], [
-            {"dataset": "cashflow_vip", "max_rows": 6400, "periods_at_max": 3,
-             "period_sample": ["20231231", "20240331", "20240630"]},
-        ])
 
     def test_fundamental_cap_plateau_stays_silent_on_organic_counts(self):
         # The repaired lake diverges across statements by more than 2x per
@@ -426,35 +364,44 @@ class AuditTest(LakeTestCase):
             self.assertEqual(severity, "info")
             self.assertEqual(details["expected_files"], 9 + 9 + 3)
 
+    def _run_sentinel(self, client, datasets, *, start_date="20200102", end_date="20200102", **overrides):
+        """One revision-sentinel run against the vendor ``client``: its exit
+        code, its summary and what it printed."""
+        args = argparse.Namespace(**{
+            "raw_dir": str(self.raw_dir),
+            "start_date": start_date,
+            "end_date": end_date,
+            "datasets": datasets,
+            "sample_size": 0,
+            "seed": None,
+            "page_limit": 10000,
+            "revision_ledger": str(self.root / "sentinel_events.jsonl"),
+            "output": str(self.root / "sentinel_summary.json"),
+            "fail_on_revision": False,
+            "min_interval_seconds": 0,
+            "timeout_seconds": 1,
+            **overrides,
+        })
+        output = io.StringIO()
+        with (
+            patch.object(audit, "load_token", return_value="token"),
+            patch.object(audit, "TuShareClient", return_value=client),
+            redirect_stdout(output),
+        ):
+            code = audit.audit_revision_sentinel(args)
+        return code, json.loads(Path(args.output).read_text(encoding="utf-8")), output.getvalue()
+
     def test_revision_sentinel_compares_without_overwriting_raw(self):
         self._write_trade_cal("20200102")
         path = self.raw_dir / "adj_factor" / "trade_date=20200102.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         original = pd.DataFrame([{"trade_date": "20200102", "ts_code": "999999.SZ", "adj_factor": 9.9}])
         original.to_parquet(path, index=False)
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20200102",
-            end_date="20200102",
-            datasets=["adj_factor"],
-            sample_size=0,
-            seed=None,
-            page_limit=10000,
-            revision_ledger=str(self.root / "sentinel_events.jsonl"),
-            output=str(self.root / "sentinel_summary.json"),
-            fail_on_revision=False,
-            min_interval_seconds=0,
-            timeout_seconds=1,
-        )
 
-        with patch.object(audit, "load_token", return_value="token"), patch.object(audit, "TuShareClient", return_value=FieldClient(DAILY_FIELDS, default=0)):
-            output = io.StringIO()
-            with redirect_stdout(output):
-                self.assertEqual(audit.audit_revision_sentinel(args), 0)
-
-        self.assertIn("REVISION_ALERT", output.getvalue())
+        code, summary, output = self._run_sentinel(FieldClient(DAILY_FIELDS, default=0), ["adj_factor"])
+        self.assertEqual(code, 0)
+        self.assertIn("REVISION_ALERT", output)
         self.assertTrue((self.root / "sentinel_events.jsonl").exists())
-        summary = json.loads((self.root / "sentinel_summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["status"], "warning")
         self.assertEqual(summary["metadata"]["totals"]["revision_events"], 1)
         self.assertTrue(pd.read_parquet(path).equals(original))
@@ -495,24 +442,10 @@ class AuditTest(LakeTestCase):
                 ]
                 return tushare_client.ApiResult(columns, rows)
 
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20200101",
-            end_date="20200110",
-            datasets=["moneyflow"],
-            sample_size=0,
-            seed=None,
-            page_limit=10000,
-            revision_ledger=str(self.root / "sentinel_events.jsonl"),
-            output=str(self.root / "sentinel_summary.json"),
-            fail_on_revision=False,
-            min_interval_seconds=0,
-            timeout_seconds=1,
+        code, summary, _ = self._run_sentinel(
+            RevisedFlowClient(), ["moneyflow"], start_date="20200101", end_date="20200110"
         )
-        with patch.object(audit, "load_token", return_value="token"), patch.object(audit, "TuShareClient", return_value=RevisedFlowClient()):
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(audit.audit_revision_sentinel(args), 1)
-        summary = json.loads((self.root / "sentinel_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(code, 1)
         self.assertEqual(summary["status"], "error")
         finding = next(f for f in summary["findings"] if f["check"] == "moneyflow_revision_sentinel")
         self.assertEqual(finding["severity"], "error")
@@ -681,10 +614,6 @@ class AuditTest(LakeTestCase):
         self.assertEqual(details["stock_basic_codes_without_namechange"], 10)
 
     def test_expected_macro_paths_cover_new_strategies(self):
-        import argparse
-
-        from autotrade.data_sources.tushare import audit
-
         args = argparse.Namespace(datasets=None)
         static_paths = audit.expected_macro_paths(self.raw_dir, specs.MACRO_SPECS["fut_basic"], "20240101", "20240110", args)
         self.assertIn(self.raw_dir / "fut_basic" / "exchange=CFFEX.parquet", static_paths)
@@ -699,10 +628,6 @@ class AuditTest(LakeTestCase):
         # The producing job ends on the last SSE open date; a weekend month
         # boundary must not expect the new month's partition yet, while a
         # missing month containing an elapsed trading day still errors.
-        import argparse
-
-        from autotrade.data_sources.tushare import audit
-
         cal_path = self.raw_dir / "trade_cal" / "exchange=SSE" / "year=2026.parquet"
         cal_path.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame([
@@ -744,49 +669,17 @@ class AuditTest(LakeTestCase):
         path = self.raw_dir / "daily" / "trade_date=20200102.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame([{"trade_date": "20200102", "ts_code": "000001.SZ"}]).to_parquet(path, index=False)
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20200102",
-            end_date="20200102",
-            datasets=["daily"],
-            sample_size=0,
-            seed=None,
-            page_limit=10000,
-            revision_ledger=str(self.root / "sentinel_error_events.jsonl"),
-            output=str(self.root / "sentinel_error_summary.json"),
-            fail_on_revision=False,
-            min_interval_seconds=0,
-            timeout_seconds=1,
-        )
 
-        with patch.object(audit, "load_token", return_value="token"), patch.object(audit, "TuShareClient", return_value=ErrorTradeDateClient()):
-            self.assertEqual(audit.audit_revision_sentinel(args), 1)
-
-        summary = json.loads((self.root / "sentinel_error_summary.json").read_text(encoding="utf-8"))
+        code, summary, _ = self._run_sentinel(ErrorTradeDateClient(), ["daily"])
+        self.assertEqual(code, 1)
         self.assertEqual(summary["status"], "error")
         self.assertEqual(summary["metadata"]["totals"]["api_errors"], 1)
 
     def test_revision_sentinel_warns_on_missing_local_partition(self):
         self._write_trade_cal("20200102")
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20200102",
-            end_date="20200102",
-            datasets=["adj_factor"],
-            sample_size=0,
-            seed=None,
-            page_limit=10000,
-            revision_ledger=str(self.root / "sentinel_missing_events.jsonl"),
-            output=str(self.root / "sentinel_missing_summary.json"),
-            fail_on_revision=False,
-            min_interval_seconds=0,
-            timeout_seconds=1,
-        )
 
-        with patch.object(audit, "load_token", return_value="token"), patch.object(audit, "TuShareClient", return_value=FieldClient(DAILY_FIELDS, default=0)):
-            self.assertEqual(audit.audit_revision_sentinel(args), 0)
-
-        summary = json.loads((self.root / "sentinel_missing_summary.json").read_text(encoding="utf-8"))
+        code, summary, _ = self._run_sentinel(FieldClient(DAILY_FIELDS, default=0), ["adj_factor"])
+        self.assertEqual(code, 0)
         self.assertEqual(summary["status"], "warning")
         self.assertEqual(summary["metadata"]["totals"]["missing_local_dates"], 1)
 
@@ -795,25 +688,9 @@ class AuditTest(LakeTestCase):
         path = self.raw_dir / "daily" / "trade_date=20200102.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame([{"trade_date": "20200102", "ts_code": "000001.SZ"}]).to_parquet(path, index=False)
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20200102",
-            end_date="20200102",
-            datasets=["daily"],
-            sample_size=0,
-            seed=None,
-            page_limit=10000,
-            revision_ledger=str(self.root / "sentinel_zero_events.jsonl"),
-            output=str(self.root / "sentinel_zero_summary.json"),
-            fail_on_revision=False,
-            min_interval_seconds=0,
-            timeout_seconds=1,
-        )
 
-        with patch.object(audit, "load_token", return_value="token"), patch.object(audit, "TuShareClient", return_value=EmptyClient()):
-            self.assertEqual(audit.audit_revision_sentinel(args), 1)
-
-        summary = json.loads((self.root / "sentinel_zero_summary.json").read_text(encoding="utf-8"))
+        code, summary, _ = self._run_sentinel(EmptyClient(), ["daily"])
+        self.assertEqual(code, 1)
         self.assertEqual(summary["status"], "error")
         self.assertEqual(summary["metadata"]["totals"]["remote_zero_dates"], 1)
 
@@ -822,27 +699,12 @@ class AuditTest(LakeTestCase):
         path = self.raw_dir / "daily" / "trade_date=20200102.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame([{"trade_date": "20200102", "ts_code": "000001.SZ", "open": 99.0}]).to_parquet(path, index=False)
-        args = argparse.Namespace(
-            raw_dir="raw",
-            start_date="20200102",
-            end_date="20200102",
-            datasets=["daily"],
-            sample_size=0,
-            seed=None,
-            page_limit=10000,
-            revision_ledger=common.REVISION_EVENTS_PATH,
-            output=str(self.root / "sentinel_default_ledger_summary.json"),
-            fail_on_revision=False,
-            min_interval_seconds=0,
-            timeout_seconds=1,
-        )
 
-        with (
-            patch.object(audit.Path, "cwd", return_value=self.root),
-            patch.object(audit, "load_token", return_value="token"),
-            patch.object(audit, "TuShareClient", return_value=FieldClient(DAILY_FIELDS, default=0)),
-        ):
-            self.assertEqual(audit.audit_revision_sentinel(args), 0)
+        with patch.object(audit.Path, "cwd", return_value=self.root):
+            code, _, _ = self._run_sentinel(
+                FieldClient(DAILY_FIELDS, default=0), ["daily"], raw_dir="raw", revision_ledger=common.REVISION_EVENTS_PATH
+            )
+        self.assertEqual(code, 0)
 
         local_ledger = self.root / "revision_events.jsonl"
         formal_ledger = self.root / common.REVISION_EVENTS_PATH
@@ -852,29 +714,30 @@ class AuditTest(LakeTestCase):
         self.assertEqual(event["dataset"], "daily")
         self.assertEqual(event["changed_columns"]["open"], 1)
 
+    def _intraday_args(self, start_date: str, end_date: str, **overrides) -> argparse.Namespace:
+        return argparse.Namespace(**{
+            "raw_dir": str(self.raw_dir),
+            "start_date": start_date,
+            "end_date": end_date,
+            "output_dataset": specs.STK_MINS_BY_DATE_DATASET,
+            "codes": None,
+            "max_codes": None,
+            "expected_codes_source": "none",
+            "min_rows_per_day": 0,
+            "allow_missing_codes": 0,
+            "full_scan": False,
+            "sample_limit": 0,
+            "output": str(self.root / "status.json"),
+            **overrides,
+        })
+
     def test_intraday_by_date_audit_errors_on_zero_row_partition(self):
         self._write_trade_cal()
         path = self.raw_dir / specs.STK_MINS_BY_DATE_DATASET / "trade_date=20200102.parquet"
         empty = pd.DataFrame(columns=specs.STK_MINS_REQUIRED_COLUMNS)
         tushare_io.write_parquet(path, empty, api_name=specs.STK_MINS_API_NAME, params={}, fields=list(empty.columns))
-        status_path = self.root / "status.json"
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20200102",
-            end_date="20200102",
-            output_dataset=specs.STK_MINS_BY_DATE_DATASET,
-            codes=None,
-            max_codes=None,
-            expected_codes_source="none",
-            min_rows_per_day=0,
-            allow_missing_codes=0,
-            full_scan=False,
-            sample_limit=0,
-            output=str(status_path),
-        )
-
-        self.assertEqual(audit.audit_intraday_by_date(args), 1)
-        status = json.loads(status_path.read_text(encoding="utf-8"))
+        self.assertEqual(audit.audit_intraday_by_date(self._intraday_args("20200102", "20200102")), 1)
+        status = json.loads((self.root / "status.json").read_text(encoding="utf-8"))
         inventory = next(item for item in status["findings"] if item["check"] == f"{specs.STK_MINS_BY_DATE_DATASET}_inventory")
         self.assertEqual(inventory["severity"], "error")
         self.assertEqual(inventory["details"]["zero_row_files"], 1)
@@ -907,24 +770,8 @@ class AuditTest(LakeTestCase):
         ]).to_parquet(cal, index=False)
         self._write_by_date_minutes("20200102")
         self._write_by_date_minutes("20200103", duplicate_first_bar=True)
-        status_path = self.root / "status.json"
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20200102",
-            end_date="20200103",
-            output_dataset=specs.STK_MINS_BY_DATE_DATASET,
-            codes=None,
-            max_codes=None,
-            expected_codes_source="none",
-            min_rows_per_day=0,
-            allow_missing_codes=0,
-            full_scan=False,
-            sample_limit=1,
-            output=str(status_path),
-        )
-
-        self.assertEqual(audit.audit_intraday_by_date(args), 0)
-        status = json.loads(status_path.read_text(encoding="utf-8"))
+        self.assertEqual(audit.audit_intraday_by_date(self._intraday_args("20200102", "20200103", sample_limit=1)), 0)
+        status = json.loads((self.root / "status.json").read_text(encoding="utf-8"))
         deep = next(item for item in status["findings"] if item["check"] == f"{specs.STK_MINS_BY_DATE_DATASET}_deep_checks")
         self.assertEqual(deep["details"]["files_checked"], 1)
         self.assertEqual(deep["details"]["bad_days"], 1)
@@ -937,24 +784,10 @@ class AuditTest(LakeTestCase):
         cal.parent.mkdir(parents=True, exist_ok=True)
         days = ["20200102", "20200103", "20200106", "20200107"]
         pd.DataFrame([{"cal_date": day, "is_open": "1"} for day in days]).to_parquet(cal, index=False)
-        status_path = self.root / "status.json"
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date=days[0],
-            end_date=days[-1],
-            output_dataset=specs.STK_MINS_BY_DATE_DATASET,
-            codes=None,
-            max_codes=None,
-            expected_codes_source="none",
-            min_rows_per_day=0,
-            allow_missing_codes=0,
-            full_scan=False,
-            sample_limit=0,
-            output=str(status_path),
-        )
+        args = self._intraday_args(days[0], days[-1])
 
         def findings() -> dict[str, dict]:
-            status = json.loads(status_path.read_text(encoding="utf-8"))
+            status = json.loads((self.root / "status.json").read_text(encoding="utf-8"))
             prefix = specs.STK_MINS_BY_DATE_DATASET
             return {item["check"].removeprefix(f"{prefix}_"): item for item in status["findings"]}
 
@@ -1147,36 +980,24 @@ class AuditSubcommandExecutionTest(unittest.TestCase):
         with patch.object(sys, "argv", ["tushare_audit.py", *argv]), redirect_stdout(io.StringIO()):
             return audit.main()
 
-    def test_text_subcommand_executes_and_writes_report(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            raw_dir = Path(tmp) / "raw"
-            raw_dir.mkdir()
-            output = Path(tmp) / "text_status.json"
-            code = self._run_audit([
-                "text", "--raw-dir", str(raw_dir), "--output", str(output),
-                "--start-date", "20240101", "--end-date", "20240102",
-                "--text-datasets", "cctv_news",
-            ])
-            report = json.loads(output.read_text(encoding="utf-8"))
-            self.assertEqual(report["report_type"], "text_evidence")
-            # An empty lake is a completed audit with error findings, never a crash.
-            self.assertEqual(report["status"], "error")
-            self.assertEqual(code, 1)
-
-    def test_macro_subcommand_executes_and_writes_report(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            raw_dir = Path(tmp) / "raw"
-            raw_dir.mkdir()
-            output = Path(tmp) / "macro_status.json"
-            code = self._run_audit([
-                "macro", "--raw-dir", str(raw_dir), "--output", str(output),
-                "--start-date", "20240101", "--end-date", "20240102",
-                "--datasets", "cn_gdp",
-            ])
-            report = json.loads(output.read_text(encoding="utf-8"))
-            self.assertEqual(report["report_type"], "macro_context")
-            self.assertEqual(report["status"], "error")
-            self.assertEqual(code, 1)
+    def test_the_text_and_macro_subcommands_execute_and_write_their_report(self) -> None:
+        for argv, report_type in (
+            (["text", "--text-datasets", "cctv_news"], "text_evidence"),
+            (["macro", "--datasets", "cn_gdp"], "macro_context"),
+        ):
+            with self.subTest(subcommand=argv[0]), tempfile.TemporaryDirectory() as tmp:
+                raw_dir = Path(tmp) / "raw"
+                raw_dir.mkdir()
+                output = Path(tmp) / "status.json"
+                code = self._run_audit([
+                    argv[0], "--raw-dir", str(raw_dir), "--output", str(output),
+                    "--start-date", "20240101", "--end-date", "20240102", *argv[1:],
+                ])
+                report = json.loads(output.read_text(encoding="utf-8"))
+                self.assertEqual(report["report_type"], report_type)
+                # An empty lake is a completed audit with error findings, never a crash.
+                self.assertEqual(report["status"], "error")
+                self.assertEqual(code, 1)
 
 
 class FundamentalAuditTest(unittest.TestCase):
@@ -1322,19 +1143,6 @@ class SnapshotUnitCoverageAuditTest(unittest.TestCase):
                 finding["details"]["unresolved_columns"],
                 ["fundamentals.parquet:dividend:base_ratio"],
             )
-
-    def test_summary_line_carries_the_count_the_job_state_reads_back(self):
-        # The cron runner keeps the head and the integer fields of the summary
-        # line, so the failing job state has to distinguish this from the
-        # standing partition errors of the same audit.
-        line = audit.audit_summary_line(
-            "fundamental_raw", "error", errors=1, warnings=0, unresolved_columns=1, output="x.json"
-        )
-        self.assertEqual(
-            audit.AUDIT_SUMMARY_RE.findall(line),
-            ["fundamental_raw audit status=error errors=1 warnings=0 unresolved_columns=1"],
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

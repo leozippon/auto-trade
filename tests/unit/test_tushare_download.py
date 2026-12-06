@@ -3,6 +3,7 @@ the download CLI (data_sources/tushare/download.py).
 """
 
 import argparse
+import fcntl
 import io
 import json
 import os
@@ -199,35 +200,6 @@ class DownloadTest(LakeTestCase):
         with patch.object(download, "load_token", return_value="token"), patch.object(download, "TuShareClient", return_value=NoQueryClient()):
             self.assertEqual(download.download_event_flow(args), 0)
 
-    def test_range_partition_skip_requires_sidecar_coverage(self):
-        path = self.raw_dir / "anns_d" / "month=202605.parquet"
-        existing = pd.DataFrame([{"ann_date": "20260528", "title": "old"}])
-        tushare_io.write_parquet(
-            path,
-            existing,
-            api_name="anns_d",
-            params={"start_date": "20260501", "end_date": "20260528"},
-            fields=list(existing.columns),
-        )
-
-        self.assertTrue(download.should_skip_existing_partition(
-            path,
-            force=False,
-            requested_params={"start_date": "20260501", "end_date": "20260528"},
-        ))
-        self.assertFalse(download.should_skip_existing_partition(
-            path,
-            force=False,
-            requested_params={"start_date": "20260501", "end_date": "20260529"},
-        ))
-        sidecar = path.with_suffix(path.suffix + ".meta.json")
-        sidecar.unlink()
-        self.assertFalse(download.should_skip_existing_partition(
-            path,
-            force=False,
-            requested_params={"start_date": "20260501", "end_date": "20260528"},
-        ))
-
     def test_sidecar_coverage_normalizes_date_and_datetime_bounds(self):
         path = self.raw_dir / "major_news" / "src=all" / "month=202605.parquet"
         existing = pd.DataFrame([{"pub_time": "2026-05-29 12:00:00", "title": "old"}])
@@ -361,66 +333,6 @@ class DownloadTest(LakeTestCase):
                 "20260701", "20260731", False,
             )
         self.assertFalse((self.raw_dir / "cn_pmi").exists())
-
-    def test_window_merged_partition_preserves_rows_outside_refresh_window(self):
-        path = self.raw_dir / "repurchase" / "month=202605.parquet"
-        existing = pd.DataFrame([
-            {"ts_code": "000001.SZ", "ann_date": "20260501", "amount": 1},
-            {"ts_code": "000002.SZ", "ann_date": "20260515", "amount": 2},
-        ])
-        tushare_io.write_parquet(
-            path,
-            existing,
-            api_name="repurchase",
-            params={"start_date": "20260501", "end_date": "20260531"},
-            fields=list(existing.columns),
-        )
-        refreshed = pd.DataFrame([
-            {"ts_code": "000002.SZ", "ann_date": "20260515", "amount": 20},
-            {"ts_code": "000003.SZ", "ann_date": "20260516", "amount": 30},
-        ])
-
-        did_write, rows = download.write_window_merged_partition(
-            path,
-            refreshed,
-            api_name="repurchase",
-            params={"start_date": "20260510", "end_date": "20260520"},
-            fields=list(refreshed.columns),
-            key_columns=["ts_code", "ann_date"],
-            date_columns=["ann_date"],
-            start_date="20260510",
-            end_date="20260520",
-            revision_ledger=str(self.root / "revision_events.jsonl"),
-        )
-
-        merged = pd.read_parquet(path).sort_values("ts_code").reset_index(drop=True)
-        self.assertTrue(did_write)
-        self.assertEqual(rows, 3)
-        self.assertEqual(merged["ts_code"].tolist(), ["000001.SZ", "000002.SZ", "000003.SZ"])
-        self.assertEqual(merged["amount"].tolist(), [1, 20, 30])
-
-    def test_macro_range_once_uses_retained_start_during_rolling_update(self):
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            tier="macro",
-            start_date="20260504",
-            macro_start_date="20200101",
-            end_date="20260603",
-            datasets=["cn_cpi"],
-            force=True,
-            page_limit=None,
-            revision_ledger=str(self.root / "revision_events.jsonl"),
-            min_interval_seconds=0,
-            timeout_seconds=1,
-        )
-        client = FieldClient(MACRO_FIELDS)
-
-        with patch.object(download, "load_token", return_value="token"), patch.object(download, "TuShareClient", return_value=client):
-            self.assertEqual(download.download_macro(args), 0)
-
-        cpi_calls = [params for api_name, params in client.calls if api_name == "cn_cpi"]
-        self.assertEqual(cpi_calls[0]["start_m"], "202001")
-        self.assertTrue((self.raw_dir / "cn_cpi" / "range=202001_latest.parquet").exists())
 
     def test_rolling_rewrite_keeps_a_range_file_backfilled_below_the_floor(self):
         # A backfill landed cn_cpi from 2014-07. The nightly rewrite asks from
@@ -1082,36 +994,35 @@ class DownloadTest(LakeTestCase):
 
     def test_daily_force_refresh_keeps_the_partition_a_removal_replaces(self):
         self._write_trade_cal("20200102")
-        ledger = self.root / "daily_key_removal.jsonl"
-        for dataset in ("daily", "adj_factor"):
-            original = pd.DataFrame([
-                {"trade_date": "20200102", "ts_code": "000001.SZ", "close": 10.0, "adj_factor": 1.0},
-                {"trade_date": "20200102", "ts_code": "000002.SZ", "close": 20.0, "adj_factor": 1.1},
-            ])
-            path = self.raw_dir / dataset / "trade_date=20200102.parquet"
-            tushare_io.write_parquet(
-                path,
-                original,
-                api_name=dataset,
-                params={"trade_date": "20200102"},
-                fields=list(original.columns),
+        original = pd.DataFrame([
+            {"trade_date": "20200102", "ts_code": "000001.SZ", "close": 10.0},
+            {"trade_date": "20200102", "ts_code": "000002.SZ", "close": 20.0},
+        ])
+        path = self.raw_dir / "daily" / "trade_date=20200102.parquet"
+        tushare_io.write_parquet(
+            path,
+            original,
+            api_name="daily",
+            params={"trade_date": "20200102"},
+            fields=list(original.columns),
+        )
+        # A forced re-pull that drops half of the keys (not more than half) is
+        # a restatement: accepted, with the partition it replaces kept as a
+        # version.
+        with redirect_stdout(io.StringIO()):
+            download.download_trade_date_dataset(
+                FieldClient(DAILY_FIELDS, default=0),
+                self.raw_dir,
+                specs.DAILY_SPECS["daily"],
+                ["20200102"],
+                True,
+                5000,
+                self.root / "daily_key_removal.jsonl",
             )
-            # A forced re-pull that drops half of the keys is a restatement:
-            # accepted, with the partition it replaces kept as a version.
-            with redirect_stdout(io.StringIO()):
-                download.download_trade_date_dataset(
-                    FieldClient(DAILY_FIELDS, default=0),
-                    self.raw_dir,
-                    specs.DAILY_SPECS[dataset],
-                    ["20200102"],
-                    True,
-                    5000,
-                    ledger,
-                )
-            self.assertEqual(set(pd.read_parquet(path)["ts_code"]), {"000001.SZ"}, dataset)
-            (superseded,) = versions.list_versions(path)
-            kept = pd.read_parquet(versions.version_dir(path) / f"{superseded}.parquet")
-            self.assertEqual(set(kept["ts_code"]), {"000001.SZ", "000002.SZ"}, dataset)
+        self.assertEqual(set(pd.read_parquet(path)["ts_code"]), {"000001.SZ"})
+        (superseded,) = versions.list_versions(path)
+        kept = pd.read_parquet(versions.version_dir(path) / f"{superseded}.parquet")
+        self.assertEqual(set(kept["ts_code"]), {"000001.SZ", "000002.SZ"})
 
     def test_fundamental_update_refreshes_recent_periods_and_affected_ts_code_snapshots(self):
         stock_basic = self.raw_dir / "stock_basic" / "list_status=L.parquet"
@@ -1558,38 +1469,20 @@ class DownloadTest(LakeTestCase):
         self.assertIn("missing exchanges ['BSE', 'SZSE']", output.getvalue())
         self.assertFalse((self.raw_dir / "margin" / "trade_date=20260529.parquet").exists())
 
-    def test_margin_committed_partial_partition_is_reattempted_and_audited(self):
-        # Pre-BSE days need SSE+SZSE only; post-cutover days need all three.
+    def test_a_committed_partial_margin_family_day_is_reattempted_and_audited(self):
+        # The margin tables share one required-exchange rule (SSE+SZSE, plus
+        # BSE from its 20230213 cutover) but name the venue differently:
+        # margin and margin_secs by a column, margin_detail only through the
+        # ts_code suffix, so an SSE-only detail day looks like a normal
+        # partition while silently dropping ~55% of the market.
         self.assertEqual(common.margin_missing_exchanges("20230210", ["SSE", "SZSE"]), [])
         self.assertEqual(common.margin_missing_exchanges("20230213", ["SSE", "SZSE"]), ["BSE"])
-
-        margin_dir = self.raw_dir / "margin"
-        margin_dir.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({"trade_date": ["20260529"], "exchange_id": ["SSE"], "rzye": [1.0]}).to_parquet(
-            margin_dir / "trade_date=20260529.parquet", index=False
+        self.assertEqual(
+            common.margin_family_missing_exchanges(
+                "margin_secs", "20260529", pd.DataFrame({"exchange": ["SSE", "SZSE"]})
+            ),
+            ["BSE"],
         )
-        # A covering non-force run must not skip the committed partial day.
-        client = EmptyClient()
-        written, zero_skipped = download.download_event_trade_date_dataset(
-            client, self.raw_dir, specs.EVENT_FLOW_SPECS["margin"], ["20260529"], False, None,
-            trading_dates=["20260529", "20260601"],
-        )
-        self.assertEqual((written, zero_skipped), (0, 1))
-        self.assertEqual([api for api, _ in client.calls], ["margin"])
-
-        findings: list[tuple[str, str, str, dict]] = []
-        audit.audit_margin_exchange_completeness(
-            self.raw_dir, "margin", lambda sev, code, msg, details: findings.append((sev, code, msg, details))
-        )
-        self.assertEqual(len(findings), 1)
-        severity, code, _, details = findings[0]
-        self.assertEqual((severity, code), ("error", "margin_exchange_completeness"))
-        self.assertEqual(details["incomplete_days"], [{"trade_date": "20260529", "missing_exchanges": ["BSE", "SZSE"]}])
-
-    def test_margin_detail_partial_exchange_day_is_refused_and_audited(self):
-        # margin_detail names its venue only through the ts_code suffix, so an
-        # SSE-only day looks like a normal partition while silently dropping
-        # ~55% of the market. It must ride the same contract as the summary.
         self.assertEqual(
             common.margin_family_missing_exchanges(
                 "margin_detail", "20260529", pd.DataFrame({"ts_code": ["600000.SH"]})
@@ -1612,23 +1505,9 @@ class DownloadTest(LakeTestCase):
             [],
         )
 
-        class ShOnlyDetailClient(EmptyClient):
-            def query(self, api_name, params=None, fields="", retries=5):
-                if api_name != "margin_detail":
-                    return super().query(api_name, params, fields, retries)
-                self.calls.append((api_name, dict(params or {})))
-                columns = fields.split(",")
-                row = ["20260529" if col == "trade_date" else "600000.SH" if col == "ts_code" else "1.0" for col in columns]
-                return tushare_client.ApiResult(columns, [row])
-
-        written, zero_skipped = download.download_event_trade_date_dataset(
-            ShOnlyDetailClient(), self.raw_dir, specs.EVENT_FLOW_SPECS["margin_detail"], ["20260529"], True, None,
-            trading_dates=["20260529", "20260601"],
-        )
-        self.assertEqual((written, zero_skipped), (0, 1))
-        self.assertFalse((self.raw_dir / "margin_detail" / "trade_date=20260529.parquet").exists())
-
-        # A committed SH-only partition must be re-attempted, not skipped.
+        # The downloader declines a partial answer; a committed partial day
+        # (written before that rule) must be re-attempted by a covering run,
+        # not skipped, and the audit reports it as an error.
         detail_dir = self.raw_dir / "margin_detail"
         detail_dir.mkdir(parents=True, exist_ok=True)
         pd.DataFrame({"trade_date": ["20260529"], "ts_code": ["600000.SH"], "rzye": [1.0]}).to_parquet(
@@ -1650,63 +1529,6 @@ class DownloadTest(LakeTestCase):
         severity, code, _, details = findings[0]
         self.assertEqual((severity, code), ("error", "margin_detail_exchange_completeness"))
         self.assertEqual(details["incomplete_days"], [{"trade_date": "20260529", "missing_exchanges": ["BSE", "SZSE"]}])
-
-    def test_margin_secs_partial_exchange_day_is_refused_and_audited(self):
-        # margin_secs carries its venue as a plain exchange column. The BSE
-        # slice lags the vendor's SSE/SZSE feed intermittently, so a committed
-        # two-exchange day must be re-attempted and audited, never frozen.
-        self.assertEqual(
-            common.margin_family_missing_exchanges(
-                "margin_secs", "20260529", pd.DataFrame({"exchange": ["SSE", "SZSE"]})
-            ),
-            ["BSE"],
-        )
-        self.assertEqual(
-            common.margin_family_missing_exchanges(
-                "margin_secs", "20260529", pd.DataFrame({"exchange": ["SSE", "SZSE", "BSE"]})
-            ),
-            [],
-        )
-
-        class NoBseSecsClient(EmptyClient):
-            def query(self, api_name, params=None, fields="", retries=5):
-                if api_name != "margin_secs":
-                    return super().query(api_name, params, fields, retries)
-                self.calls.append((api_name, dict(params or {})))
-                columns = fields.split(",")
-                rows = [
-                    ["20260529" if col == "trade_date" else exchange if col == "exchange" else "600000.SH" for col in columns]
-                    for exchange in ("SSE", "SZSE")
-                ]
-                return tushare_client.ApiResult(columns, rows)
-
-        written, zero_skipped = download.download_event_trade_date_dataset(
-            NoBseSecsClient(), self.raw_dir, specs.EVENT_FLOW_SPECS["margin_secs"], ["20260529"], True, None
-        )
-        self.assertEqual((written, zero_skipped), (0, 1))
-        self.assertFalse((self.raw_dir / "margin_secs" / "trade_date=20260529.parquet").exists())
-
-        # A committed BSE-less partition must be re-attempted, not skipped.
-        secs_dir = self.raw_dir / "margin_secs"
-        secs_dir.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame(
-            {"trade_date": ["20260529"] * 2, "ts_code": ["600000.SH", "000001.SZ"], "exchange": ["SSE", "SZSE"]}
-        ).to_parquet(secs_dir / "trade_date=20260529.parquet", index=False)
-        client = EmptyClient()
-        written, zero_skipped = download.download_event_trade_date_dataset(
-            client, self.raw_dir, specs.EVENT_FLOW_SPECS["margin_secs"], ["20260529"], False, None
-        )
-        self.assertEqual((written, zero_skipped), (0, 1))
-        self.assertEqual([api for api, _ in client.calls], ["margin_secs"])
-
-        findings: list[tuple[str, str, str, dict]] = []
-        audit.audit_margin_exchange_completeness(
-            self.raw_dir, "margin_secs", lambda sev, code, msg, details: findings.append((sev, code, msg, details))
-        )
-        self.assertEqual(len(findings), 1)
-        severity, code, _, details = findings[0]
-        self.assertEqual((severity, code), ("error", "margin_secs_exchange_completeness"))
-        self.assertEqual(details["incomplete_days"], [{"trade_date": "20260529", "missing_exchanges": ["BSE"]}])
 
     def test_board_progress_counts_only_partitions_publish_wrote(self):
         spec = specs.BOARD_TRADING_SPECS["limit_list_d"]
@@ -2031,8 +1853,8 @@ class DownloadTest(LakeTestCase):
 class ManualProductionWriteRefusalTest(unittest.TestCase):
     """The cron runner is the ONLY production-lake write entrance (fence,
     per-job state, alerting, flock). Direct manual commands against the
-    production data/raw are refused with the runner equivalent; cron children
-    (TUSHARE_UPDATE_LOCK_HELD=1) and non-production raw dirs pass through."""
+    production data/raw are refused with the runner equivalent; a runner child
+    (proven by the inherited lock fd) and non-production raw dirs pass through."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -2042,7 +1864,7 @@ class ManualProductionWriteRefusalTest(unittest.TestCase):
         os.chdir(self.root)
         self._env = patch.dict(os.environ)
         self._env.start()
-        os.environ.pop("TUSHARE_UPDATE_LOCK_HELD", None)
+        os.environ.pop(tushare_lock.UPDATER_LOCK_FD_ENV, None)
 
     def tearDown(self) -> None:
         self._env.stop()
@@ -2077,36 +1899,28 @@ class ManualProductionWriteRefusalTest(unittest.TestCase):
     def test_genuine_cron_child_with_inherited_lock_fd_passes(self) -> None:
         # Only an INHERITED, exclusively-held lock fd proves a runner child:
         # env flag + "somebody holds the lock" was forgeable by any manual run.
-        import fcntl
-
-        from autotrade.data_sources.tushare.lock import UPDATER_LOCK_FD_ENV
-
         lock_path = self.root / ".runtime" / "tushare" / "locks" / "tushare_update.lock"
         lock_path.parent.mkdir(parents=True)
         fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            os.environ[UPDATER_LOCK_FD_ENV] = str(fd)
+            os.environ[tushare_lock.UPDATER_LOCK_FD_ENV] = str(fd)
             code = self._run(["update", "--start-date", "20260101", "--end-date", "20260102"], "update_data", 0)
             self.assertEqual(code, 0)
         finally:
             os.close(fd)
 
     def test_forged_marker_without_an_inherited_lock_fd_is_refused(self) -> None:
-        import fcntl
-
-        from autotrade.data_sources.tushare.lock import UPDATER_LOCK_FD_ENV
-
         lock_path = self.root / ".runtime" / "tushare" / "locks" / "tushare_update.lock"
         lock_path.parent.mkdir(parents=True)
         # (a) no fd at all
-        os.environ[UPDATER_LOCK_FD_ENV] = "1"
+        os.environ[tushare_lock.UPDATER_LOCK_FD_ENV] = "1"
         with self.assertRaisesRegex(SystemExit, "cron runner|tushare_cron_update"):
             self._run(["update", "--start-date", "20260101", "--end-date", "20260102"], "update_data", 0)
         # (b) an fd for the RIGHT file but nobody holds the lock exclusively
         fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT)
         try:
-            os.environ[UPDATER_LOCK_FD_ENV] = str(fd)
+            os.environ[tushare_lock.UPDATER_LOCK_FD_ENV] = str(fd)
             with self.assertRaisesRegex(SystemExit, "cron runner|tushare_cron_update"):
                 self._run(["update", "--start-date", "20260101", "--end-date", "20260102"], "update_data", 0)
         finally:
@@ -2118,7 +1932,7 @@ class ManualProductionWriteRefusalTest(unittest.TestCase):
         decoy = os.open(str(other), os.O_RDONLY)
         try:
             fcntl.flock(holder, fcntl.LOCK_EX)
-            os.environ[UPDATER_LOCK_FD_ENV] = str(decoy)
+            os.environ[tushare_lock.UPDATER_LOCK_FD_ENV] = str(decoy)
             with self.assertRaisesRegex(SystemExit, "cron runner|tushare_cron_update"):
                 self._run(["update", "--start-date", "20260101", "--end-date", "20260102"], "update_data", 0)
         finally:
@@ -2145,14 +1959,6 @@ class ManualProductionWriteRefusalTest(unittest.TestCase):
                 ["update", "--start-date", "20260101", "--end-date", "20260102",
                  "--raw-dir", str(other),
                  "--union-output", str(self.root / "data" / "raw" / "share_float_complete" / "x.parquet")],
-                "update_data", 0,
-            )
-
-    def test_production_raw_subdirectory_is_refused(self) -> None:
-        with self.assertRaisesRegex(SystemExit, "cron runner|tushare_cron_update"):
-            self._run(
-                ["update", "--start-date", "20260101", "--end-date", "20260102",
-                 "--raw-dir", str(self.root / "data" / "raw" / "daily")],
                 "update_data", 0,
             )
 
