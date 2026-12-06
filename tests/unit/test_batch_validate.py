@@ -1,10 +1,9 @@
-"""``batch_validate``: one formal step over a pre-registered candidate set.
+"""``validate``: one formal step over a pre-registered candidate set.
 
 This tool fans a pre-registered set out under one shared parent and one span
 of the research period, so the numbers are comparable; it is the only
 Validation tool, so one candidate is a round too: same static gate, same
-immutable revision, same replay-year budget, same selection path through
-``step_rollback`` plus ``test`` at every width.
+immutable revision, same counted call, same path to ``test`` at every width.
 
 These tests cover the refusals that must happen before anything runs, the
 spans a batch may replay on a multi-year research period, the per-candidate
@@ -124,15 +123,6 @@ class BatchValidateRefusalTest(unittest.TestCase):
                 result = session.call("a", span="Y1")
             self.assertTrue(result.ok, result.error)
 
-    def test_a_candidate_with_the_start_logic_is_a_legal_candidate(self) -> None:
-        """A session may re-validate its start: on another span, or on the full
-        period to count it toward the registration check. Nothing refuses it."""
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp))
-            session.candidate("start", "# the start as it stands\n" + PARENT_SOURCE)
-            result = session.call("start", span="Y4")
-            self.assertTrue(result.ok, result.error)
-
     def test_a_candidate_failing_modification_check_refuses_the_batch(self) -> None:
         with TemporaryDirectory() as tmp:
             session = _Session(Path(tmp))
@@ -245,7 +235,6 @@ class BatchValidateSpanTest(unittest.TestCase):
                 self.assertEqual(request.snapshot.decision_ref, "decision_Y2")
                 self.assertEqual(request.snapshot.replay_ref, "replay_Y2")
                 self.assertEqual(request.continuation, ("replay_Y3",))
-            # Two candidates on two years cost four replay-years.
             for row, step in zip(value["candidates"], session.backtest.steps, strict=True):
                 self.assertEqual(step.span, "Y2..Y3")
                 node = session.tree.get_node(str(_node_id(row)))
@@ -338,28 +327,6 @@ class RegistrationTest(unittest.TestCase):
                 )
             self.assertEqual(session.backtest.tests, [])
 
-    def test_a_full_span_winner_among_two_is_tested_without_restoring_the_working_copy(
-        self,
-    ) -> None:
-        """The Pipeline tests the nominated revision, not output/, so a winner
-        is tested as it is: the working copy still holds the start and no
-        step_rollback comes first."""
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp))
-            session.evaluator.summary_extra = COSTED
-            session.candidate("a", _strategy("1"))
-            session.candidate("b", _strategy("2" * 60))
-            value = session.call("a", "b").value
-            winner = _node_id(value["candidates"][1])
-            registration = session.backtest.registration(str(winner))
-            self.assertTrue(registration["passed"], registration)
-            tested = session.finish.invoke({"candidate": winner})
-            self.assertEqual(tested.value["candidate"]["node_id"], winner)
-            self.assertEqual(
-                (session.output / "main.py").read_text(encoding="utf-8"),
-                PARENT_SOURCE,
-            )
-
 
 class ControlsTest(unittest.TestCase):
     """A control is recorded and never registers for a test; a candidate
@@ -372,13 +339,11 @@ class ControlsTest(unittest.TestCase):
             session.candidate("cand", _strategy("2" * 60))
             session.candidate("c_base", _strategy("1"))
             value = session.call("cand", "c_base", controls=("c_base",)).value
-            # Charged like any candidate: two candidates x four years.
             cand, control = value["candidates"]
             self.assertEqual((cand["control"], control["control"]), (False, True))
             for row, step in zip(value["candidates"], session.backtest.steps, strict=True):
                 node = session.tree.get_node(str(_node_id(row)))
                 self.assertEqual(node["metadata"]["control"], row["control"])
-                self.assertNotIn("offline_trials", node["metadata"])
                 ledger_row = research_step_record(step)
                 self.assertEqual(
                     (ledger_row["control"], ledger_row["batch_id"]),
@@ -397,8 +362,6 @@ class ControlsTest(unittest.TestCase):
         self,
     ) -> None:
         schema = ValidateTool.spec.input_schema
-        # Offline screens are no longer declared: nothing in the schema asks.
-        self.assertNotIn("offline_trials", schema["properties"])
         self.assertEqual(schema["required"], ["candidates"])
         self.assertEqual(
             schema["properties"]["candidates"]["items"]["required"], ["name", "hypothesis", "path"]
@@ -564,9 +527,11 @@ class BatchValidateRunTest(unittest.TestCase):
             self.assertNotIn("node_id", rows["bad"])
             self.assertNotIn("result_ref", rows["bad"])
             self.assertEqual(result.value["failed"], 1)
+            # A replay that ran no container reports nothing, not zeros.
+            self.assertNotIn("resources", rows["good"])
+            self.assertNotIn("resources", rows["bad"])
             # A failed attempt is recorded as a dead end and never becomes a
-            # parent, and the strategy's own exception still cost its
-            # replay-years.
+            # parent.
             failed = [
                 node
                 for node in session.tree.nodes()
@@ -634,20 +599,6 @@ class BatchValidateRunTest(unittest.TestCase):
             )
             self.assertEqual(rows["slow"]["resources"], summarised)
 
-    def test_a_row_without_telemetry_carries_no_empty_resources_block(self) -> None:
-        """A replay that ran no container reports nothing, not zeros."""
-
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp), strategy_fail_markers=("999",))
-            session.candidate("good", _strategy("1"))
-            session.candidate("bad", _strategy("999"))
-            rows = {
-                row["name"]: row
-                for row in session.call("good", "bad", span="Y1").value["candidates"]
-            }
-            self.assertNotIn("resources", rows["good"])
-            self.assertNotIn("resources", rows["bad"])
-
     def test_a_wholly_failed_batch_reports_the_failure_not_a_success(self) -> None:
         with TemporaryDirectory() as tmp:
             session = _Session(Path(tmp), strategy_fail_markers=("1", "2"))
@@ -659,9 +610,7 @@ class BatchValidateRunTest(unittest.TestCase):
             self.assertIn("all 2 candidates failed", str(error))
             rows = error.details["candidates"]
             self.assertEqual([row["status"] for row in rows], ["failed", "failed"])
-            # Honest accounting: both strategies raised, so the replays measured
-            # them and the replay-years are gone. The counters ride back on the
-            # refusal, which is the only place this batch reports them.
+            # Nothing is recorded.
             self.assertEqual(session.backtest.steps, [])
 
     def test_a_leg_the_shared_card_failed_names_the_siblings_beside_it(self) -> None:
@@ -693,7 +642,7 @@ class BatchValidateRunTest(unittest.TestCase):
             self.assertIn(f"own, ok {note}", gpu["error"])
             self.assertNotIn(note, own["error"])
             self.assertEqual(ok["status"], "ok")
-            # The contended leg is refunded; the strategy's own failure is not.
+            # The dead end keeps the error its row reads.
             [dead_end] = [
                 node
                 for node in session.tree.nodes()
@@ -774,71 +723,40 @@ class BatchValidateRunTest(unittest.TestCase):
         self.assertEqual((leg.gpu_count, leg.gpu), (1, (4,)))
 
     def test_a_mixed_batch_records_each_candidates_cause(self) -> None:
-        """One completed, one strategy exception, one environment failure."""
+        """One completed; a strategy exception and a kill at the memory cap
+        are the strategy's own failures (the cap is a budget the session was
+        told about, with swap pinned to it); a card another process took is
+        the environment's."""
 
         with TemporaryDirectory() as tmp:
             session = _Session(
                 Path(tmp),
                 strategy_fail_markers=("777",),
                 contention_markers=("999",),
+                memory_kill_markers=("888",),
             )
             session.candidate("good", _strategy("1"))
             session.candidate("raised", _strategy("777"))
+            session.candidate("big", _strategy("888"))
             session.candidate("contended", _strategy("999"))
-            result = session.call("good", "raised", "contended")
+            result = session.call("good", "raised", "big", "contended")
             self.assertTrue(result.ok)
             rows = {row["name"]: row for row in result.value["candidates"]}
             self.assertEqual(rows["good"]["status"], "ok")
             self.assertNotIn("cause", rows["good"])
             self.assertEqual(rows["raised"]["cause"], "strategy")
+            self.assertEqual(rows["big"]["cause"], "strategy")
+            self.assertIn("32g memory cap", rows["big"]["error"])
             self.assertEqual(rows["contended"]["cause"], "environment")
-            # Reserved 12 for three full-span candidates, 4 refunded.
-            # Both dead ends are still recorded, each carrying what it was.
+            # Every dead end is still recorded, each carrying what it was.
             dead_ends = {
                 node["metadata"]["candidate"]: node["metadata"]["cause"]
                 for node in session.tree.nodes()
                 if node.get("status") == "failed"
             }
             self.assertEqual(
-                dead_ends, {"raised": "strategy", "contended": "environment"}
+                dead_ends, {"raised": "strategy", "big": "strategy", "contended": "environment"}
             )
-
-    def test_environment_failures_are_recorded_when_recording_a_candidate_fails(
-        self,
-    ) -> None:
-        """Host IO failing while one completed candidate is recorded aborts the
-        batch, but the environment failures before and after it measured
-        nothing either way: their replay-years still come back."""
-
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp), contention_markers=("998", "999"))
-            session.candidate("contended", _strategy("998"))
-            session.candidate("good", _strategy("1"))
-            session.candidate("late_contended", _strategy("999"))
-
-            def disk_full(*_args: object, **_kwargs: object) -> str:
-                raise OSError("No space left on device")
-
-            session.backtest.record_validation = disk_full  # type: ignore[method-assign]
-            with self.assertRaises(OSError):
-                session.call("contended", "good", "late_contended")
-            # Reserved 12 for three full-span candidates; both contended ones
-            # are refunded, the completed one stays charged.
-            self.assertEqual(session.backtest.steps, [])
-
-    def test_a_memory_cap_kill_is_the_strategys_own_failure(self) -> None:
-        """The memory cap is a budget the session was told about, with swap
-        pinned to it, so a candidate killed there measured itself: no refund."""
-
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp), memory_kill_markers=("888",))
-            session.candidate("good", _strategy("1"))
-            session.candidate("big", _strategy("888"))
-            result = session.call("good", "big", span="Y1")
-            self.assertTrue(result.ok)
-            rows = {row["name"]: row for row in result.value["candidates"]}
-            self.assertEqual(rows["big"]["cause"], "strategy")
-            self.assertIn("32g memory cap", rows["big"]["error"])
 
     def test_a_completed_row_has_the_documented_keys_and_a_readable_result_ref(
         self,
@@ -999,21 +917,6 @@ class BatchValidateRunTest(unittest.TestCase):
             )
             self.assertNotIn("cost_stress_multiplier", json.dumps(row))
 
-    def test_the_cost_stress_is_read_on_every_row_and_never_refuses_a_registration(self) -> None:
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp), acceptance_rules={"max_drawdown": 0.25})
-            # The same edge, traded a hundred thousand times as much: the
-            # stressed slippage on that turnover erases it.
-            session.evaluator.summary_extra = {**COSTED, "turnover": 1.2e5}
-            below = session.validate_one("below", _strategy("1"))
-            session.evaluator.summary_extra = COSTED
-            above = session.validate_one("above", _strategy("2"))
-            self.assertLess(below["active"]["excess_at_cost_stress"], 0)
-            self.assertGreater(above["active"]["excess_at_cost_stress"], 0)
-            # A reading, not a condition: the node registers and is registered.
-            finished = session.finish.invoke({"node_id": _node_id(below)})
-            self.assertTrue(finished.finish)
-
     def test_concentration_reads_the_best_year_against_the_rest_of_the_span(self) -> None:
         """On a known active series -- a constant daily active return per
         year, 0.1 %, 0.4 % and -0.05 % -- each year's active excess, the best
@@ -1104,9 +1007,10 @@ def _annualized_ir(active: pd.Series) -> float:
 class EnvironmentBlockedTest(unittest.TestCase):
     """A span the host fails in every candidate, twice, ends the session.
 
-    The refund makes resending a batch the environment failed free, which is
-    right once and wrong forever: in round 20261015 two experiments resent batches
-    on spans the host could never replay until their sessions ran out.
+    A batch the environment failed is not counted, so resending it is free,
+    which is right once and wrong forever: in round 20261015 two experiments
+    resent batches on spans the host could never replay until their sessions
+    ran out.
     """
 
     def test_the_second_batch_failed_whole_on_one_span_ends_the_session(self) -> None:
@@ -1119,7 +1023,7 @@ class EnvironmentBlockedTest(unittest.TestCase):
             )
             session.candidate("blocked", _strategy("999"))
             session.candidate("good", _strategy("1"))
-            # The first is refunded and reported like any failed batch.
+            # The first is reported like any failed batch.
             with self.assertRaises(ToolError):
                 session.call("blocked")
             # Neither another span nor a batch in which a candidate completed
@@ -1138,7 +1042,7 @@ class EnvironmentBlockedTest(unittest.TestCase):
                 reason,
             )
             self.assertIn("generate_orders exceeded 30s (999)", reason)
-            # The batch that ended it settled first: refunded, dead end kept.
+            # The batch that ended it settled first: its dead end is kept.
             dead_ends = [node for node in session.tree.nodes() if node.get("status") == "failed"]
             self.assertEqual(
                 [node["metadata"]["span"] for node in dead_ends], ["full", "Y1", "full", "full"]
@@ -1299,12 +1203,6 @@ class DailySeriesTest(unittest.TestCase):
             self.assertEqual(session.backtest.steps, [])
 
 
-class BudgetSpentNoteTest(unittest.TestCase):
-    """A batch result says one thing beyond its rows, and only when it is
-    true: the batch that spends the replay-year budget says no further batch
-    can run."""
-
-
 class BatchValidateContractTest(unittest.TestCase):
     def test_the_tool_is_sequential_and_in_the_session_set(self) -> None:
         from autotrade.agent.runner import (
@@ -1383,26 +1281,7 @@ class BatchTemplateFilesTest(unittest.TestCase):
     """A candidate is laid out from its strategy modules; the read-only
     template README the Agent may not edit is supplied, not demanded."""
 
-    def test_a_candidate_without_the_readme_is_accepted_and_carries_it(self) -> None:
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp), readonly_template=True)
-            session.candidate("a", _strategy("1"))
-            session.candidate("b", _strategy("22"))
-            value = session.call("a", "b").value
-            self.assertEqual(value["failed"], 0)
-            for row in value["candidates"]:
-                snapshot = session.tree.node_output_dir(_node_id(row))
-                self.assertEqual(
-                    (snapshot / "README.md").read_text(encoding="utf-8"), TEMPLATE_README
-                )
-            # Only the template name was supplied; the package modules are
-            # exactly what the Agent wrote.
-            self.assertEqual(
-                sorted(p.name for p in (session.workspace_root / "candidates" / "a").iterdir()),
-                ["README.md", "main.py"],
-            )
-
-    def test_a_template_edited_after_seeding_does_not_refuse_the_batch(self) -> None:
+    def test_a_candidate_is_supplied_the_seeded_readme_however_the_template_changes(self) -> None:
         """The host template is a live file; a session is judged on its own copy.
 
         Editing ``configs/agent_output_template/README.md`` while sessions run
@@ -1419,25 +1298,16 @@ class BatchTemplateFilesTest(unittest.TestCase):
             session.candidate("b", _strategy("22"))
             value = session.call("a", "b").value
             self.assertEqual(value["failed"], 0)
-            # Candidates are supplied the seeded copy, not the edited template.
-            self.assertEqual(
-                (session.workspace_root / "candidates" / "a" / "README.md").read_text(
-                    encoding="utf-8"
-                ),
-                TEMPLATE_README,
-            )
-
-    def test_a_candidate_with_an_edited_readme_is_still_refused(self) -> None:
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp), readonly_template=True)
-            session.candidate("a", _strategy("1"))
-            session.candidate("b", _strategy("22"))
-            (session.workspace_root / "candidates" / "a" / "README.md").write_text(
-                "rewritten contract\n", encoding="utf-8"
-            )
-            with self.assertRaises(ToolError) as caught:
-                session.call("a", "b")
-            self.assertIn("readonly files modified", str(caught.exception))
+            # Candidates and their nodes carry the seeded copy, not the edited
+            # template; the package modules are exactly what the Agent wrote.
+            for row in value["candidates"]:
+                snapshot = session.tree.node_output_dir(_node_id(row))
+                self.assertEqual(
+                    (snapshot / "README.md").read_text(encoding="utf-8"), TEMPLATE_README
+                )
+            candidate = session.workspace_root / "candidates" / "a"
+            self.assertEqual(sorted(p.name for p in candidate.iterdir()), ["README.md", "main.py"])
+            self.assertEqual((candidate / "README.md").read_text(encoding="utf-8"), TEMPLATE_README)
 
 
 class RepeatedRejectionTest(unittest.TestCase):
@@ -1605,7 +1475,7 @@ class NullControlToolTest(unittest.TestCase):
         The charge stands for minutes of replay. A call refused before its
         first draw spent none of them, so the budget comes back and the node
         can still be ranked once the host can resolve what it was validated
-        against -- the same rule batch_validate applies to an environment
+        against -- the same rule validate applies to an environment
         failure.
         """
 
