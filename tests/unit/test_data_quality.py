@@ -84,15 +84,6 @@ class DataQualityContractTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "report_type mismatch"):
                 read_quality_report(output, expected_report_type="event_flow")
 
-    def test_writer_publishes_parseable_contract_without_fixed_temp_name(self) -> None:
-        report = self._report()
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "status.json"
-            write_quality_report(output, report)
-
-            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), report)
-            self.assertEqual(list(output.parent.glob(f".{output.name}.*.tmp")), [])
-
     def test_concurrent_writers_use_independent_temporaries(self) -> None:
         first = self._report(metadata={"publisher": "first"})
         second = self._report(metadata={"publisher": "second"})
@@ -114,7 +105,8 @@ class DataQualityContractTest(unittest.TestCase):
                     for future in futures:
                         future.result(timeout=10)
 
-            validate_quality_report(json.loads(output.read_text(encoding="utf-8")))
+            # One whole report wins, exactly as written, and no temporary is left.
+            self.assertIn(json.loads(output.read_text(encoding="utf-8")), (first, second))
             self.assertEqual(list(output.parent.glob(f".{output.name}.*.tmp")), [])
 
 
