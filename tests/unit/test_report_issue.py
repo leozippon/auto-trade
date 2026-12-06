@@ -124,18 +124,6 @@ def test_a_report_is_one_redacted_line_with_the_session_link_keys(
         assert "diff" not in path.read_text(encoding="utf-8")
 
 
-def test_reports_append_in_order_and_survive_reader_round_trips(
-    tmp_path: Path,
-) -> None:
-    tool, _manifest, experiment_dir = _session(tmp_path)
-    first = _report(tool, summary="第一条。")
-    second = _report(tool, summary="第二条。", category="environment")
-    assert first.ok and second.ok
-    records = read_issue_reports(issue_reports_path(experiment_dir))
-    assert [item["summary"] for item in records] == ["第一条。", "第二条。"]
-    assert [item["category"] for item in records] == ["tool_output", "environment"]
-
-
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -172,9 +160,10 @@ def test_the_session_cap_refuses_the_seventeenth_report_explicitly(
         assert _report(tool, summary=f"第 {index} 条。").ok
     with pytest.raises(ToolError, match="cap"):
         _report(tool, summary="多余的一条。")
-    assert len(read_issue_reports(issue_reports_path(experiment_dir))) == (
-        MAX_ISSUE_REPORTS_PER_SESSION
-    )
+    # Every accepted report reads back, in filing order.
+    assert [item["summary"] for item in read_issue_reports(issue_reports_path(experiment_dir))] == [
+        f"第 {index} 条。" for index in range(MAX_ISSUE_REPORTS_PER_SESSION)
+    ]
 
 
 def test_concurrent_calls_never_exceed_the_cap(tmp_path: Path) -> None:
@@ -449,32 +438,6 @@ def test_an_unreadable_log_is_named_not_dropped(tmp_path: Path, channel: _Channe
 
 
 @pytest.mark.parametrize("channel", CHANNELS)
-def test_resolved_reports_leave_the_default_page_and_come_back_on_request(
-    tmp_path: Path, channel: _Channel
-) -> None:
-    experiments = tmp_path / "experiments"
-    directory = _console_experiment(experiments, "expA")
-    channel.file(directory, report_id="report_open")
-    channel.file(directory, report_id="report_done")
-    channel.resolve(
-        channel.path(directory),
-        report_id="report_done",
-        outcome=channel.repaired,
-        note="commit 10e541f：按工具上限改写。",
-    )
-    default = channel.page(experiments)
-    assert [item["report_id"] for item in default["reports"]] == ["report_open"]
-    assert default["total"] == 1 and default["resolved"] == 1
-    assert default["reports"][0]["outcome"] == ""
-    full = channel.page(experiments, include_resolved=True)
-    assert full["total"] == 2 and full["resolved"] == 1
-    done = next(item for item in full["reports"] if item["report_id"] == "report_done")
-    assert done["outcome"] == channel.repaired
-    assert str(done["resolution"]).startswith("commit 10e541f")
-    assert done["resolved_at"]
-
-
-@pytest.mark.parametrize("channel", CHANNELS)
 def test_the_endpoint_serves_the_page_read_only(tmp_path: Path, channel: _Channel) -> None:
     experiments = tmp_path / "experiments"
     directory = _console_experiment(experiments, "expA")
@@ -491,10 +454,11 @@ def test_the_endpoint_serves_the_page_read_only(tmp_path: Path, channel: _Channe
     assert payload["total"] == 1 and payload["resolved"] == 1
     [report] = payload["reports"]
     assert report["experiment_id"] == "expA" and report["report_id"] == "report_open"
-    assert report["evidence"] and report["recorded_at"]
+    assert report["evidence"] and report["recorded_at"] and report["outcome"] == ""
     # The raw run id never crosses the HTTP boundary.
     assert "run_raw" not in json.dumps(payload, ensure_ascii=False)
     full = client.get(channel.endpoint, params={"include_resolved": "true"}).json()
+    assert full["total"] == 2 and full["resolved"] == 1
     done = next(item for item in full["reports"] if item["report_id"] == "report_done")
     assert done["outcome"] == "accepted_limitation"
     assert done["resolution"].startswith("合同如此") and done["resolved_at"]
