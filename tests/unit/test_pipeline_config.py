@@ -95,6 +95,29 @@ def make_config(root: Path, **overrides: object) -> ExperimentConfig:
     return ExperimentConfig(**values)
 
 
+def preflight_options(**params: object):
+    """The worker's options for a request the console's pre-flight accepts, in an empty repository."""
+    import tempfile
+
+    from autotrade.pipelines.worker import resolve_worker_options
+
+    request = {
+        "experiment_id": "demo",
+        "strategy_path": "configs/agent_output_template/main.py",
+        **REQUIRED_RULES,
+        **NO_SEED,
+        "raw_dir": "data/raw",
+        "fundamental_events_root": "data/pit/fundamental_events",
+        "fundamental_events_status": "results/data_quality/fundamental_events_status.json",
+        **params,
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        repo_root = Path(tmp)
+        (repo_root / "experiments").mkdir()
+        experiment_dir = repo_root / "experiments" / str(request["experiment_id"])
+        return resolve_worker_options(request, experiment_dir=experiment_dir, repo_root=repo_root, preflight=True)
+
+
 class AcceptanceRulesTest(unittest.TestCase):
     def test_nan_metrics_are_hard_rejects(self) -> None:
         # NaN compares False against every threshold; without the finiteness
@@ -452,29 +475,7 @@ class DefaultsDriftTest(unittest.TestCase):
         before a knob existed ran with a different cadence or budget than the
         console offered, and nothing reported the divergence.
         """
-        import tempfile
-
-        from autotrade.pipelines.worker import resolve_worker_options
-
-        with tempfile.TemporaryDirectory() as tmp:
-            repo_root = Path(tmp)
-            (repo_root / "experiments").mkdir()
-            options = resolve_worker_options(
-                {
-                    "experiment_id": "defaults_demo",
-                    "strategy_path": "configs/agent_output_template/main.py",
-                    **REQUIRED_RULES,
-                    **NO_SEED,
-                    "raw_dir": "data/raw",
-                    "fundamental_events_root": "data/pit/fundamental_events",
-                    "fundamental_events_status": (
-                        "results/data_quality/fundamental_events_status.json"
-                    ),
-                },
-                experiment_dir=repo_root / "experiments/defaults_demo",
-                repo_root=repo_root,
-                preflight=True,
-            )
+        options = preflight_options()
         for field_obj in fields(ExperimentConfig):
             if field_obj.default is MISSING or field_obj.name == "acceptance":
                 continue
@@ -491,33 +492,9 @@ class DefaultsDriftTest(unittest.TestCase):
     def test_the_account_pays_the_dividend_tax(self) -> None:
         """The worker runs every experiment under the one rule set: its account pays
         the dividend tax, which the run facts state."""
-        import tempfile
-
         from autotrade.agent.experiment_facts import _broker_replay_facts
-        from autotrade.pipelines.worker import resolve_worker_options
 
-        base = {
-            "experiment_id": "legacy_demo",
-            "strategy_path": "configs/agent_output_template/main.py",
-            **REQUIRED_RULES,
-            **NO_SEED,
-            "raw_dir": "data/raw",
-            "fundamental_events_root": "data/pit/fundamental_events",
-            "fundamental_events_status": "results/data_quality/fundamental_events_status.json",
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            repo_root = Path(tmp)
-            (repo_root / "experiments").mkdir()
-
-            def options(params: dict[str, object]):
-                return resolve_worker_options(
-                    params,
-                    experiment_dir=repo_root / "experiments/legacy_demo",
-                    repo_root=repo_root,
-                    preflight=True,
-                )
-
-            current = options(base)
+        current = preflight_options()
         profile = current.experiment.broker_profile
         self.assertTrue(profile.dividend_tax)
         self.assertEqual(current.experiment.acceptance, AcceptanceRules(**REQUIRED_RULES))
@@ -535,45 +512,24 @@ class DefaultsDriftTest(unittest.TestCase):
         """An experiment without the key buys on every board and its facts say nothing
         new; a stamped value reaches the Broker profile, an invalid one is
         refused by the pre-flight the console runs before creating."""
-        import tempfile
-
         from autotrade.agent.experiment_facts import (
             PERMITTED_BOARDS_RULE,
             _broker_replay_facts,
         )
-        from autotrade.pipelines.worker import resolve_worker_options
 
-        base = {
-            "experiment_id": "boards_demo",
-            "strategy_path": "configs/agent_output_template/main.py",
-            **REQUIRED_RULES,
-            **NO_SEED,
-            "raw_dir": "data/raw",
-            "fundamental_events_root": "data/pit/fundamental_events",
-            "fundamental_events_status": "results/data_quality/fundamental_events_status.json",
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            repo_root = Path(tmp)
-            (repo_root / "experiments").mkdir()
+        def profile(**params: object) -> BrokerProfile:
+            return preflight_options(**params).experiment.broker_profile
 
-            def profile(params: dict[str, object]) -> BrokerProfile:
-                return resolve_worker_options(
-                    params,
-                    experiment_dir=repo_root / "experiments/boards_demo",
-                    repo_root=repo_root,
-                    preflight=True,
-                ).experiment.broker_profile
-
-            recorded = profile(base)
-            pinned = profile({**base, "permitted_boards": ["gem", "main"]})
-            for value, message in (
-                ([], "must include the main board"),
-                (["gem"], "must include the main board"),
-                (["main", "nasdaq"], "unknown permitted_boards"),
-                ("main", "permitted_boards must be a list of strings"),
-            ):
-                with self.subTest(value=value), self.assertRaisesRegex(ValueError, message):
-                    profile({**base, "permitted_boards": value})
+        recorded = profile()
+        pinned = profile(permitted_boards=["gem", "main"])
+        for value, message in (
+            ([], "must include the main board"),
+            (["gem"], "must include the main board"),
+            (["main", "nasdaq"], "unknown permitted_boards"),
+            ("main", "permitted_boards must be a list of strings"),
+        ):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, message):
+                profile(permitted_boards=value)
         self.assertIsNone(recorded.permitted_boards)
         self.assertIsNone(recorded.to_record()["permitted_boards"])
         self.assertEqual(pinned.permitted_boards, ("main", "gem"))
@@ -591,35 +547,14 @@ class DefaultsDriftTest(unittest.TestCase):
         """An experiment created before the rules has no key: its Broker keeps
         the old behaviour and its facts say nothing new. The stamped key
         reaches the Broker profile and the run facts the README points to."""
-        import tempfile
-
         from autotrade.agent.experiment_facts import _broker_replay_facts
-        from autotrade.pipelines.worker import resolve_worker_options
 
-        base = {
-            "experiment_id": "delisting_demo",
-            "strategy_path": "configs/agent_output_template/main.py",
-            **REQUIRED_RULES,
-            **NO_SEED,
-            "raw_dir": "data/raw",
-            "fundamental_events_root": "data/pit/fundamental_events",
-            "fundamental_events_status": "results/data_quality/fundamental_events_status.json",
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            repo_root = Path(tmp)
-            (repo_root / "experiments").mkdir()
+        def profile(**params: object) -> BrokerProfile:
+            return preflight_options(**params).experiment.broker_profile
 
-            def profile(params: dict[str, object]) -> BrokerProfile:
-                return resolve_worker_options(
-                    params,
-                    experiment_dir=repo_root / "experiments/delisting_demo",
-                    repo_root=repo_root,
-                    preflight=True,
-                ).experiment.broker_profile
-
-            recorded, stamped = profile(base), profile({**base, "delisting_rules": True})
-            with self.assertRaisesRegex(ValueError, "delisting_rules must be a boolean"):
-                profile({**base, "delisting_rules": None})
+        recorded, stamped = profile(), profile(delisting_rules=True)
+        with self.assertRaisesRegex(ValueError, "delisting_rules must be a boolean"):
+            profile(delisting_rules=None)
         self.assertFalse(recorded.delisting_rules)
         self.assertTrue(stamped.delisting_rules)
         self.assertNotIn("delisting_rules", _broker_replay_facts({"broker_profile": recorded.to_record()}))
@@ -627,39 +562,15 @@ class DefaultsDriftTest(unittest.TestCase):
 
     def test_the_geometry_and_gate_knobs_reach_the_configuration(self) -> None:
         """A knob accepted and never forwarded is the defect class here."""
-        import tempfile
-
-        from autotrade.pipelines.worker import resolve_worker_options
-
         geometry = ResearchGeometry(
             research_start="20210701",
             research_end="20240630",
             forward_end="20250630",
             heldout_end="20260630",
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            repo_root = Path(tmp)
-            (repo_root / "experiments").mkdir()
-            options = resolve_worker_options(
-                {
-                    "experiment_id": "geometry_demo",
-                    **geometry.to_record(),
-                    "max_research_minutes": 300,
-                    "cost_stress_multiplier": 3.0,
-                    "max_drawdown": 0.2,
-                    "strategy_path": "configs/agent_output_template/main.py",
-                    **REQUIRED_RULES,
-                    **NO_SEED,
-                    "raw_dir": "data/raw",
-                    "fundamental_events_root": "data/pit/fundamental_events",
-                    "fundamental_events_status": (
-                        "results/data_quality/fundamental_events_status.json"
-                    ),
-                },
-                experiment_dir=repo_root / "experiments/geometry_demo",
-                repo_root=repo_root,
-                preflight=True,
-            )
+        options = preflight_options(
+            **geometry.to_record(), max_research_minutes=300, cost_stress_multiplier=3.0, max_drawdown=0.2
+        )
         self.assertEqual(options.experiment.geometry, geometry)
         self.assertEqual(options.experiment.max_research_minutes, 300)
         # The two the request names; it named no cap, so no tracking mandate.
