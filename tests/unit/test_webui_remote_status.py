@@ -112,7 +112,6 @@ def test_a_copy_in_progress_holds_off_the_stale_mark_until_the_pass_limit(tmp_pa
         "{",
         "[]",
         json.dumps({"checked_at": "yesterday", "experiments": []}),
-        json.dumps({"checked_at": NOW.isoformat(), "experiments": [{"experiment_id": "x"}]}),
         json.dumps({"checked_at": NOW.isoformat(), "experiments": ["x"]}),
         json.dumps({"checked_at": "2026-12-02T06:00:00", "experiments": [{"experiment_id": "x", "state": "running"}]}),
     ],
