@@ -226,18 +226,7 @@ def test_smoke_is_outside_every_official_accounting_surface(tmp_path: Path, smok
     assert not hasattr(tool, "artifact_store")
     results = tmp_path / "results"
     assert not results.exists() or not any(results.iterdir())
-
-
-def test_a_failing_strategy_returns_the_exact_exception_text(tmp_path: Path, smoke_tool) -> None:
-    tool = smoke_tool(tmp_path, SUBSCRIPT_STRATEGY)
-    result = tool.invoke({"days": 2})
-
-    # The point of the tool: the Agent reads the real failure instead of a
-    # green hand-rolled script followed by a dead official backtest.
-    assert result.ok, "a failed rehearsal is a reportable result, not a tool error"
-    assert result.value["status"] == "failed"
-    assert "AccountSnapshot" in str(result.value["error"])
-    assert "not subscriptable" in str(result.value["error"])
+    assert json.dumps(value)
 
 
 def test_days_argument_is_bounded(tmp_path: Path, smoke_tool) -> None:
@@ -359,14 +348,6 @@ def test_smoke_backtest_is_registered_for_fold_sessions() -> None:
     assert "Unofficial" in description
     assert "context.asof_dir/<domain>/ is a directory of parquet parts" in description
     assert "before a full-span validate" in description
-
-
-def test_result_json_is_not_left_behind_for_a_ledger_to_find(tmp_path: Path, smoke_tool) -> None:
-    tool = smoke_tool(tmp_path, WORKING_STRATEGY)
-    tool.invoke({"days": 2})
-    leftovers = list((tmp_path / "results").rglob("result.json"))
-    assert leftovers == [], f"smoke run left {leftovers} behind"
-    assert json.dumps(tool.invoke({"days": 2}).value)  # strict-JSON serialisable
 
 
 def test_start_probes_a_later_window_inside_the_research_period(tmp_path: Path, smoke_tool) -> None:
@@ -541,9 +522,13 @@ def test_a_candidate_directory_is_smoked_by_its_path(tmp_path: Path, smoke_tool)
     assert (candidate / "README.md").read_text(encoding="utf-8") == TEMPLATE_README
     # The working copy was neither replayed nor touched; by default it is.
     assert (tmp_path / "output" / "main.py").read_text(encoding="utf-8") == SUBSCRIPT_STRATEGY
-    default = tool.invoke({"days": 1}).value
-    assert (default["status"], default["path"]) == ("failed", "output")
-    assert "not subscriptable" in str(default["error"])
+    # A failed rehearsal is a reportable result carrying the real exception
+    # text, not a tool error.
+    default = tool.invoke({"days": 1})
+    assert default.ok
+    assert (default.value["status"], default.value["path"]) == ("failed", "output")
+    assert "AccountSnapshot" in str(default.value["error"])
+    assert "not subscriptable" in str(default.value["error"])
     # The working copy named outright is the same thing as the default.
     assert tool.invoke({"days": 1, "path": "output"}).value["status"] == "failed"
     assert "laid out and checked like a validate candidate's" in SmokeBacktestTool.spec.description
