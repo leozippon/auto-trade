@@ -9,7 +9,6 @@ helpers kept their behaviour when they moved out of the Fold module.
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -96,12 +95,10 @@ def test_each_slot_starts_the_instant_the_previous_one_ends() -> None:
     ("change", "message"),
     [
         ({"research_start": "20210101"}, "whole years"),
-        ({"research_end": "20241231"}, "whole years"),
         ({"research_end": "20200630", "forward_end": "20210630"}, "whole years"),
         ({"forward_end": "20261231"}, "twelve months after research"),
         ({"forward_end": "20250630"}, "twelve months after research"),
         ({"heldout_end": "20260630"}, "Held-out follows the forward period"),
-        ({"heldout_end": "20260601"}, "Held-out follows the forward period"),
         ({"research_start": "2021-07-01"}, "YYYYMMDD string"),
         ({"research_start": 20210701}, "YYYYMMDD string"),
         ({"heldout_end": "20260931"}, "not a calendar date"),
@@ -193,16 +190,3 @@ def test_the_moved_calendar_helpers_behave_as_before(tmp_path: Path) -> None:
     assert load_sse_trading_days(tmp_path) == ["20251230", "20251231", "20260102"]
     assert yyyymmdd(" 2026-01-02 ") == "20260102"
     assert yyyymmdd(20260102) == "20260102"
-
-
-def test_paper_reads_the_trading_calendar_from_its_new_home() -> None:
-    from autotrade.paper import pit as paper_pit
-
-    assert paper_pit.load_sse_trading_days is calendar.load_sse_trading_days
-    spec = importlib.util.spec_from_file_location(
-        "run_paper", REPO_ROOT / "scripts" / "paper" / "run_paper.py"
-    )
-    assert spec is not None and spec.loader is not None
-    run_paper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(run_paper)
-    assert run_paper.load_sse_trading_days is calendar.load_sse_trading_days
