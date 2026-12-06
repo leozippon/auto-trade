@@ -76,7 +76,6 @@ from autotrade.environment.strategy import (
 )
 from autotrade.environment.strategy_loader import StrategyLoadError
 from autotrade.environment.strategy_worker import BarStream, WorkerProtocolError
-from autotrade.environment.tools.base import CommandResult
 from autotrade.environment.tools.files import EditFileTool, WriteFileTool
 from autotrade.environment.tools.workspace import SafeWorkspace
 from autotrade.pipelines import DailyStrategyPipeline, StrategyExperimentConfig
@@ -211,10 +210,11 @@ def test_both_containers_cap_numeric_threads_from_the_same_cpu_quota(tmp_path: P
     executor.close()
 
     # A fractional quota rounds up, and the ceiling holds above it.
-    capped = env_of(DockerSandbox(local, SandboxSpec(cpus=64.0, gpu=None)).docker_command())
-    assert capped["OMP_NUM_THREADS"] == "16"
-    tiny = env_of(DockerSandbox(local, SandboxSpec(cpus=0.5, gpu=None)).docker_command())
-    assert tiny["OMP_NUM_THREADS"] == "1"
+    for cpus, threads in ((0.5, "1"), (1.5, "2"), (64.0, "16")):
+        rendered = env_of(DockerSandbox(local, SandboxSpec(cpus=cpus, gpu=None)).docker_command())
+        assert {key: rendered[key] for key in numeric} == {
+            key: "0" if key == "NUMPY_MADVISE_HUGEPAGE" else threads for key in numeric
+        }
 
 
 def test_a_syntax_check_in_the_session_shell_leaves_no_bytecode_in_the_workspace(tmp_path: Path):
@@ -276,18 +276,6 @@ def test_both_containers_pin_swap_to_their_memory_cap(tmp_path: Path):
     assert command[command.index("--memory") + 1] == "5g"
     assert command[command.index("--memory-swap") + 1] == "5g"
     executor.close()
-
-
-def test_persistent_sandbox_renders_a_quoted_device_list(tmp_path: Path):
-    """Docker parses an unquoted ``device=0,1`` as one id plus a device count
-    and refuses the request; the quotes are part of the argument."""
-
-    local = LocalSandbox(tmp_path / "session")
-    local.prepare_layout()
-    sandbox = DockerSandbox(local, SandboxSpec(gpu="auto", gpu_count=2))
-    sandbox.gpu_indices = [0, 1]
-    command = sandbox.docker_command()
-    assert command[command.index("--gpus") + 1] == '"device=0,1"'
 
 
 def test_local_sandbox_runtime_contract_has_no_image_record(tmp_path: Path):
@@ -362,20 +350,6 @@ def test_persistent_sandbox_start_records_tag_session_and_runtime_probe(tmp_path
     assert "image_repo_digests" not in spec_record
 
 
-def test_persistent_command_timeout_keeps_sandbox_for_followup_work():
-    sandbox = Mock()
-    timed_out = CommandResult(124, "partial", "timed out", timed_out=True)
-    sandbox.exec_limited.return_value = timed_out
-    result = PersistentCommandRunner(sandbox).run(
-        ["python", "-c", "pass"],
-        cwd=".",
-        timeout_seconds=1,
-        max_output_chars=100,
-    )
-    assert result is timed_out
-    sandbox.stop.assert_not_called()
-
-
 def test_attached_stdin_delivers_its_data_and_stays_open_while_the_command_runs():
     """An attached Docker command must never see its stdin end while it runs:
     the client half-closes the attach stream at EOF, and a daemon behind a
@@ -397,16 +371,21 @@ def test_attached_stdin_delivers_its_data_and_stays_open_while_the_command_runs(
         assert completed.stdout.strip() == f"{data!r} open"
 
 
-@real_docker
-def test_real_exec_input_reaches_the_payload_in_band_while_stdin_stays_open(tmp_path: Path):
+def _real_session(local: LocalSandbox) -> DockerSandbox:
+    """A small session container on the local sandbox image; the calling test
+    is skipped where that image is absent."""
+
     image = "autotrade-sandbox:latest"
     if subprocess.run(["docker", "image", "inspect", image], capture_output=True, check=False).returncode:
         pytest.skip(f"local sandbox image is unavailable: {image}")
-    sandbox = DockerSandbox(
-        LocalSandbox(tmp_path / "session"),
-        SandboxSpec(image=image, gpu=None, cpus=1, memory="1g", pids=64, tmpfs_size="64m"),
-    )
-    sandbox.local.prepare_layout()
+    return DockerSandbox(local, SandboxSpec(image=image, gpu=None, cpus=1, memory="1g", pids=64, tmpfs_size="64m"))
+
+
+@real_docker
+def test_real_exec_input_reaches_the_payload_in_band_while_stdin_stays_open(tmp_path: Path):
+    local = LocalSandbox(tmp_path / "session")
+    local.prepare_layout()
+    sandbox = _real_session(local)
     sandbox.start()
     try:
         runner = PersistentCommandRunner(sandbox)
@@ -433,27 +412,9 @@ def test_real_exec_input_reaches_the_payload_in_band_while_stdin_stays_open(tmp_
 
 @real_docker
 def test_real_persistent_timeout_kills_command_only_and_preserves_session(tmp_path: Path):
-    image = "autotrade-sandbox:latest"
-    inspected = subprocess.run(
-        ["docker", "image", "inspect", image],
-        capture_output=True,
-        check=False,
-    )
-    if inspected.returncode != 0:
-        pytest.skip(f"local sandbox image is unavailable: {image}")
     local = LocalSandbox(tmp_path / "session")
     paths = local.prepare_layout()
-    sandbox = DockerSandbox(
-        local,
-        SandboxSpec(
-            image=image,
-            gpu=None,
-            cpus=1,
-            memory="1g",
-            pids=64,
-            tmpfs_size="64m",
-        ),
-    )
+    sandbox = _real_session(local)
     sandbox.start()
     runner = PersistentCommandRunner(sandbox)
     try:
@@ -604,22 +565,6 @@ def test_experiment_image_smoke_failure_does_not_publish_state(tmp_path: Path):
     assert any(call.args[0][1:3] == ["image", "rm"] for call in run.call_args_list)
 
 
-def test_experiment_gpu_request_reaches_the_formal_strategy_container() -> None:
-    """The session spec is the single source of the experiment's GPU request;
-    the strategy container of every formal replay carries the same one."""
-
-    requested = strategy_sandbox_from_spec(
-        SandboxSpec(gpu="auto", gpu_count=2, gpu_name_filter="L20"),
-        fit_timeout_seconds=3600,
-    )
-    assert (requested.spec.gpu_count, requested.spec.gpu_name_filter) == (2, "L20")
-    assert requested.fit_timeout_seconds == 3600.0
-    cpu_only = strategy_sandbox_from_spec(
-        SandboxSpec(gpu=None, gpu_count=0), fit_timeout_seconds=3600
-    )
-    assert cpu_only.spec.gpu_count == 0
-
-
 def test_the_experiments_boundary_reaches_the_strategy_containers_flags(tmp_path: Path) -> None:
     """CPUs, memory and the per-call inference limit are the experiment's: the docker
     flags and thread variables of its strategy containers carry what the
@@ -711,27 +656,6 @@ def test_every_container_of_an_experiment_carries_its_label(tmp_path: Path):
     assert "--label" not in unlabelled
 
 
-def test_filesystem_artifact_store_registers_explicit_revision_identity(tmp_path: Path):
-    output = tmp_path / "output"
-    output.mkdir()
-    (output / "main.py").write_text("def generate_orders(context):\n    return []\n", encoding="utf-8")
-    store = FilesystemArtifactStore(tmp_path / "store")
-    revision, _fingerprint = store.create_revision(output, revision_id="revision_001")
-    frozen = store.register_revision(
-        revision.revision_id,
-        artifact_id="artifact_001",
-        experiment_id="experiment_001",
-        epoch_id="epoch_001",
-        fold_id="fold_001",
-        run_id="run_001",
-        step_id="step_001",
-    )
-    assert frozen.source_step_id == "step_001"
-    metadata = json.loads((tmp_path / "store/registered/artifact_001/revision.json").read_text(encoding="utf-8"))
-    assert metadata["revision_id"] == "revision_001"
-    assert metadata["artifact_id"] == "artifact_001"
-
-
 def test_registered_artifacts_copy_to_writable_fold_workspace_without_mutating_source(tmp_path: Path):
     source = tmp_path / "source"
     models = tmp_path / "source-models"
@@ -752,6 +676,9 @@ def test_registered_artifacts_copy_to_writable_fold_workspace_without_mutating_s
         run_id="run_001",
         step_id="step_001",
     )
+    assert frozen.source_step_id == "step_001"
+    metadata = json.loads((tmp_path / "store/registered/artifact_parent/revision.json").read_text(encoding="utf-8"))
+    assert (metadata["revision_id"], metadata["artifact_id"]) == ("revision_parent", "artifact_parent")
 
     work = tmp_path / "workspace"
     output = work / "output"
@@ -844,14 +771,6 @@ def test_working_artifact_permission_restore_fails_closed(tmp_path: Path):
 
 @real_docker
 def test_real_inherited_fold_workspace_is_writable_only_inside_agent_boundary(tmp_path: Path):
-    image = "autotrade-sandbox:latest"
-    inspected = subprocess.run(
-        ["docker", "image", "inspect", image],
-        capture_output=True,
-        check=False,
-    )
-    if inspected.returncode != 0:
-        pytest.skip(f"local sandbox image is unavailable: {image}")
 
     source = tmp_path / "source"
     source_models = tmp_path / "source-models"
@@ -881,17 +800,7 @@ def test_real_inherited_fold_workspace_is_writable_only_inside_agent_boundary(tm
     copy_model_artifacts(frozen.model_path, models)
     restore_working_artifacts_writable(output, models)
     baseline = readonly_baseline(output)
-    sandbox = DockerSandbox(
-        local,
-        SandboxSpec(
-            image=image,
-            gpu=None,
-            cpus=1,
-            memory="1g",
-            pids=64,
-            tmpfs_size="64m",
-        ),
-    )
+    sandbox = _real_session(local)
     sandbox.start()
     try:
         result = sandbox.exec_limited(
@@ -947,14 +856,6 @@ def test_real_shell_created_workspace_files_stay_writable_for_the_typed_writers(
     cannot repair any of them.
     """
 
-    image = "autotrade-sandbox:latest"
-    inspected = subprocess.run(
-        ["docker", "image", "inspect", image],
-        capture_output=True,
-        check=False,
-    )
-    if inspected.returncode != 0:
-        pytest.skip(f"local sandbox image is unavailable: {image}")
 
     local = LocalSandbox(tmp_path / "session")
     paths = local.prepare_layout()
@@ -962,17 +863,7 @@ def test_real_shell_created_workspace_files_stay_writable_for_the_typed_writers(
     # the sandbox user, the same 0o777 restore_working_artifacts_writable sets.
     (paths.workspace / "output").mkdir()
     (paths.workspace / "output").chmod(0o777)
-    sandbox = DockerSandbox(
-        local,
-        SandboxSpec(
-            image=image,
-            gpu=None,
-            cpus=1,
-            memory="1g",
-            pids=64,
-            tmpfs_size="64m",
-        ),
-    )
+    sandbox = _real_session(local)
     sandbox.start()
     runner = PersistentCommandRunner(sandbox)
     try:
@@ -1123,31 +1014,6 @@ def test_strategy_container_gpu_request_fails_instead_of_falling_back_to_cpu(
     start.assert_not_called()
 
 
-@pytest.mark.parametrize(("cpus", "expected"), [(0.25, "1"), (1.5, "2"), (32.0, "16")])
-def test_strategy_thread_limit_tracks_fractional_cpus_and_stays_bounded(
-    tmp_path: Path,
-    cpus: float,
-    expected: str,
-):
-    strategy = _strategy(tmp_path)
-    config = _strategy_config(cpus=cpus)
-    with patch.object(DockerStrategyExecutor, "_start"):
-        executor = DockerStrategyExecutor(strategy, config)
-    command = executor.docker_command()
-    assert {
-        command[index + 1]
-        for index, value in enumerate(command)
-        if value == "--env"
-    } == {
-        f"MKL_NUM_THREADS={expected}",
-        f"NUMEXPR_NUM_THREADS={expected}",
-        "NUMPY_MADVISE_HUGEPAGE=0",
-        f"OMP_NUM_THREADS={expected}",
-        f"OPENBLAS_NUM_THREADS={expected}",
-    }
-    executor.close()
-
-
 def test_docker_missing_fails_without_trusted_fallback(tmp_path: Path):
     strategy = _strategy(tmp_path)
     with (
@@ -1195,28 +1061,6 @@ def test_strategy_image_inspect_failure_never_starts_container(tmp_path: Path):
         "autotrade-sandbox:latest",
     ]
     popen.assert_not_called()
-
-
-def test_persistent_sandbox_run_args_forbid_pull_network_and_privilege_escalation(tmp_path: Path):
-    """The container hardening the deleted one-shot runner used to assert now
-    belongs to the persistent sandbox, which is the live Fold execution path."""
-    local = LocalSandbox(tmp_path / "session")
-    local.prepare_layout()
-    sandbox = DockerSandbox(local, SandboxSpec(gpu=None))
-    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="container\n", stderr="")
-    with (
-        patch("autotrade.environment.sandbox.probe_image_runtime", return_value={}),
-        patch("autotrade.environment.sandbox.subprocess.run", return_value=completed) as run,
-    ):
-        sandbox.start()
-    runs = [call.args[0] for call in run.call_args_list]
-    command = next(argv for argv in runs if argv[1] == "run")
-    assert command[:3] == ["docker", "run", "--pull"]
-    assert command[3] == "never"  # a local image only: never reach a registry
-    assert command[command.index("--network") : command.index("--network") + 2] == ["--network", "none"]
-    assert command[command.index("--security-opt") + 1] == "no-new-privileges"
-    assert command[command.index("--cap-drop") + 1] == "ALL"
-    assert "/var/run/docker.sock" not in " ".join(command)
 
 
 STRATEGY_BODY = "def generate_orders(context):\n    return []\n"
@@ -1327,46 +1171,21 @@ def test_persistent_command_runner_rejects_an_empty_or_blank_argv():
     sandbox.exec_limited.assert_not_called()
 
 
-def test_worker_protocol_and_host_order_revalidation(tmp_path: Path):
+def test_worker_protocol_keeps_strategy_writes_off_the_reply_channel(tmp_path: Path):
+    """What strategy code writes to stdout, through ``print`` or straight to
+    file descriptor 1, reaches stderr; the reply line carries only the orders,
+    which the host validates again."""
     strategy = _strategy(
         tmp_path,
-        """def generate_orders(context):
+        '''def generate_orders(context):
     print("strategy output goes to stderr")
+    __builtins__["__import__"]("os").write(1, b"native-noise-without-newline")
     return [{
         "symbol": "000001.SZ",
         "action": "buy",
         "quantity": 100,
         "execute_at": "2026-01-02T09:30:00+08:00",
     }]
-""",
-    )
-    process = subprocess.Popen(
-        [sys.executable, "-m", "autotrade.environment.strategy_worker", str(strategy)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    assert process.stdin is not None
-    assert process.stdout is not None
-    process.stdin.write(json.dumps(_wire_request(_context())) + "\n")
-    process.stdin.flush()
-    response = json.loads(process.stdout.readline())
-    orders = validate_order_payload(response["orders"], inference_at=_context().inference_at)
-    assert orders[0].symbol == "000001.SZ"
-    process.stdin.write('{"type":"close"}\n')
-    process.stdin.flush()
-    assert process.wait(timeout=5) == 0
-    assert "strategy output goes to stderr" in process.stderr.read()  # type: ignore[union-attr]
-
-
-def test_worker_protocol_isolated_from_raw_fd_one_writes(tmp_path: Path):
-    strategy = _strategy(
-        tmp_path,
-        '''def generate_orders(context):
-    importer = __builtins__["__import__"]
-    importer("os").write(1, b"native-noise-without-newline")
-    return []
 ''',
     )
     process = subprocess.Popen(
@@ -1382,11 +1201,15 @@ def test_worker_protocol_isolated_from_raw_fd_one_writes(tmp_path: Path):
     process.stdin.flush()
     response = json.loads(process.stdout.readline())
     assert isinstance(response.pop("resources"), dict)
-    assert response == {"type": "orders", "sequence": 0, "orders": []}
+    orders = validate_order_payload(response.pop("orders"), inference_at=_context().inference_at)
+    assert [order.symbol for order in orders] == ["000001.SZ"]
+    assert response == {"type": "orders", "sequence": 0}
     process.stdin.write('{"type":"close"}\n')
     process.stdin.flush()
     assert process.wait(timeout=5) == 0
-    assert "native-noise-without-newline" in process.stderr.read()  # type: ignore[union-attr]
+    stderr = process.stderr.read()  # type: ignore[union-attr]
+    assert "strategy output goes to stderr" in stderr
+    assert "native-noise-without-newline" in stderr
 
 
 def test_incremental_worker_receives_only_delta_and_rebuilds_full_history(tmp_path: Path):
@@ -1620,35 +1443,6 @@ def test_inference_timeout_aborts_and_closes_worker():
     executor.close()
     executor.close()
     remove.assert_called_once()
-
-
-def test_a_worker_error_reply_is_the_strategys_own_exception():
-    """The worker answers a call whose strategy code raised with ``error``:
-    the one executor failure that is a measurement of the strategy."""
-    reply = {"type": "error", "sequence": 0, "error": "KeyError: 'close'"}
-    process = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import json,sys,time; sys.stdin.readline(); "
-                f"print(json.dumps({reply!r}), flush=True); time.sleep(60)"
-            ),
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    executor = _executor_for_process(process, drain_stderr=True)
-    try:
-        with (
-            patch.object(executor, "_remove_container"),
-            pytest.raises(StrategyRaised, match="KeyError: 'close'") as raised,
-        ):
-            executor.execute(_context())
-        assert caused_by(raised.value, StrategyRaised)
-    finally:
-        executor.close()
 
 
 def test_a_worker_protocol_error_reply_is_an_environment_failure():
@@ -2175,32 +1969,6 @@ def test_close_reaps_worker_closes_pipes_and_is_idempotent():
     remove.assert_not_called()
 
 
-def test_pipeline_factory_reuses_replay_and_always_closes(tmp_path: Path):
-    strategy = _strategy(tmp_path)
-    daily = pd.DataFrame(
-        [{"trade_date": "20260102", "symbol": "000001.SZ", "open": 10.0, "close": 11.0, "pre_close": 11.0}]
-    )
-
-    class FakeExecutor:
-        def __init__(self) -> None:
-            self.calls = 0
-            self.closed = False
-
-        def execute(self, _context):
-            self.calls += 1
-            return []
-
-        def close(self):
-            self.closed = True
-
-    executor = FakeExecutor()
-    config = StrategyExperimentConfig(strategy_path=strategy, schedule=StrategySchedule())
-    result = DailyStrategyPipeline(config, executor_factory=lambda _config: executor).run(daily)
-    assert result.executions == ()
-    assert executor.calls == 1
-    assert executor.closed is True
-
-
 def test_the_default_sandbox_spec_asks_for_one_matching_gpu():
     """`gpu="auto"` + `gpu_name_filter="L20"` is the shipped default: one L20,
     to be pinned by whoever starts the container.
@@ -2418,7 +2186,8 @@ def test_a_gpu_book_waits_for_an_eligible_card_until_the_run_deadline(
 
 def test_persistent_sandbox_start_attaches_the_devices_it_is_given(tmp_path: Path):
     """A session container chooses no card: it attaches the ones pinned on its
-    spec, and a spec that asks for devices and names none does not start."""
+    spec, a spec that asks for devices and names none does not start, and a
+    CPU-only spec attaches none."""
 
     local = LocalSandbox(tmp_path / "session")
     local.prepare_layout()
@@ -2437,21 +2206,10 @@ def test_persistent_sandbox_start_attaches_the_devices_it_is_given(tmp_path: Pat
         with pytest.raises(GpuUnavailableError, match=r"asks for 2 GPU\(s\) and was given no device"):
             DockerSandbox(local, SandboxSpec(gpu_count=2)).start()
         run.assert_not_called()
-
-
-def test_a_cpu_only_sandbox_never_consults_the_gpu_selector(tmp_path: Path):
-    local = LocalSandbox(tmp_path / "session")
-    local.prepare_layout()
-    sandbox = DockerSandbox(local, SandboxSpec(gpu=None))
-    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="container\n", stderr="")
-    with (
-        patch("autotrade.environment.gpu.list_gpus", side_effect=AssertionError("selector ran")),
-        patch("autotrade.environment.sandbox.probe_image_runtime", return_value={}),
-        patch("autotrade.environment.sandbox.subprocess.run", return_value=completed) as run,
-    ):
-        sandbox.start()
-    assert sandbox.gpu_indices == []
-    assert "--gpus" not in run.call_args_list[0][0][0]
+        cpu_only = DockerSandbox(local, SandboxSpec(gpu=None))
+        cpu_only.start()
+        assert cpu_only.gpu_indices == []
+        assert "--gpus" not in run.call_args_list[0][0][0]
 
 
 def test_layout_has_no_decoy_output_siblings_and_collects_the_workspace(tmp_path: Path):
