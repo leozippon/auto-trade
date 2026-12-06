@@ -26,7 +26,10 @@ plain excess, its annualised standard deviation its tracking error and their
 ratio its IR (``stats.plain_statistics``) -- and its residual reading, which
 :func:`pooled_reading` pools across registered strategies. The holder's readings
 are not regressed either: :func:`holder_readings` compounds the book, the benchmark
-and the random baseline as stored. The inputs are the daily series a
+and the random baseline as stored. How a book trades cancels in the active
+series, whose baseline copies its trades, so a validation batch also reads
+each book's own return against its control leg's (:func:`versus_control`).
+The inputs are the daily series a
 ``style_analysis.json`` sidecar stores, sliced by ``YYYYMMDD`` dates, so the
 forward and Held-out slices of one continuous replay are read from one
 sidecar.
@@ -164,9 +167,18 @@ def _regression_rows(
 
 
 class ExactFit(ValueError):
-    """The factor legs explain a series exactly: no residual to read. The
+    """A regression explains a series exactly: no residual to read. The
     series itself is degenerate -- a book that stayed in cash against an
-    empty random baseline -- rather than its data missing."""
+    empty random baseline, a candidate whose daily returns are its control
+    leg's -- rather than its data missing."""
+
+
+# A fit is exact when its residual standard deviation is within this fraction
+# of the series' own root mean square. On a series its legs explain, least
+# squares leaves rounding noise of about 1e-16 of the series, and the
+# intercept over that noise is not a statistic; any measured residual is
+# orders of magnitude above the bound.
+EXACT_FIT_TOLERANCE = 1e-9
 
 
 def residual_threshold(years: float, alpha: float) -> float:
@@ -185,40 +197,43 @@ def residual_threshold(years: float, alpha: float) -> float:
 
 
 def residual_statistics(
-    active: Sequence[float],
+    series: Sequence[float],
     legs: Mapping[str, Sequence[float]],
     *,
     alpha: float,
 ) -> dict[str, float]:
-    """The factor-residual reading of one daily series: the one statistic
+    """The residual reading of one daily series on its legs: the one statistic
     the validation record, every validation and every forward slice is read with.
 
-    ``active`` is the daily active series (the strategy's return minus its
+    ``series`` is the daily active series (the strategy's return minus its
     random-baseline composite, ``series: active``) and ``legs`` the factor
     legs over the same days by loading name (``style.FACTOR_SERIES``, or the
-    legs a stored series carries). OLS of the series on an intercept and the
-    legs (``style.factor_ols``) gives one beta per leg, under its name, and
-    the residuals;
+    legs a stored series carries); or a book's own daily return with a control
+    leg's as its one leg (:func:`versus_control`). OLS of the series on an
+    intercept and the legs (``style.factor_ols``) gives one beta per leg,
+    under its name, and the residuals;
     the residual information ratio is the intercept annualised over the
     residual standard deviation annualised, ``intercept × √244 / σ̂`` with σ̂
     on n minus the fitted coefficients degrees of freedom. ``years`` is
     days / 244 and ``threshold`` the :func:`residual_threshold` at ``alpha``
     for that length. ``ValueError`` on series of unequal length, fewer than
-    ``MIN_REGRESSION_DAYS`` days or collinear legs, and :class:`ExactFit` on
-    a series the legs explain exactly.
+    ``MIN_REGRESSION_DAYS`` days or a constant or collinear leg, and :class:`ExactFit` on
+    a series the legs explain exactly (``EXACT_FIT_TOLERANCE``).
     """
 
-    y = np.asarray(active, dtype=float)
+    y = np.asarray(series, dtype=float)
     columns = np.column_stack([np.asarray(leg, dtype=float) for leg in legs.values()])
     if columns.shape[0] != len(y):
         raise ValueError("the active series and the factor legs cover different days")
     days = len(y)
     if days < MIN_REGRESSION_DAYS:
-        raise ValueError(f"{days} day(s) carry every factor leg, fewer than {MIN_REGRESSION_DAYS}")
+        raise ValueError(
+            f"{days} day(s) carry every leg of the regression, fewer than {MIN_REGRESSION_DAYS}"
+        )
     coefficients, residual = factor_ols(y, columns)
     sigma = math.sqrt(float(residual @ residual) / (days - len(coefficients)))
-    if not sigma > 0:
-        raise ExactFit("the factor legs explain the series exactly: no residual to read")
+    if not sigma > EXACT_FIT_TOLERANCE * math.sqrt(float(y @ y) / days):
+        raise ExactFit("the regression explains the series exactly: no residual to read")
     scale = math.sqrt(TRADING_DAYS_PER_YEAR)
     years = days / TRADING_DAYS_PER_YEAR
     return {
@@ -295,6 +310,55 @@ def _reported_residual(
     except ValueError as exc:
         return {"unmeasured": str(exc)}
     return {**reading, **significance_flag(reading, plain_excess)}
+
+
+def versus_control(
+    analysis: Mapping[str, object], control: Mapping[str, object], *, alpha: float
+) -> dict[str, object]:
+    """One replay's book read against a control leg's over the same days: the
+    reading of how a strategy trades.
+
+    The random baseline copies a book's own filled trades, so the instants,
+    money, session, limit and costs of those trades cancel in the active
+    series. A control leg trades the same signal plainly, so the two
+    sidecars' ``strategy_daily`` -- each book's daily return after every
+    cost -- differ by how ``analysis``'s book trades. ``excess`` is the
+    annualised mean of their daily difference (``stats.plain_statistics``);
+    :func:`residual_statistics` of the book's series on the control's as its
+    one leg gives ``beta``, ``residual_excess``,
+    ``residual_information_ratio`` and the ``threshold`` for the days read,
+    and :func:`significance_flag` reads them with that excess. A constant
+    cash share is beta and leaves no residual; a saved cost or a better fill
+    leaves one, and timing only where it pays.
+
+    Nothing judges the reading, so one that cannot be taken says why under
+    ``unmeasured`` and carries no flag. Replays that cover different days
+    carry nothing else: a day read against nothing would read as an edge
+    (``stats.active_analysis`` refuses the same of a random baseline). Where
+    the regression cannot be read -- fewer than ``MIN_REGRESSION_DAYS`` days,
+    a control whose return never moves, a book the control explains exactly,
+    as one that trades as the control does -- the excess stands alone, and
+    under two days there is none.
+    """
+
+    book, plain = (series_pairs(sidecar.get("strategy_daily")) for sidecar in (analysis, control))
+    if [day for day, _value in book] != [day for day, _value in plain]:
+        return {"unmeasured": "the candidate and its control leg replayed different days"}
+    returns, leg = (np.asarray([value for _day, value in series]) for series in (book, plain))
+    excess = plain_statistics(returns - leg)["plain_excess"]
+    try:
+        reading: Mapping[str, object] = residual_statistics(returns, {"beta": leg}, alpha=alpha)
+    except ValueError as exc:
+        reading = {"unmeasured": str(exc)}
+    return {
+        **({} if excess is None else {"excess": excess}),
+        **{
+            key: reading[key]
+            for key in ("beta", "residual_excess", "residual_information_ratio", "threshold", "unmeasured")
+            if key in reading
+        },
+        **significance_flag(reading, excess),
+    }
 
 
 def null_p_value(residual_information_ratio: float, years: float) -> float:

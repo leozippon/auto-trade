@@ -39,6 +39,7 @@ from autotrade.pipelines.validation_record import (
     candidate_changes,
     step_entry,
 )
+from autotrade.pipelines.verdict import versus_control
 from tests.unit.support.pipeline_fixture import CannedBackend
 from tests.unit.support.validate_session_fixture import _Session, _strategy
 
@@ -371,6 +372,59 @@ def test_a_revealed_validation_changes_no_record_and_never_registers() -> None:
             null_control.invoke({"node_id": revealed})
         assert null_control.used == 0
         assert (ledger.read_bytes(), json.dumps(harness.backtest.tests), harness.backtest.test_horizon) == before
+
+
+def test_versus_control_reads_every_other_row_against_the_batchs_one_control_leg() -> None:
+    """A batch that names exactly one control leg reads every other completed
+    row against it, as ``verdict.versus_control`` reads the two replays'
+    sidecars: over the research years and, once a step is tested, over the
+    revealed steps, in ``revealed`` beside a full-span row and on a span
+    revealed row alike. The control's own row carries no block, and no row
+    does in a batch with no control leg, with two, or whose one control leg
+    failed. The control leg resubmitted unchanged is accepted in every batch:
+    its row names the earlier nodes of its bytes and the call counts once."""
+
+    with TemporaryDirectory() as tmp:
+        harness = _Harness(
+            Path(tmp), raise_for={"_ = 9": StrategyRaised("KeyError: 'close'")}, validates_per_step=4
+        )
+        for name, marker in (("a", "1"), ("b", "2"), ("plain", "3"), ("other", "4"), ("broken", "9")):
+            harness.session.candidate(name, _strategy(marker))
+
+        def call(*names: str, controls: tuple[str, ...] = (), span: str = "full") -> dict[str, dict[str, object]]:
+            value = harness.session.call(*names, span=span, controls=controls).value
+            return {row["name"]: row for row in value["candidates"]}
+
+        def block(book: int, control: int) -> dict[str, object]:
+            """What the batch just recorded reads of its candidate at place
+            ``book`` against the one at ``control``, off their sidecars."""
+
+            sidecars = [replay_and_analysis(step.validation.result_ref)[1] for step in harness.backtest.steps]
+            reading = versus_control(sidecars[book], sidecars[control], alpha=harness.backtest.rules.alpha)
+            return session_tools._rounded_row({"control": "plain", **reading})
+
+        rows = call("a", "plain", "b", controls=("plain",))
+        assert (rows["a"]["versus_control"], rows["b"]["versus_control"]) == (block(-3, -2), block(-1, -2))
+        assert list(rows["a"]["versus_control"]) == [
+            "control", "excess", "beta", "residual_excess", "residual_information_ratio", "threshold", "significant",
+        ]
+        assert "versus_control" not in rows["plain"]
+        for names, controls in (
+            (("a", "plain"), ()),
+            (("a", "plain", "other"), ("plain", "other")),
+            (("a", "broken"), ("broken",)),
+        ):
+            assert all("versus_control" not in row for row in call(*names, controls=controls).values()), controls
+        assert harness.backtest.validates_in_interval == 4
+
+        harness.test.invoke({"candidate": harness.node_of(rows["a"])})
+        full = call("a", "plain", controls=("plain",))
+        assert len(full["plain"]["same_bytes_as"]) == 3 and harness.backtest.validates_in_interval == 1
+        assert full["a"]["versus_control"] == rows["a"]["versus_control"]
+        revealed = call("a", "plain", controls=("plain",), span="revealed")
+        assert revealed["a"]["versus_control"] == block(-2, -1) != rows["a"]["versus_control"]
+        assert full["a"]["revealed"]["versus_control"] == revealed["a"]["versus_control"]
+        assert "versus_control" not in revealed["plain"] and "versus_control" not in full["plain"]["revealed"]
 
 
 def test_a_validate_call_counts_only_when_a_candidate_completes_its_replay() -> None:

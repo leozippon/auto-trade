@@ -1505,6 +1505,84 @@ def test_a_test_replays_the_nominated_revision_whatever_its_cost_stress_reads(
     assert research["registered"]["source_step_id"] == node["step_id"]
 
 
+def test_a_candidate_is_read_against_the_batchs_control_leg_through_the_real_replay(
+    tmp_path: Path, synthetic_provider
+) -> None:
+    """``versus_control`` through the real worker and the real PIT replay. The
+    session validates the working copy as the batch's control leg beside a
+    candidate that differs only in how it trades: the same name on the same
+    days with half the money. The candidate's row reads its book against the
+    control's, as the two nodes' own daily series give it, and the control's
+    row carries no such block. Holding half in cash is beta, not an edge:
+    the reading does not meet the bar."""
+
+    import numpy as np
+    import pandas as pd
+
+    from autotrade.environment.llm import ProviderResponse, ToolCall
+    from autotrade.environment.replay.stats import TRADING_DAYS_PER_YEAR
+    from autotrade.pipelines.verdict import residual_threshold
+
+    half = STRATEGY.replace("context.account.cash * 0.9", "context.account.cash * 0.45")
+    assert half != STRATEGY
+    batch = [
+        {"name": "plain", "hypothesis": "the signal traded plainly", "path": "output", "control": True},
+        {"name": "half_cash", "hypothesis": "half the money adds nothing but cash", "path": "candidates/half"},
+    ]
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=2)
+    options = load_worker_options(experiment, repo_root=repo)
+    pipeline = worker.build_experiment_pipeline(
+        options,
+        ledger=ExperimentLedger(options.experiment.ledger_path),
+        store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
+        llm=NominatingLLM(
+            [
+                ProviderResponse(
+                    tool_calls=(ToolCall("w", "write_file", {"path": "candidates/half/main.py", "content": half}),)
+                ),
+                ProviderResponse(tool_calls=(ToolCall("valid", "validate", {"candidates": batch}),)),
+            ]
+        ),
+        command_runner_factory=lambda _workspace: NoShellRunner(),
+    ).pipeline
+    research = pipeline.run_research_session()
+
+    events = [
+        json.loads(line)
+        for line in Path(research["agent_trace_ref"]).read_text(encoding="utf-8").splitlines()
+    ]
+    [validated] = [
+        event["result"] for event in events if event["event_type"] == "tool_call" and event["tool"] == "validate"
+    ]
+    plain, candidate = validated["value"]["candidates"]
+    assert (plain["name"], plain["control"], candidate["name"]) == ("plain", True, "half_cash")
+    assert "versus_control" not in plain
+    reading = candidate["versus_control"]
+    assert set(reading) == {
+        "control", "excess", "beta", "residual_excess", "residual_information_ratio", "threshold", "significant",
+    }
+    assert reading["control"] == "plain"
+    # The session's own check: each node's daily account return, beside its record.
+    control, book = (
+        pd.read_csv(options.experiment_dir / "steps" / Path(row["result_ref"]).parent / "active_daily.csv")[
+            "strategy_return"
+        ].to_numpy()
+        for row in (plain, candidate)
+    )
+    slope, intercept = np.polyfit(control, book, 1)
+    assert reading["excess"] == pytest.approx((book - control).mean() * TRADING_DAYS_PER_YEAR, abs=1e-6)
+    assert reading["beta"] == pytest.approx(slope, abs=1e-6)
+    assert reading["residual_excess"] == pytest.approx(intercept * TRADING_DAYS_PER_YEAR, abs=1e-6)
+    # Its threshold is the level for every day of the span, which both books replayed.
+    assert len(book) == validated["value"]["span"]["days"]
+    assert reading["threshold"] == pytest.approx(
+        residual_threshold(len(book) / TRADING_DAYS_PER_YEAR, options.experiment.acceptance.alpha), abs=1e-6
+    )
+    assert 0.4 < reading["beta"] < 0.6
+    assert plain["book"]["return"] > candidate["book"]["return"] > 0
+    assert reading["excess"] < 0 and reading["significant"] is False
+
+
 def test_no_container_mount_reaches_the_experiments_host_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

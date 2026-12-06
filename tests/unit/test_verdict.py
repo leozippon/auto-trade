@@ -247,6 +247,88 @@ def test_the_residual_statistic_recovers_a_known_alpha_and_betas():
         verdict.residual_statistics(active[:5], legs(slice(5)), alpha=0.05)
 
 
+def test_a_series_its_legs_explain_to_rounding_has_no_residual_to_read():
+    """A fit that leaves only rounding noise is exact, and the intercept over
+    that noise is not a statistic: a series that is its leg, a fixed share of
+    it or the leg plus a constant reads as :class:`verdict.ExactFit`, as the
+    all-cash series does. Noise a millionth of the series is still a residual."""
+
+    rng = np.random.default_rng(3)
+    leg = rng.normal(0.0004, 0.012, TRADING_DAYS_PER_YEAR)
+    for series in (leg, 0.9 * leg, leg + 0.0002, np.zeros(len(leg))):
+        with pytest.raises(verdict.ExactFit, match="no residual to read"):
+            verdict.residual_statistics(series, {"beta": leg}, alpha=0.05)
+    noise = rng.normal(0.0, 1e-8, len(leg))
+    reading = verdict.residual_statistics(leg + noise, {"beta": leg}, alpha=0.05)
+    assert reading["beta"] == pytest.approx(1.0, abs=1e-4)
+    assert reading["residual_tracking_error"] == pytest.approx(1e-8 * SCALE, rel=0.2)
+
+
+def test_versus_control_credits_what_trading_adds_and_not_a_cash_share():
+    """A book read against a control leg that trades the same signal plainly
+    (``verdict.versus_control``). A constant share of the control held in cash
+    is beta: it leaves no residual and never meets the bar, whichever way its
+    excess points. A fixed gain a day on a beta near one -- a saved cost, a
+    better fill -- is all residual and meets it. A book that trades as its
+    control does has no residual to read, a span too short for the regression
+    or a control whose return never moves keeps its excess alone, and replays
+    over different days read nothing."""
+
+    def book(returns, days=FORWARD_DAYS):
+        return {"strategy_daily": [[day, float(value)] for day, value in zip(days, returns)]}
+
+    rng = np.random.default_rng(17)
+    count = len(FORWARD_DAYS)
+    # A control that earned 0.06 % a day over the span.
+    control = rng.normal(0.0, 0.012, count)
+    control += 0.0006 - control.mean()
+    design = np.column_stack([np.ones(count), control])
+    # Noise orthogonal to the design: the fit returns the coefficients exactly.
+    noise = rng.normal(0.0, 0.001, count)
+    noise -= design @ np.linalg.lstsq(design, noise, rcond=None)[0]
+    sigma = math.sqrt(float(noise @ noise) / (count - 2))
+    threshold = verdict.residual_threshold(count / TRADING_DAYS_PER_YEAR, 0.05)
+
+    cash = verdict.versus_control(book(0.7 * control + noise), book(control), alpha=0.05)
+    assert list(cash) == ["excess", "beta", "residual_excess", "residual_information_ratio", "threshold", "significant"]
+    assert cash["beta"] == pytest.approx(0.7, abs=1e-9)
+    assert abs(cash["residual_excess"]) < 1e-9 and abs(cash["residual_information_ratio"]) < 1e-6
+    assert cash["excess"] == pytest.approx(-0.3 * 0.0006 * TRADING_DAYS_PER_YEAR)
+    assert cash["significant"] is False
+    # Against a control that lost money the cash share's excess is positive,
+    # and its residual still nothing.
+    falling = control - 0.002
+    spared = verdict.versus_control(book(0.7 * falling + noise), book(falling), alpha=0.05)
+    assert spared["excess"] > 0.1 and abs(spared["residual_information_ratio"]) < 1e-6
+    assert spared["significant"] is False
+
+    gain = verdict.versus_control(book(0.98 * control + 0.0004 + noise), book(control), alpha=0.05)
+    assert gain["beta"] == pytest.approx(0.98, abs=1e-9)
+    assert gain["residual_excess"] == pytest.approx(0.0004 * TRADING_DAYS_PER_YEAR, abs=1e-9)
+    assert gain["residual_information_ratio"] == pytest.approx(0.0004 * SCALE / sigma, rel=1e-9)
+    assert gain["threshold"] == pytest.approx(threshold) and gain["residual_information_ratio"] > threshold
+    assert gain["excess"] == pytest.approx((0.0004 - 0.02 * 0.0006) * TRADING_DAYS_PER_YEAR)
+    assert gain["significant"] is True
+
+    assert verdict.versus_control(book(control), book(control), alpha=0.05) == {
+        "excess": 0.0,
+        "unmeasured": "the regression explains the series exactly: no residual to read",
+    }
+    short = verdict.versus_control(book(control[:5] + 0.0004), book(control[:5]), alpha=0.05)
+    assert short == {
+        "excess": pytest.approx(0.0004 * TRADING_DAYS_PER_YEAR),
+        "unmeasured": "5 day(s) carry every leg of the regression, fewer than 8",
+    }
+    # A control that stayed in cash.
+    assert verdict.versus_control(book(control), book(np.zeros(len(control))), alpha=0.05) == {
+        "excess": pytest.approx(0.0006 * TRADING_DAYS_PER_YEAR),
+        "unmeasured": "a leg of the regression is constant or collinear with the others over the span",
+    }
+    assert verdict.versus_control(book(control[1:], FORWARD_DAYS[1:]), book(control), alpha=0.05) == {
+        "unmeasured": "the candidate and its control leg replayed different days"
+    }
+
+
 def test_a_pure_low_turnover_tilt_reads_no_residual_on_the_turnover_leg():
     """A book that only leans to low-turnover names earns the leg's premium
     times its loading: on the other three legs alone that premium is all
@@ -300,7 +382,7 @@ def test_a_pure_low_turnover_tilt_reads_no_residual_on_the_turnover_leg():
     ] == pytest.approx(0.5, abs=1e-12)
     # A sidecar written since carries the series even where the leg could not
     # be built, and is then unmeasured rather than read on three legs.
-    with pytest.raises(ValueError, match="carry every factor leg"):
+    with pytest.raises(ValueError, match="carry every leg of the regression"):
         verdict.residual_reading({**stored, "turnover_factor_daily": []}, alpha=0.05)
     with pytest.raises(ValueError, match="alpha"):
         verdict.residual_threshold(5.0, 0.0)
@@ -799,7 +881,7 @@ def test_a_reading_meets_the_bar_only_at_its_threshold_with_a_positive_plain_exc
     # A residual above its threshold beside a book that lost to its random baseline.
     assert flag(above, -0.10) == flag(above, 0.0) == flag(at, 0.0) == {"significant": False}
     assert flag(below, 0.04) == {"significant": False}
-    unmeasured = {"unmeasured": "59 day(s) carry every factor leg, fewer than 60"}
+    unmeasured = {"unmeasured": "59 day(s) carry every leg of the regression, fewer than 60"}
     assert flag(unmeasured, 0.04) == flag(unmeasured, None) == {}
     for reading, excess in (
         (above, None),

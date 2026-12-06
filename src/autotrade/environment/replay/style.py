@@ -412,7 +412,7 @@ def factor_ols(y: np.ndarray, legs: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     """OLS of the daily series ``y`` on an intercept and the ``legs`` columns
     (:data:`FACTOR_SERIES`, or the legs a stored series carries): the
     coefficients ``[intercept, *betas]`` and the residuals. ``ValueError``
-    when the legs are collinear over the days.
+    when a leg is constant or collinear with the others over the days.
 
     The one fit every factor reading runs: the sidecar's own
     ``factor_regression`` block and every verdict statistic
@@ -422,7 +422,7 @@ def factor_ols(y: np.ndarray, legs: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     design = np.column_stack([np.ones(len(y)), legs])
     coefficients, _residual, rank, _singular = np.linalg.lstsq(design, y, rcond=None)
     if rank < design.shape[1]:
-        raise ValueError("the factor legs are collinear over the span")
+        raise ValueError("a leg of the regression is constant or collinear with the others over the span")
     return coefficients, y - design @ coefficients
 
 
