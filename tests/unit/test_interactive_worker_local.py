@@ -930,12 +930,9 @@ def test_webui_persistent_create_uses_available_worker_entrypoint(
     assert "data_backend" not in params and "developer_mode" not in params
 
 
-#: (params.json key, offending value, worker error message). Every entry is a
-#: value the console create form once refused in the browser through a
-#: `params_schema` min/max attribute. Those open-only attributes were removed;
-#: the guard that actually protects the run lives in the worker, and this is
-#: where it is proved to still be there.
-_REMOVED_BROWSER_BOUNDS = (
+#: (params.json key, out-of-range value, worker error message): values the
+#: create form does not bound, which the worker refuses at startup.
+_OUT_OF_RANGE_PARAMS = (
     ("window_months", 0, "window_months must be a positive integer"),
     ("daily_window_months", 0, "daily_window_months must be a positive integer"),
     (
@@ -988,18 +985,14 @@ _REMOVED_BROWSER_BOUNDS = (
 )
 
 
-def test_the_worker_rejects_every_value_the_create_form_no_longer_bounds(
+def test_the_worker_refuses_every_out_of_range_parameter_at_startup(
     tmp_path: Path,
     monkeypatch,
     subtests,
 ):
-    """The browser is an affordance; the worker is the guard.
-
-    `params_schema` no longer carries min/max attributes for these keys, so a
-    value typed past the form (or posted straight to the API) reaches
-    `params.json`. It must then fail fast and explicitly at worker startup
-    rather than configuring a nonsense run.
-    """
+    """The worker is the guard: a value posted straight to the API reaches
+    `params.json`, and the worker fails fast and explicitly at startup rather
+    than configuring a nonsense run."""
     repo, experiment = make_experiment(tmp_path)
     monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
     path = experiment / "hitl/params.json"
@@ -1007,7 +1000,7 @@ def test_the_worker_rejects_every_value_the_create_form_no_longer_bounds(
     # Without this the probes below would prove nothing: a fixture that cannot
     # load makes every rejection look like a guard.
     load_worker_options(experiment, repo_root=repo)
-    for key, value, message in _REMOVED_BROWSER_BOUNDS:
+    for key, value, message in _OUT_OF_RANGE_PARAMS:
         with subtests.test(key=key, value=value):
             path.write_text(json.dumps({**baseline, key: value}), encoding="utf-8")
             with pytest.raises(ValueError, match=re.escape(message)):
