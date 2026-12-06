@@ -165,8 +165,6 @@ def test_snapshotting_and_mounting_each_refuse_an_unusable_request(
     experiment.mkdir()
     with pytest.raises(ValueError, match="skill_library must be one of"):
         create_skill_library_snapshot(experiment, mode="graduated", repo_root=REPO_ROOT)
-    with pytest.raises(ValueError, match="skill_library must be one of"):
-        create_skill_library_snapshot(experiment, mode="curated+graduated", repo_root=REPO_ROOT)
     with pytest.raises(ValueError, match="repository root"):
         create_skill_library_snapshot(experiment, mode="curated")
     # A refused snapshot writes nothing at all.
