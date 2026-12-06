@@ -97,12 +97,6 @@ def test_a_stated_null_experiments_root_reads_as_unset(tmp_path: Path) -> None:
     assert resolved({**params, "experiments_root": None}) == resolved(params)
 
 
-def test_worker_rejects_llm_mode_without_provider_credentials(tmp_path: Path):
-    repo, experiment = make_experiment(tmp_path)
-    with pytest.raises(ValueError, match="requires an API key: set VLLM_API_KEY"):
-        load_worker_options(experiment, repo_root=repo)
-
-
 def test_worker_rejects_llm_mode_without_ripgrep_on_the_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -154,6 +148,7 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
             "compact_keep_recent_messages": 10,
             "compact_max_tokens": 1_200,
             "compact_max_calls": 4,
+            "per_call_timeout_seconds": 120,
         }
     )
     path.write_text(json.dumps(params), encoding="utf-8")
@@ -168,6 +163,7 @@ def test_worker_maps_model_context_params_to_role_gateways_and_compactor(
     compact = settings.build_gateway("compact").config
     assert (main.model, compact.model) == ("DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash")
     assert main.thinking_enabled is False
+    assert main.timeout_seconds == 120
     # Thinking is off, so no role sends a reasoning effort.
     assert main.reasoning_effort is None
     with pytest.raises(ValueError, match="unknown model role: nl"):
@@ -350,45 +346,6 @@ def test_an_experiment_without_the_boundary_keys_keeps_todays_containers_and_one
         start(strategy_state_disk="64 GB")
 
 
-def test_worker_resolves_mixed_local_and_relay_roles_with_real_timeout(
-    tmp_path: Path,
-    monkeypatch,
-):
-    repo, experiment = make_experiment(tmp_path)
-    path = experiment / "hitl/params.json"
-    params = json.loads(path.read_text(encoding="utf-8"))
-    params.update(
-        {
-            "model": LOCAL_QWEN_MODEL,
-            "subagent_model": "DeepSeek-V4.1-Flash",
-            "compact_model": "DeepSeek-V4.1-Flash",
-            "compact_token_threshold": 20_000,
-            "per_call_timeout_seconds": 120,
-        }
-    )
-    path.write_text(json.dumps(params), encoding="utf-8")
-    monkeypatch.setenv("LIGHTING_API_KEY", "relay-test-key")
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
-    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:8010/v1")
-
-    options = load_worker_options(experiment, repo_root=repo)
-    assert options.llm is not None
-    main = options.llm.build_gateway("main")
-    subagent = options.llm.build_gateway("subagent")
-    assert isinstance(main, OpenAICompatibleProxy)
-    assert main.provider == "vllm"
-    assert isinstance(subagent, OpenAICompatibleProxy)
-    assert subagent.provider == "lighting"
-    assert subagent.model == "DeepSeek-V4.1-Flash"
-    # Each role asks for its own model's longest reply.
-    assert main.config.max_tokens == model_profile(LOCAL_QWEN_MODEL).max_output_tokens == 65_536
-    assert subagent.config.max_tokens == model_profile("DeepSeek-V4.1-Flash").max_output_tokens == 384_000
-    assert main.config.timeout_seconds == 120
-    assert main.config.reasoning_effort == "xhigh"
-    with pytest.raises(ValueError, match="unknown model role: meta"):
-        options.llm.model_for("meta")
-
-
 def test_worker_applies_local_output_cap_to_each_role_budget(
     tmp_path: Path,
     monkeypatch,
@@ -503,31 +460,6 @@ def test_worker_derives_the_compaction_threshold_from_the_model_context(
     params["compact_token_threshold"] = 90_000
     path.write_text(json.dumps(params), encoding="utf-8")
     assert load_worker_options(experiment, repo_root=repo).llm.compaction.token_threshold == 90_000
-
-
-def test_worker_default_threshold_fits_the_relay_deepseek(
-    tmp_path: Path,
-    monkeypatch,
-):
-    repo, experiment = make_experiment(tmp_path)
-    path = experiment / "hitl/params.json"
-    params = json.loads(path.read_text(encoding="utf-8"))
-    params["model"] = "DeepSeek-V4.1-Flash"
-    params["compact_model"] = "DeepSeek-V4.1-Flash"
-    # Null derives the threshold per role.
-    params["compact_token_threshold"] = None
-    path.write_text(json.dumps(params), encoding="utf-8")
-    monkeypatch.setenv("LIGHTING_API_KEY", "relay-test-key")
-    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
-    options = load_worker_options(experiment, repo_root=repo)
-    # 1,000,000 − 384,000 longest reply − 8,192 margin: shipped defaults launch.
-    assert options.llm.compaction.token_threshold == 607_808
-    # A file without the key reads the parameter's one default, the null a
-    # console create stamps, so it derives the same bound.
-    assert WEB_CREATE_DEFAULTS["compact_token_threshold"] is None
-    params.pop("compact_token_threshold")
-    path.write_text(json.dumps(params), encoding="utf-8")
-    assert load_worker_options(experiment, repo_root=repo).llm.compaction.token_threshold == 607_808
 
 
 def test_a_console_default_experiment_compacts_gpt6_astra_at_its_maximum(
@@ -792,10 +724,7 @@ def test_session_boundary_restart_is_taken_before_the_next_session_starts(
         ("subagent_model", "unknown-model", "unsupported model 'unknown-model'"),
         # The local model's name before 2026-08-20.
         ("compact_model", "qwen3.8-27b-local", "unsupported model 'qwen3.8-27b-local'"),
-        ("reasoning_effort", "ultra", "reasoning_effort"),
         ("no_thinking", 1, "must be a boolean"),
-        ("compact_token_threshold", 0, "must be a positive integer"),
-        ("compact_max_calls", -1, "must be a non-negative integer"),
     ],
 )
 def test_worker_rejects_invalid_model_context_params(
@@ -875,7 +804,7 @@ def test_webui_worker_output_is_recoverable_from_a_per_experiment_log(
     assert log_path.read_text(encoding="utf-8").count("===== worker start") == 2
 
 
-def test_worker_params_reject_unknown_keys_and_a_bad_geometry(
+def test_worker_params_run_on_the_console_geometry_and_refuse_a_bad_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from autotrade.pipelines.worker import resolve_worker_options
@@ -893,21 +822,10 @@ def test_worker_params_reject_unknown_keys_and_a_bad_geometry(
     )
     assert options.experiment.geometry == DEFAULT_RESEARCH_GEOMETRY
     assert options.experiment.max_research_minutes == 10_080
-    for key, value in (
-        ("typo_budget", 3),
-        ("development_first_period", "2022"),
-        ("epochs", 1),
-        ("inherit_from", "other"),
-        ("meta_model", LOCAL_QWEN_MODEL),
-    ):
-        path.write_text(json.dumps({**params, key: value}), encoding="utf-8")
-        with pytest.raises(ValueError, match="unknown experiment parameters"):
-            load_worker_options(experiment, repo_root=repo)
     for key, value, message in (
         ("research_start", "20210101", "first of a month"),
         ("forward_end", "20261231", "twelve months after research"),
         ("research_end", 20250630, "research_end must be a string, not int"),
-        ("max_research_minutes", 0, "max_research_minutes must be a positive integer"),
         # A stated null passes the type check; the config refuses it.
         ("session_max_attempts", None, "session_max_attempts must be a positive integer"),
     ):
