@@ -65,9 +65,10 @@ class StepTreeTest(unittest.TestCase):
                     **NODE,
                 )
 
-    def test_run_id_prevents_rerun_node_collisions(self):
+    def test_run_and_epoch_ids_prevent_node_collisions(self):
         # result_name restarts at valid_000 in every run; a fold re-executed
-        # (rerun_fold / post-rollback) must not collide with its earlier run.
+        # (rerun_fold / post-rollback) must not collide with its earlier run,
+        # nor the same run name with one of another epoch.
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             artifact = write_artifact(tmp / "artifact")
@@ -83,26 +84,10 @@ class StepTreeTest(unittest.TestCase):
             node2 = tree.record_step(artifact, run_id="run_y", **kwargs)
             self.assertNotEqual(node1, node2)
             self.assertEqual(node1, "epoch_001__session_ref_ab__run_x__valid_000")
+            node3 = tree.record_step(artifact, run_id="run_x", **{**kwargs, "epoch_id": "epoch_002"})
+            self.assertEqual(node3, "epoch_002__session_ref_ab__run_x__valid_000")
             with self.assertRaisesRegex(ValueError, "already exists"):
                 tree.record_step(artifact, run_id="run_y", **kwargs)
-
-    def test_epoch_id_prevents_cross_epoch_node_collisions(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            artifact = write_artifact(tmp / "artifact")
-            tree = StepTree(tmp / "steps")
-            kwargs = {
-                "session_ref": "session_ref_ab",
-                "run_id": "run_x",
-                "result_name": "valid_000",
-                "revision_id": new_revision_id("revision"),
-                "metrics": {},
-            }
-            node1 = tree.record_step(artifact, epoch_id="epoch_001", **kwargs)
-            node2 = tree.record_step(artifact, epoch_id="epoch_002", **kwargs)
-            self.assertNotEqual(node1, node2)
-            self.assertIn("epoch_001", node1)
-            self.assertIn("epoch_002", node2)
 
     def test_set_position_validates_node(self):
         with tempfile.TemporaryDirectory() as tmp:
