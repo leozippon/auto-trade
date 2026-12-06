@@ -369,13 +369,13 @@ def test_worker_applies_local_output_cap_to_each_role_budget(
     assert options.llm.compaction.max_response_tokens == 20_000
     local_limit = model_profile(LOCAL_QWEN_MODEL).max_output_tokens
     assert options.llm.max_tokens_for("main") == local_limit
-    assert options.llm.max_tokens_for("subagent", requested=1_200) == 1_200
-    assert options.llm.max_tokens_for("subagent", requested=20_000) == 20_000
-    # A request past the model's own maximum is held to it.
-    assert options.llm.max_tokens_for("subagent", requested=local_limit + 1) == local_limit
     for role in ("main", "subagent"):
         assert options.llm.build_gateway(role).config.max_tokens == local_limit
     assert options.llm.build_gateway("compact").config.max_tokens == 20_000
+    # A compaction reply asked past the model's own maximum is held to it.
+    path.write_text(json.dumps({**params, "compact_max_tokens": local_limit + 1}), encoding="utf-8")
+    capped = load_worker_options(experiment, repo_root=repo).llm
+    assert capped.build_gateway("compact").config.max_tokens == local_limit
 
 
 def test_every_catalog_model_asks_for_its_own_longest_reply_and_compacts_before_it(

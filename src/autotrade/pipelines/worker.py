@@ -137,38 +137,22 @@ class LLMWorkerSettings:
             raise ValueError(f"unknown model role: {role}")
         return models[role]
 
-    def max_tokens_for(
-        self,
-        role: str,
-        *,
-        model: str | None = None,
-        requested: int | None = None,
-    ) -> int:
+    def max_tokens_for(self, role: str) -> int:
         # A conversation role asks for its own model's maximum reply.
-        if requested is None and role == "compact":
-            requested = self.compaction.max_response_tokens
-        return effective_max_output_tokens(model or self.model_for(role), requested)
+        requested = self.compaction.max_response_tokens if role == "compact" else None
+        return effective_max_output_tokens(self.model_for(role), requested)
 
     def build_gateway(
-        self,
-        role: str = "main",
-        *,
-        model: str | None = None,
-        max_tokens: int | None = None,
-        require_credentials: bool = True,
+        self, role: str = "main", *, require_credentials: bool = True
     ) -> LLMProxy:
-        selected_model = model or self.model_for(role)
-        effective_max_tokens = self.max_tokens_for(
-            role, model=selected_model, requested=max_tokens
-        )
         return build_model_gateway(
-            selected_model,
+            self.model_for(role),
             env_file=self.env_file,
             timeout_seconds=self.timeout_seconds,
             # A failed compaction falls through to the emergency fit path by
             # design: it takes one attempt, never the wait for a provider.
             retry_transient=role != "compact",
-            max_tokens=effective_max_tokens,
+            max_tokens=self.max_tokens_for(role),
             thinking_enabled=self.thinking_enabled if role != "compact" else False,
             reasoning_effort=self.reasoning_effort_for(role),
             require_credentials=require_credentials,
