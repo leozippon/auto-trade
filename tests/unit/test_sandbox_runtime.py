@@ -1448,8 +1448,8 @@ def test_inference_timeout_aborts_and_closes_worker():
 def test_a_worker_protocol_error_reply_is_an_environment_failure():
     """The other half of the same wire: the worker answers a message it cannot
     speak to with ``protocol_error``. The host built that message, so the
-    failure measures the environment and the replay year is refunded instead
-    of being charged to a candidate whose code never ran."""
+    failure measures the environment, not a candidate whose code never
+    ran."""
     reply = {
         "type": "protocol_error",
         "sequence": 0,
