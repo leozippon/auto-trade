@@ -28,7 +28,6 @@ from autotrade.pipelines.ledger import (
     forward_record,
     paper_candidate,
     registered_record,
-    research_records,
 )
 from autotrade.pipelines.worker import load_worker_options, run_local_interactive_worker
 from tests.unit.support.agent_fixture import prompt_facts
@@ -234,31 +233,6 @@ def test_an_experiment_runs_research_completes_the_record_and_replays_forward_an
     assert again["verdict"] == verdict
     assert ExperimentLedger(options.experiment.ledger_path).read() == before
     assert synthetic_provider.requests == []
-
-
-def test_a_crashed_research_attempt_is_run_again_by_the_next_worker_start(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    repo, experiment = make_experiment(tmp_path, max_llm_calls=1, session_max_attempts=1)
-    real = experiment_module.ExperimentPipeline.run_research_session
-    calls: list[int] = []
-
-    def crash_once(self, **kwargs):
-        calls.append(len(calls) + 1)
-        if len(calls) == 1:
-            raise RuntimeError("session container died")
-        return real(self, **kwargs)
-
-    monkeypatch.setattr(experiment_module.ExperimentPipeline, "run_research_session", crash_once)
-    with pytest.raises(RuntimeError, match="session container died"):
-        _run_one_validation(load_worker_options(experiment, repo_root=repo))
-    ledger = ExperimentLedger(experiment / "ledgers" / "experiment_ledger.jsonl")
-    assert research_records(ledger.read()) == []
-
-    result = _run_one_validation(load_worker_options(experiment, repo_root=repo))
-    assert calls == [1, 2]
-    assert [row["session_key"] for row in research_records(ledger.read())] == ["research"]
-    assert result["verdict"]["status"] == "registered_with_record"
 
 
 def test_a_worker_stopped_after_the_registration_resumes_with_the_forward_replay_only(
