@@ -1025,8 +1025,6 @@ def test_a_completed_record_equals_the_record_of_successive_tests() -> None:
         for _step in range(steps.count):
             successive.append(harness.test.invoke({"candidate": node}).value)
         entries = [dict(row["entry"]) for row in harness.records()]
-        from autotrade.pipelines.experiment import replay_and_analysis
-
         revision = harness.backtest.artifact_store.revision(harness.backtest.steps[0].revision_id)
         whole = harness.evaluator.evaluate(harness.backtest.validation_request(revision, harness.backtest.request.validation))
         replay, analysis = replay_and_analysis(whole.result_ref)
