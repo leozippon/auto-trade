@@ -838,6 +838,30 @@ def test_a_torn_tail_ends_pagination_once_its_writer_is_gone(tmp_path: Path) -> 
     assert ended["blocks"][0]["text"] == marker
 
 
+def test_an_event_longer_than_the_page_is_skipped_by_size_and_paging_goes_on(
+    tmp_path: Path,
+) -> None:
+    """A page window holding no whole event cannot stall the reader: the
+    event is passed over as a marker naming its size and the next page starts
+    on the event after it."""
+
+    events = [
+        {"event_type": "llm_call", "content": "x" * 200},
+        {"event_type": "llm_call", "content": "after"},
+    ]
+    trace = _write_trace(tmp_path / "run.jsonl", events)
+    first = len(json.dumps(events[0]).encode()) + 1
+
+    page = traces.read_trace_page(trace, offset=0, max_bytes=16)
+    assert page == {
+        "events": [{"raw": f"<oversized event skipped: {first} bytes>"}],
+        "next_offset": first,
+        "eof": False,
+    }
+    rest = traces.read_trace_page(trace, offset=page["next_offset"], max_bytes=16 * 1024)
+    assert rest == {"events": events[1:], "next_offset": trace.stat().st_size, "eof": True}
+
+
 def test_a_dead_runs_torn_tail_ends_every_page_that_reaches_it(tmp_path: Path) -> None:
     """The replay loader re-reads from offset 0 with a growing window, so the
     torn tail must end the trace on whichever page reaches it, not only on a
