@@ -418,7 +418,7 @@ def _broker_replay_facts(manifest: Mapping[str, object]) -> dict[str, object]:
             "schedule": schedule,
             "decision_frequency": "day_month_quarter_or_year",
             "execution_time": "order_session_open_close_or_intraday_else_execute_at_exact",
-            "session_fills": "daily_bar_open_close_or_vwap_plus_slippage_intraday_limit_price_fills_once_day_low_or_high_reaches_it_locked_or_unreached_unfilled_same_day",
+            "session_fills": "daily_bar_open_close_or_vwap_plus_slippage_intraday_limit_price_fills_once_day_low_or_high_reaches_it_at_open_plus_slippage_capped_at_limit_if_open_meets_it_else_at_limit_locked_or_unreached_unfilled_same_day",
             "missing_exact_price": "reject",
         }
     )

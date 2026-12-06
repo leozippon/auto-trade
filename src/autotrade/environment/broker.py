@@ -706,10 +706,13 @@ class DailyBroker:
         its lower one, the adverse limit. An order without a session, or an
         open or close order, fills at ``base_price`` plus slippage unless that
         reaches the limit. An intraday order does not fill on a day locked at
-        the limit (high and low both on it). Otherwise, without a limit price
-        it fills at the day's average price plus slippage, held at the limit
-        the day traded inside of; with one it fills at ``base_price`` without
-        slippage once the day's low (buy) or high (sale) reaches its limit.
+        the limit (high and low both on it). Otherwise it fills at
+        ``base_price`` plus slippage, held at the limit the day traded inside
+        of; a day limit order fills only once the day's low (buy) or high
+        (sale) reaches its own limit, and is held at that limit too. So an open
+        that already meets the limit fills at the open plus slippage, never
+        beyond the limit, and a limit reached later in the day fills at the
+        limit.
         """
 
         buy = order.action == "buy"
@@ -726,15 +729,17 @@ class DailyBroker:
             return None, "missing_execution_price"
         if abs(high - limit) < QUOTE_HALF_TICK and abs(low - limit) < QUOTE_HALF_TICK:
             return None, "unfilled_locked"
-        if order.limit_price is None:
-            price = self.profile.fill_price(base_price, action=order.action)
-            return (min(price, limit) if buy else max(price, limit)), None
-        reached = (
-            low <= order.limit_price + QUOTE_HALF_TICK
-            if buy
-            else high >= order.limit_price - QUOTE_HALF_TICK
-        )
-        return (base_price, None) if reached else (None, "unfilled_limit")
+        if order.limit_price is not None:
+            reached = (
+                low <= order.limit_price + QUOTE_HALF_TICK
+                if buy
+                else high >= order.limit_price - QUOTE_HALF_TICK
+            )
+            if not reached:
+                return None, "unfilled_limit"
+            limit = min(limit, order.limit_price) if buy else max(limit, order.limit_price)
+        price = self.profile.fill_price(base_price, action=order.action)
+        return (min(price, limit) if buy else max(price, limit)), None
 
     def _reject_reason(
         self,
@@ -832,9 +837,8 @@ def session_price(order: StrategyOrder, bar: Mapping[str, object]) -> float | No
     ``open`` and ``close`` meet the day's auction prices. ``intraday`` meets
     the day's volume-weighted average price, ``amount / vol`` (CNY over shares
     in the normalized bar). With a ``limit_price`` it is a day limit order,
-    which, if it trades, trades at the better of the open and its limit: a buy
-    at the lower, a sale at the higher, so an open that gaps through the limit
-    fills at the open.
+    which meets the open when the open already meets its limit and the limit
+    otherwise: a buy the lower of the two, a sale the higher.
     """
 
     if order.session in ("open", "close"):

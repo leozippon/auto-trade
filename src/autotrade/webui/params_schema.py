@@ -524,7 +524,7 @@ _FIELDS: list[dict[str, object]] = [
     {"key": "commission_bps", "group": "Broker 账户", "label": "佣金（bp）", "type": "float", "advanced": True,
      "help": "万一 = 1.0；受最低佣金 5 元/笔约束。"},
     {"key": "slippage_bps", "group": "Broker 账户", "label": "市价滑点（bp）", "type": "float", "advanced": True,
-     "help": "市价 taker 成交滑点；限价/竞价成交不计滑点。"},
+     "help": "方向性滑点，买入上浮、卖出下浮：开盘与收盘竞价、全天均价和指定分钟的成交都计；当日限价单在开盘价已满足限价时按开盘价计滑点、不超出限价，当日稍后才触及限价的按限价成交、不计滑点。"},
     # 运行控制
     {
         "key": "skill_library",
