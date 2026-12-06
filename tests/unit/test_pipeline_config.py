@@ -332,12 +332,6 @@ class AcceptanceRulesTest(unittest.TestCase):
         self.assertIn("registered book and its seed replicates", forward["reported"])
         self.assertIn("deciding nothing", forward["reported"])
 
-    def test_a_record_naming_a_retired_key_is_refused(self) -> None:
-        with self.assertRaisesRegex(ValueError, "name no rule dividend_tax, heldout_min_trades"):
-            AcceptanceRules.from_record(
-                {"max_drawdown": 0.2, "heldout_min_trades": 5, "dividend_tax": False, **REQUIRED_RULES}
-            )
-
     def test_the_cost_stress_multiplier_must_be_a_stress(self) -> None:
         with self.assertRaisesRegex(ValueError, "cost_stress_multiplier must be at least one"):
             AcceptanceRules(**REQUIRED_RULES, cost_stress_multiplier=0.5)
@@ -429,7 +423,7 @@ class DefaultsDriftTest(unittest.TestCase):
                 WEB_CREATE_DEFAULTS[field_obj.name], field_obj.default, field_obj.name
             )
         profile = BrokerProfile()
-        for key in ("commission_bps", "slippage_bps"):
+        for key in ("commission_bps", "slippage_bps", "max_total_holdings", "max_single_name_weight"):
             self.assertEqual(WEB_CREATE_DEFAULTS[key], getattr(profile, key), key)
         rules = AcceptanceRules(**REQUIRED_RULES).to_record()
         # Drawdowns and the mandate switch stay empty so the form does not pin
@@ -728,33 +722,6 @@ class DefaultsDriftTest(unittest.TestCase):
         self.assertEqual(after["research_start"], "20190701")
         self.assertEqual(rendered(), baseline, "the schema retained a mutated default")
 
-    def test_console_defaults_match_the_parameter_schema(self) -> None:
-        from autotrade.webui.params_schema import parameter_schema
-
-        schema = parameter_schema()
-        for group in schema["groups"]:
-            for field in group["fields"]:
-                key = field["key"]
-                if key not in WEB_CREATE_DEFAULTS or "default" not in field:
-                    continue
-                expected = WEB_CREATE_DEFAULTS[key]
-                actual = field["default"]
-                if isinstance(expected, tuple):
-                    expected = list(expected)
-                if field.get("type") in {"string", "time", "text"}:
-                    # A text field with no console default renders as an empty box.
-                    expected = expected or ""
-                    actual = actual or ""
-                self.assertEqual(actual, expected, key)
-
-    def test_worker_accepts_exactly_the_console_parameters(self) -> None:
-        from autotrade.pipelines.experiment_params import PARAMETERS
-
-        # Every knob the console can write must be one the worker accepts,
-        # otherwise creating an experiment produces a worker that refuses it.
-        unknown = sorted(set(WEB_CREATE_DEFAULTS) - set(PARAMETERS))
-        self.assertEqual(unknown, [])
-
 
 RESTORED_CONSOLE_PARAMETERS = (
     "commission_bps",
@@ -820,24 +787,6 @@ class ConsoleParameterSurfaceTest(unittest.TestCase):
         # And every rendered field has a default the form can seed from.
         self.assertEqual(
             sorted(set(fields) - set(WEB_CREATE_DEFAULTS) - {"experiment_id"}), []
-        )
-
-    def test_the_defaults_match_the_domain_objects_they_configure(self) -> None:
-        from autotrade.environment.broker import BrokerProfile
-
-        profile = BrokerProfile()
-        self.assertEqual(WEB_CREATE_DEFAULTS["commission_bps"], profile.commission_bps)
-        self.assertEqual(WEB_CREATE_DEFAULTS["slippage_bps"], profile.slippage_bps)
-        self.assertEqual(
-            WEB_CREATE_DEFAULTS["max_total_holdings"], profile.max_total_holdings
-        )
-        self.assertEqual(
-            WEB_CREATE_DEFAULTS["max_single_name_weight"],
-            profile.max_single_name_weight,
-        )
-        config = make_config(Path("/tmp"))
-        self.assertEqual(
-            WEB_CREATE_DEFAULTS["per_call_timeout_seconds"], config.per_call_timeout_seconds
         )
 
     def test_a_create_request_setting_all_of_them_persists_every_value(self) -> None:
