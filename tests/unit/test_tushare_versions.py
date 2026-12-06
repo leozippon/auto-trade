@@ -1,5 +1,6 @@
 """The versioned write path and the commit identity of a partition
-(data_sources/tushare/versions.py, io.py).
+(data_sources/tushare/versions.py, io.py), and the committed schedule's jobs
+and dataset registry.
 """
 
 import io
@@ -389,6 +390,11 @@ class UuidCommitIdentityTest(unittest.TestCase):
         self.assertEqual(meta["params"]["filters"][0]["opaque_marker"], "source-value")
         self.assertEqual(meta["source_context"]["opaque_marker"], "landing-value")
 
+
+class ScheduleRegistryTest(unittest.TestCase):
+    """The committed schedule's jobs and dataset registry
+    (configs/tushare_update_schedule.json)."""
+
     def test_schedule_retains_full_job_set(self) -> None:
         root = Path(__file__).resolve().parents[2]
         config = json.loads((root / "configs/tushare_update_schedule.json").read_text(encoding="utf-8"))
@@ -480,37 +486,24 @@ class UuidCommitIdentityTest(unittest.TestCase):
         )
         self.assertIn("intraday_by_date", cron_update.MUTATING_OPERATIONS)
 
-    def test_event_available_at_repair_runs_as_a_mutating_job(self) -> None:
+    def test_the_available_at_repairs_run_as_mutating_jobs(self) -> None:
         root = Path(__file__).resolve().parents[2]
         config = json.loads((root / "configs/tushare_update_schedule.json").read_text(encoding="utf-8"))
-        job = config["jobs"]["manual_event_available_at_repair"]
-        context = cron_update.RunContext(
-            config={"default_raw_dir": "raw"}, repo_root=Path("."), python="python",
-            job_name="manual_event_available_at_repair", job=job,
-            start_date="20200101", end_date="20260930", timezone_name="Asia/Shanghai",
-        )
-        self.assertEqual(
-            cron_update.build_job_commands(context),
-            [["python", "scripts/data/tushare_download.py", "repair-event-available-at", "--raw-dir", "raw",
-              "--datasets", "margin", "margin_detail"]],
-        )
-        self.assertIn(job["operation"], cron_update.MUTATING_OPERATIONS)
-
-    def test_text_available_at_repair_runs_as_a_mutating_job(self) -> None:
-        root = Path(__file__).resolve().parents[2]
-        config = json.loads((root / "configs/tushare_update_schedule.json").read_text(encoding="utf-8"))
-        job = config["jobs"]["manual_text_available_at_repair"]
-        context = cron_update.RunContext(
-            config={"default_raw_dir": "raw"}, repo_root=Path("."), python="python",
-            job_name="manual_text_available_at_repair", job=job,
-            start_date="20200101", end_date="20260930", timezone_name="Asia/Shanghai",
-        )
-        self.assertEqual(
-            cron_update.build_job_commands(context),
-            [["python", "scripts/data/tushare_download.py", "repair-text-available-at", "--raw-dir", "raw",
-              "--datasets", "irm_qa_sz"]],
-        )
-        self.assertIn(job["operation"], cron_update.MUTATING_OPERATIONS)
+        for job_name, subcommand, datasets in (
+            ("manual_event_available_at_repair", "repair-event-available-at", ["margin", "margin_detail"]),
+            ("manual_text_available_at_repair", "repair-text-available-at", ["irm_qa_sz"]),
+        ):
+            job = config["jobs"][job_name]
+            context = cron_update.RunContext(
+                config={"default_raw_dir": "raw"}, repo_root=Path("."), python="python",
+                job_name=job_name, job=job,
+                start_date="20200101", end_date="20260930", timezone_name="Asia/Shanghai",
+            )
+            self.assertEqual(
+                cron_update.build_job_commands(context),
+                [["python", "scripts/data/tushare_download.py", subcommand, "--raw-dir", "raw", "--datasets", *datasets]],
+            )
+            self.assertIn(job["operation"], cron_update.MUTATING_OPERATIONS)
 
     def test_snapshot_inventory_retains_full_dataset_coverage(self) -> None:
         root = Path(__file__).resolve().parents[2]
