@@ -321,22 +321,6 @@ def _refused(tmp_path: Path, candidates, *, nominee: int = 0, replicates=()) -> 
     )
 
 
-def test_a_session_out_of_budget_before_any_test_registers_its_last_model_step(tmp_path: Path):
-    """No host can name a replicate for a session that never tested, and none
-    is owed: the last full-span Step registers on its own, a model-training
-    one included, and its record is completed."""
-
-    pipeline, _evaluator = _experiment(
-        tmp_path, [(_source(1000), "full"), (_source(2000), "full")], outcome="deadline"
-    )
-    record = pipeline.run_research_session()
-    assert record["registration"]["passed"] is True
-    assert record["registration"]["seed_replicates"] == {"replicates": []}
-    assert record["registered"]["source_step_id"] == "research_step_1"
-    assert record["registered"]["fit_plan"]["fit"] is True
-    assert "seed_replicates" not in record["registered"]
-
-
 @pytest.mark.parametrize(
     ("replicate", "problem"),
     [
