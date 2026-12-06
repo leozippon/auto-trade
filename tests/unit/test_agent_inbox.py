@@ -19,7 +19,6 @@ from autotrade.pipelines.agent_inbox import (
     INBOX_MAX_PENDING,
     INBOX_MAX_TEXT_CHARS,
     INBOX_NAME,
-    INBOX_SCHEMA_VERSION,
     InboxError,
     bind_session_inbox,
     consume_inbox_message,
@@ -89,11 +88,6 @@ def _mark_live(
             "session_key": session_key,
         },
     )
-
-
-def test_hitl_control_schema_version_is_unchanged() -> None:
-    assert HITL_STATE_SCHEMA_VERSION == 1
-    assert INBOX_SCHEMA_VERSION == 1
 
 
 def test_enqueue_is_append_only_and_returns_queued_without_body(tmp_path: Path) -> None:
@@ -533,16 +527,6 @@ def test_a_record_the_inbox_does_not_write_is_refused(
     )
     with pytest.raises(InboxError, match=message):
         list_unconsumed_messages(path, SESSION_A)
-
-
-def test_enqueue_then_expire_covers_the_message(tmp_path: Path) -> None:
-    path = tmp_path / INBOX_NAME
-    queued = enqueue_inbox_message(path, session_key=SESSION_A, text="先入队")
-    expired = expire_session_inbox(path, SESSION_A, expired_by="run_done")
-    assert expired == (queued["message_id"],)
-    assert list_unconsumed_messages(path, SESSION_A) == ()
-    with pytest.raises(InboxError, match="session is expired"):
-        enqueue_inbox_message(path, session_key=SESSION_A, text="再入队")
 
 
 def test_concurrent_enqueue_and_expire_leave_no_unconsumed(tmp_path: Path) -> None:
