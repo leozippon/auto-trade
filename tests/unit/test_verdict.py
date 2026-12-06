@@ -271,7 +271,8 @@ def test_versus_control_credits_what_trading_adds_and_not_a_cash_share():
     excess points. A fixed gain a day on a beta near one -- a saved cost, a
     better fill -- is all residual and meets it. A book that trades as its
     control does has no residual to read, a span too short for the regression
-    keeps its excess alone, and replays over different days read nothing."""
+    or a control whose return never moves keeps its excess alone, and replays
+    over different days read nothing."""
 
     def book(returns, days=FORWARD_DAYS):
         return {"strategy_daily": [[day, float(value)] for day, value in zip(days, returns)]}
@@ -316,7 +317,12 @@ def test_versus_control_credits_what_trading_adds_and_not_a_cash_share():
     short = verdict.versus_control(book(control[:5] + 0.0004), book(control[:5]), alpha=0.05)
     assert short == {
         "excess": pytest.approx(0.0004 * TRADING_DAYS_PER_YEAR),
-        "unmeasured": "5 day(s) carry every factor leg, fewer than 8",
+        "unmeasured": "5 day(s) carry every leg of the regression, fewer than 8",
+    }
+    # A control that stayed in cash.
+    assert verdict.versus_control(book(control), book(np.zeros(len(control))), alpha=0.05) == {
+        "excess": pytest.approx(0.0006 * TRADING_DAYS_PER_YEAR),
+        "unmeasured": "a leg of the regression is constant or collinear with the others over the span",
     }
     assert verdict.versus_control(book(control[1:], FORWARD_DAYS[1:]), book(control), alpha=0.05) == {
         "unmeasured": "the candidate and its control leg replayed different days"
@@ -376,7 +382,7 @@ def test_a_pure_low_turnover_tilt_reads_no_residual_on_the_turnover_leg():
     ] == pytest.approx(0.5, abs=1e-12)
     # A sidecar written since carries the series even where the leg could not
     # be built, and is then unmeasured rather than read on three legs.
-    with pytest.raises(ValueError, match="carry every factor leg"):
+    with pytest.raises(ValueError, match="carry every leg of the regression"):
         verdict.residual_reading({**stored, "turnover_factor_daily": []}, alpha=0.05)
     with pytest.raises(ValueError, match="alpha"):
         verdict.residual_threshold(5.0, 0.0)
@@ -875,7 +881,7 @@ def test_a_reading_meets_the_bar_only_at_its_threshold_with_a_positive_plain_exc
     # A residual above its threshold beside a book that lost to its random baseline.
     assert flag(above, -0.10) == flag(above, 0.0) == flag(at, 0.0) == {"significant": False}
     assert flag(below, 0.04) == {"significant": False}
-    unmeasured = {"unmeasured": "59 day(s) carry every factor leg, fewer than 60"}
+    unmeasured = {"unmeasured": "59 day(s) carry every leg of the regression, fewer than 60"}
     assert flag(unmeasured, 0.04) == flag(unmeasured, None) == {}
     for reading, excess in (
         (above, None),

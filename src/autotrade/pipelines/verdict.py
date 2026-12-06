@@ -217,7 +217,7 @@ def residual_statistics(
     on n minus the fitted coefficients degrees of freedom. ``years`` is
     days / 244 and ``threshold`` the :func:`residual_threshold` at ``alpha``
     for that length. ``ValueError`` on series of unequal length, fewer than
-    ``MIN_REGRESSION_DAYS`` days or collinear legs, and :class:`ExactFit` on
+    ``MIN_REGRESSION_DAYS`` days or a constant or collinear leg, and :class:`ExactFit` on
     a series the legs explain exactly (``EXACT_FIT_TOLERANCE``).
     """
 
@@ -227,7 +227,9 @@ def residual_statistics(
         raise ValueError("the active series and the factor legs cover different days")
     days = len(y)
     if days < MIN_REGRESSION_DAYS:
-        raise ValueError(f"{days} day(s) carry every factor leg, fewer than {MIN_REGRESSION_DAYS}")
+        raise ValueError(
+            f"{days} day(s) carry every leg of the regression, fewer than {MIN_REGRESSION_DAYS}"
+        )
     coefficients, residual = factor_ols(y, columns)
     sigma = math.sqrt(float(residual @ residual) / (days - len(coefficients)))
     if not sigma > EXACT_FIT_TOLERANCE * math.sqrt(float(y @ y) / days):
