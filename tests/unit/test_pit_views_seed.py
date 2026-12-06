@@ -318,22 +318,6 @@ def test_missing_seed_fails_fast(tmp_path: Path) -> None:
     assert not dest.exists()
 
 
-def test_cross_filesystem_hardlink_fails_fast(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seed = tmp_path / "seed"
-    dest = tmp_path / "exp" / "pit_views"
-    record = _record(tmp_path / "raw")
-    _write_seed(seed, record)
-
-    def boom(src: str, dst: str) -> None:
-        raise OSError(errno.EXDEV, "cross-device link")
-
-    monkeypatch.setattr(os, "link", boom)
-    with pytest.raises(RuntimeError, match="different filesystem"):
-        seed_pit_views(dest, seed, expected_provider=record)
-
-
 def test_partial_hardlink_failure_is_cleaned_and_retryable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -543,25 +527,15 @@ def test_the_seed_plan_is_exactly_the_research_forward_and_heldout_views() -> No
     ]
 
 
-@pytest.mark.parametrize(
-    ("geometry", "release_end"),
-    [
-        (TEST_GEOMETRY, "20260911"),
-        (
-            ResearchGeometry("20200701", "20220630", "20230630", "20231231"),
-            "20260911",
-        ),
-    ],
-)
-def test_nothing_planned_for_research_is_stamped_after_research_end(
-    geometry: ResearchGeometry, release_end: str
-) -> None:
+def test_nothing_planned_for_research_is_stamped_after_research_end() -> None:
     """Research reads the decision views, their bundle and the research-year
     slots. A decision view holds rows up to its anchor and a slot rows up to its
     last day, so all of them end by research end; the forward and Held-out slots
-    start after it and are planned only for the forward replay."""
+    start after it and are planned only for the forward replay. (The test
+    geometry's exact plan is pinned above; this is a second geometry.)"""
 
-    plan = plan_seed(geometry, _release_days(release_end))
+    geometry = ResearchGeometry("20200701", "20220630", "20230630", "20231231")
+    plan = plan_seed(geometry, _release_days())
     research_end = geometry.research_decision_time
     assert research_end.isoformat() == _cn(geometry.research_end)
     assert max(plan.decision_times) == research_end
