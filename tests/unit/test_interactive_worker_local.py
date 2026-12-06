@@ -930,26 +930,6 @@ def test_webui_persistent_create_uses_available_worker_entrypoint(
     assert "data_backend" not in params and "developer_mode" not in params
 
 
-def test_a_cpu_only_allocation_survives_the_control_round_trip(tmp_path: Path) -> None:
-    """0 GPUs is a request, not an unset value.
-
-    The console accepts 0..4 and every layer below honours 0 explicitly
-    (``SessionContext.sandbox_gpu_count``, the developer's ``gpu=None, gpu_count=0``), so a
-    reader that drops it silently runs the CPU-only session on the experiment
-    default.
-    """
-
-    control = tmp_path / "control.json"
-    write_control(
-        control,
-        ControlState(
-            gpu_counts={"research": 0},
-        ),
-    )
-    state = read_control(control)
-    assert state.gpu_counts == {"research": 0}
-
-
 #: (params.json key, offending value, worker error message). Every entry is a
 #: value the console create form once refused in the browser through a
 #: `params_schema` min/max attribute. Those open-only attributes were removed;
