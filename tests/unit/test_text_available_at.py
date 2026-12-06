@@ -31,6 +31,22 @@ class TextAvailableAtPlausibilityTest(unittest.TestCase):
         self.assertEqual(out.loc[0, "available_at"], "2020-01-10 18:30:00+08:00")
         self.assertEqual(out.loc[0, "available_at_rule"], "source:rec_time")
 
+    def test_a_rec_time_is_the_publication_time_up_to_three_days_after_the_date(self):
+        # The visibility cutoff's upper edge: a second inside it is the
+        # publication time, a second past it a collection time.
+        frame = anns_frame([
+            ("20200110", "000001.SZ", "n", "a", "u", "2020-01-12 23:59:59"),
+            ("20200110", "000001.SZ", "n", "b", "u", "2020-01-13 00:00:01"),
+        ])
+        out = stamps.augment_text_frame(frame, specs.TEXT_SPECS["anns_d"])
+        self.assertEqual(
+            out["available_at"].tolist(), ["2020-01-12 23:59:59+08:00", "2020-01-10 23:59:59+08:00"]
+        )
+        self.assertEqual(
+            out["available_at_rule"].tolist(),
+            ["source:rec_time", "conservative_from:ann_date:implausible_rec_time"],
+        )
+
     def test_rec_time_evening_before_ann_date_is_plausible(self):
         # The nightly title job fetches the next day's titles the evening
         # they arrive: each is visible from its receive time, never earlier.
