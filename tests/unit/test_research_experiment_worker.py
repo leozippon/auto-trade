@@ -1456,6 +1456,55 @@ def test_a_span_the_host_cannot_replay_ends_the_experiment_environment_blocked(
     assert row["research_outcome"] == "environment_blocked"
 
 
+def test_a_test_replays_the_nominated_revision_whatever_its_cost_stress_reads(
+    tmp_path: Path, synthetic_provider
+) -> None:
+    """``test`` replays the revision the named node recorded, not the working
+    copy: the session rewrites ``output/`` into a strategy that raises after
+    validating it, and the test still records its step. The cost stress is a
+    reading, never a registration condition: under a multiplier that turns the
+    node's excess negative, the node still registers."""
+
+    from autotrade.environment.llm import ProviderResponse, ToolCall
+
+    repo, experiment = make_experiment(tmp_path, max_llm_calls=3, cost_stress_multiplier=20.0)
+    options = load_worker_options(experiment, repo_root=repo)
+    raising = "def generate_orders(context):\n    raise RuntimeError('the working copy was replayed')\n"
+    pipeline = worker.build_experiment_pipeline(
+        options,
+        ledger=ExperimentLedger(options.experiment.ledger_path),
+        store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
+        llm=NominatingLLM(
+            [
+                ProviderResponse(tool_calls=(VALIDATE_WORKING_COPY,)),
+                ProviderResponse(
+                    tool_calls=(ToolCall("w", "write_file", {"path": "output/main.py", "content": raising}),)
+                ),
+                ProviderResponse(tool_calls=(TEST_WORKING_COPY,)),
+            ]
+        ),
+        command_runner_factory=lambda _workspace: NoShellRunner(),
+    ).pipeline
+    research = pipeline.run_research_session()
+
+    events = [
+        json.loads(line)
+        for line in Path(research["agent_trace_ref"]).read_text(encoding="utf-8").splitlines()
+    ]
+    results = {event["tool"]: event["result"] for event in events if event["event_type"] == "tool_call"}
+    [row] = results["validate"]["value"]["candidates"]
+    assert row["active"]["excess"] > 0 > row["active"]["excess_at_cost_stress"]
+    assert results["write_file"]["ok"] and results["test"]["ok"], results["test"]
+    [node] = research["steps"]
+    step = next(
+        row for row in ExperimentLedger(options.experiment.ledger_path).read() if row["record_type"] == "test_step"
+    )
+    assert (step["step"], step["source"], step["candidate"]["step_id"]) == (1, "test", node["step_id"])
+    assert step["candidate"]["revision_id"] == node["revision_id"]
+    assert step["registration"]["passed"] is True
+    assert research["registered"]["source_step_id"] == node["step_id"]
+
+
 def test_no_container_mount_reaches_the_experiments_host_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
