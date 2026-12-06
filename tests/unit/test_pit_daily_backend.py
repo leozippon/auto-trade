@@ -68,48 +68,56 @@ from .support.fixtures_sandbox import real_docker
 BOARDS = ("main", "gem")
 
 
-@real_docker
-def test_real_sandbox_daily_evaluation_reads_parquet_with_default_limits(
-    tmp_path: Path,
-) -> None:
-    snapshot, replay = _pit_slot_paths(
-        tmp_path,
-        decision="sandbox",
-        replay="sandbox",
-        generation_id="generation_sandbox",
-    )
-    revision = tmp_path / "revision"
-    revision.mkdir()
+def _two_day_request(tmp_path: Path, name: str, main: str, inference_time: str = "09:28") -> EvaluationRequest:
+    """A valid daily replay of 2024-01-02/03 with every domain filled, for the strategy ``main``."""
+
+    generation_id = f"generation_{name}"
+    snapshot, replay = _pit_slot_paths(tmp_path, decision=name, replay=name, generation_id=generation_id)
     (snapshot / "text_library").mkdir()
     (replay / "text_library").mkdir()
     _write_domains(snapshot, replay)
+    raw_generation = {"generation_id": generation_id}
     (snapshot / "manifest.json").write_text(
-        json.dumps(
-            {
-                "snapshot_id": "snap_sandbox",
-                "kind": "decision_input",
-                "raw_generation": {"generation_id": "generation_sandbox"},
-            }
-        ),
+        json.dumps({"snapshot_id": f"snap_{name}", "kind": "decision_input", "raw_generation": raw_generation}),
         encoding="utf-8",
     )
     (replay / "manifest.json").write_text(
         json.dumps(
             {
-                "snapshot_id": "replay_sandbox",
+                "snapshot_id": f"replay_{name}",
                 "kind": "replay_slot",
                 "label": "valid",
                 "period_start": "20240102",
                 "period_end": "20240103",
                 "available_from": "2024-01-01T23:59:59+08:00",
-                "raw_generation": {"generation_id": "generation_sandbox"},
+                "raw_generation": raw_generation,
                 "domains": {"corporate_actions": {"rows": 0}},
             }
         ),
         encoding="utf-8",
     )
     chmod_tree(snapshot, file_mode=0o444, dir_mode=0o555)
-    (revision / "main.py").write_text(
+    revision = tmp_path / "revision"
+    revision.mkdir()
+    (revision / "main.py").write_text(main, encoding="utf-8")
+    return EvaluationRequest(
+        ArtifactRevision(f"revision_{name}", revision),
+        SnapshotBundle(f"snap_{name}", str(snapshot), str(replay), generation_id=generation_id),
+        "valid",
+        "20240102",
+        "20240103",
+        StrategySchedule("day", inference_time),
+        BrokerProfile(initial_cash=100_000, permitted_boards=BOARDS),
+    )
+
+
+@real_docker
+def test_real_sandbox_daily_evaluation_reads_parquet_with_default_limits(
+    tmp_path: Path,
+) -> None:
+    request = _two_day_request(
+        tmp_path,
+        "sandbox",
         """import pandas as pd
 
 def generate_orders(context):
@@ -118,29 +126,13 @@ def generate_orders(context):
         raise RuntimeError("PIT daily view is empty")
     return []
 """,
-        encoding="utf-8",
+        inference_time="08:30",
     )
-
     result = PITDailyEvaluationBackend(
         tmp_path / "results",
         execution_mode="sandbox",
         benchmark_index=DEFAULT_BENCHMARK_INDEX,
-    ).evaluate(
-        EvaluationRequest(
-            ArtifactRevision("revision_sandbox", revision),
-            SnapshotBundle(
-                "snap_sandbox",
-                str(snapshot),
-                str(replay),
-                generation_id="generation_sandbox",
-            ),
-            "valid",
-            "20240102",
-            "20240103",
-            StrategySchedule("day", "08:30"),
-            BrokerProfile(initial_cash=100_000, permitted_boards=BOARDS),
-        )
-    )
+    ).evaluate(request)
 
     record = json.loads(Path(result.result_ref).read_text(encoding="utf-8"))
     assert record["inference_dates"] == [
@@ -153,46 +145,9 @@ def generate_orders(context):
 def test_pit_daily_evaluation_rolls_all_domains_once_without_loading_future_minutes(
     tmp_path: Path,
 ) -> None:
-    snapshot, replay = _pit_slot_paths(
+    request = _two_day_request(
         tmp_path,
-        decision="test",
-        replay="test",
-        generation_id="generation_test",
-    )
-    (snapshot / "text_library").mkdir()
-    (replay / "text_library").mkdir()
-
-    _write_domains(snapshot, replay)
-    (snapshot / "manifest.json").write_text(
-        json.dumps(
-            {
-                "snapshot_id": "snap_test",
-                "kind": "decision_input",
-                "raw_generation": {"generation_id": "generation_test"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (replay / "manifest.json").write_text(
-        json.dumps(
-            {
-                "snapshot_id": "replay_test",
-                "kind": "replay_slot",
-                "label": "valid",
-                "period_start": "20240102",
-                "period_end": "20240103",
-                "available_from": "2024-01-01T23:59:59+08:00",
-                "raw_generation": {"generation_id": "generation_test"},
-                "domains": {"corporate_actions": {"rows": 0}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    chmod_tree(snapshot, file_mode=0o444, dir_mode=0o555)
-
-    revision = tmp_path / "revision"
-    revision.mkdir()
-    (revision / "main.py").write_text(
+        "test",
         """import pandas as pd
 
 def generate_orders(context):
@@ -215,30 +170,14 @@ def generate_orders(context):
         "asof_version": context.asof_version,
     }]
 """,
-        encoding="utf-8",
     )
-    backend = PITDailyEvaluationBackend(
+    snapshot = Path(request.snapshot.decision_ref)
+    result = PITDailyEvaluationBackend(
         tmp_path / "results",
         execution_mode="trusted",
         max_intraday_row_group_rows=1,
         benchmark_index=DEFAULT_BENCHMARK_INDEX,
-    )
-    result = backend.evaluate(
-        EvaluationRequest(
-            ArtifactRevision("revision_test", revision),
-            SnapshotBundle(
-                "snap_test",
-                str(snapshot),
-                str(replay),
-                generation_id="generation_test",
-            ),
-            "valid",
-            "20240102",
-            "20240103",
-            StrategySchedule("day", "09:28"),
-            BrokerProfile(initial_cash=100_000, permitted_boards=BOARDS),
-        )
-    )
+    ).evaluate(request)
     record = json.loads(Path(result.result_ref).read_text(encoding="utf-8"))
     style = json.loads(
         (Path(result.result_ref).parent / "style_analysis.json").read_text(encoding="utf-8")
@@ -402,45 +341,9 @@ def test_evaluation_summary_carries_the_whole_agent_visible_field_set(
     advertises telemetry that never shows up in a run manifest. This pins the
     timing block the whitelist promises, on a real two-day replay.
     """
-    snapshot, replay = _pit_slot_paths(
+    request = _two_day_request(
         tmp_path,
-        decision="timing",
-        replay="timing",
-        generation_id="generation_timing",
-    )
-    (snapshot / "text_library").mkdir()
-    (replay / "text_library").mkdir()
-    _write_domains(snapshot, replay)
-    (snapshot / "manifest.json").write_text(
-        json.dumps(
-            {
-                "snapshot_id": "snap_timing",
-                "kind": "decision_input",
-                "raw_generation": {"generation_id": "generation_timing"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (replay / "manifest.json").write_text(
-        json.dumps(
-            {
-                "snapshot_id": "replay_timing",
-                "kind": "replay_slot",
-                "label": "valid",
-                "period_start": "20240102",
-                "period_end": "20240103",
-                "available_from": "2024-01-01T23:59:59+08:00",
-                "raw_generation": {"generation_id": "generation_timing"},
-                "domains": {"corporate_actions": {"rows": 0}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    chmod_tree(snapshot, file_mode=0o444, dir_mode=0o555)
-
-    revision = tmp_path / "revision"
-    revision.mkdir()
-    (revision / "main.py").write_text(
+        "timing",
         """def generate_orders(context):
     return [{
         "symbol": "000001.SZ",
@@ -449,28 +352,12 @@ def test_evaluation_summary_carries_the_whole_agent_visible_field_set(
         "execute_at": context.inference_at.replace(hour=15, minute=0).isoformat(),
     }]
 """,
-        encoding="utf-8",
     )
     result = PITDailyEvaluationBackend(
         tmp_path / "results",
         execution_mode="trusted",
         benchmark_index=DEFAULT_BENCHMARK_INDEX,
-    ).evaluate(
-        EvaluationRequest(
-            ArtifactRevision("revision_timing", revision),
-            SnapshotBundle(
-                "snap_timing",
-                str(snapshot),
-                str(replay),
-                generation_id="generation_timing",
-            ),
-            "valid",
-            "20240102",
-            "20240103",
-            StrategySchedule("day", "09:28"),
-            BrokerProfile(initial_cash=100_000, permitted_boards=BOARDS),
-        )
-    )
+    ).evaluate(request)
 
     summary = result.summary
     # result_name/mode/span/status/complete_validation/error belong to the
@@ -515,8 +402,8 @@ def test_evaluation_summary_carries_the_whole_agent_visible_field_set(
     # layout must not appear anywhere in it. The slots are named opaquely.
     assert HOST_PATH_RE.search(attachment) is None, attachment
     assert str(tmp_path) not in attachment
-    assert record["pit"]["decision_slot"] == snapshot.name
-    assert record["pit"]["replay_slots"] == [replay.name]
+    assert record["pit"]["decision_slot"] == Path(request.snapshot.decision_ref).name
+    assert record["pit"]["replay_slots"] == [Path(request.snapshot.replay_ref).name]
     assert not {"decision_ref", "replay_ref"} & set(record["pit"])
     assert set(_agent_visible_backtest_summary(dict(summary))) == expected
 
@@ -798,124 +685,6 @@ def test_pit_evaluation_credits_a_cash_dividend_from_the_slot_table(
         )
 
 
-def test_research_pit_provider_reuses_completed_semantic_views(tmp_path: Path) -> None:
-    raw = tmp_path / "data" / "raw"
-    for dataset in ("daily", "daily_basic", "adj_factor", "stk_limit", "suspend_d"):
-        target = raw / dataset / "trade_date=20240102.parquet"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame({"trade_date": ["20240102"], "ts_code": ["000001.SZ"]}).to_parquet(
-            target,
-            index=False,
-        )
-    events = tmp_path / "data" / "pit" / "fundamental_events"
-    events.mkdir(parents=True)
-    status = tmp_path / "results" / "data_quality" / "fundamental_events_status.json"
-    status.parent.mkdir(parents=True)
-    status.write_text("{}", encoding="utf-8")
-    provider = ResearchPITSnapshotProvider(
-        experiment_dir=tmp_path / "experiment",
-        raw_dir=raw,
-        fundamental_events_root=events,
-        fundamental_events_status=status,
-        config=SnapshotConfig(
-            include_intraday=False,
-            events_datasets=(),
-            macro_datasets=(),
-            text_datasets=(),
-            fundamental_datasets=(),
-        ),
-    )
-
-    class FakeBuilder:
-        def __init__(self, generation_id: str) -> None:
-            self.calls: list[str] = []
-            self.generation_id = generation_id
-
-        def build_decision_snapshot(self, decision, output, config, **_kwargs):
-            del config
-            self.calls.append("decision")
-            output = Path(output)
-            output.mkdir(parents=True)
-            pd.DataFrame(
-                {
-                    "trade_date": ["20240101"],
-                    "ts_code": ["000001.SZ"],
-                    "open": [10.0],
-                    "close": [10.0],
-                    "available_at": ["2024-01-01T17:30:00+08:00"],
-                }
-            ).to_parquet(output / "daily.parquet", index=False)
-            manifest = {
-                "snapshot_id": "snap_stable",
-                "kind": "decision_input",
-                "decision_time": decision.isoformat(),
-                "domains": {"daily": {"rows": 1}},
-            }
-            (output / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            return manifest
-
-        def build_replay_slot(self, start, end, output, *, label, config, available_from):
-            del config
-            self.calls.append("replay")
-            output = Path(output)
-            output.mkdir(parents=True)
-            pd.DataFrame({"trade_date": [start]}).to_parquet(output / "daily.parquet", index=False)
-            manifest = {
-                "snapshot_id": "replay_stable",
-                "kind": "replay_slot",
-                "label": label,
-                "period_start": start,
-                "period_end": end,
-                "available_from": available_from.isoformat(),
-                "raw_generation": {"generation_id": self.generation_id},
-            }
-            (output / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            return manifest
-
-    fake = FakeBuilder(provider.release.generation_id)
-    provider.builder = fake  # type: ignore[assignment]
-    decision = datetime.fromisoformat("2024-01-01T23:59:59+08:00")
-    first = provider.prepare(
-        phase="valid",
-        start="20240102",
-        end="20240103",
-        decision_time=decision,
-    )
-    second = provider.prepare(
-        phase="valid",
-        start="20240102",
-        end="20240103",
-        decision_time=decision,
-    )
-    assert first == second
-    frozen = provider.prepare(
-        phase="paper",
-        start="20240102",
-        end="20240103",
-        decision_time=decision,
-    )
-    heldout = provider.prepare(
-        phase="heldout",
-        start="20240102",
-        end="20240103",
-        decision_time=decision,
-    )
-    assert len({first.replay_ref, frozen.replay_ref, heldout.replay_ref}) == 3
-    assert first.decision_ref == frozen.decision_ref == heldout.decision_ref
-    assert json.loads(Path(first.replay_ref, "manifest.json").read_text(encoding="utf-8"))[
-        "label"
-    ] == "valid"
-    assert json.loads(Path(frozen.replay_ref, "manifest.json").read_text(encoding="utf-8"))[
-        "label"
-    ] == "paper"
-    assert json.loads(Path(heldout.replay_ref, "manifest.json").read_text(encoding="utf-8"))[
-        "label"
-    ] == "heldout"
-    # One region, one build: the three phase views are hardlinks of the single
-    # unphased store, each carrying its own immutable label.
-    assert fake.calls == ["decision", "replay"]
-
-
 def test_research_pit_provider_names_a_cache_format_mismatch(tmp_path: Path) -> None:
     """A cache bound under another cache format is refused naming both
     formats, not as a different release; any other drift keeps the generic
@@ -993,20 +762,6 @@ def test_unphased_forward_replay_is_cloned_into_valid_phase(tmp_path: Path) -> N
     ).st_ino
     assert source_manifest["label"] == "forward"
     assert fake.calls == ["decision"]
-    snapshot = Path(bundle.decision_ref)
-    stash = _asof_stash_dir(
-        snapshot, replay, StrategySchedule("day", "08:30"), "valid"
-    )
-    # The stash hangs off the region, not the phase view that materialized it.
-    assert stash.parts[-7:] == (
-        "replay",
-        replay.name,
-        "schedule",
-        "period=day",
-        "inference_time",
-        "hour=08",
-        "minute=30",
-    )
     again = provider.prepare(
         phase="valid",
         start="20240102",
@@ -1154,7 +909,8 @@ def test_one_region_is_built_once_and_shared_by_every_phase(tmp_path: Path) -> N
     """Every phase that asks for the same region shares one build.
 
     The same (start, end, decision) window requested under several phases is
-    replayed once and relabelled, not rebuilt per phase.
+    replayed once and relabelled, not rebuilt per phase, beside the one
+    decision view they share; asked again, a phase gets the view it has.
     """
 
     provider, fake = _provider_with_fake_builder(tmp_path)
@@ -1168,7 +924,10 @@ def test_one_region_is_built_once_and_shared_by_every_phase(tmp_path: Path) -> N
         )
         for phase in ("valid", "heldout", "paper")
     ]
+    again = provider.prepare(phase="valid", start="20240102", end="20240103", decision_time=decision)
+    assert again == bundles[0]
     assert fake.calls == ["decision", "replay"]
+    assert len({bundle.decision_ref for bundle in bundles}) == 1
     source = provider.cache_root / "replay" / "20240102_20240103_20240101T235959+0800"
     source_manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
     assert source_manifest["label"] == REPLAY_SOURCE_LABEL
@@ -1295,6 +1054,7 @@ def test_historical_minutes_resolve_only_the_exact_pit_price(tmp_path: Path) -> 
 
 
 def test_asof_stash_uses_complete_schedule_hierarchy(tmp_path: Path) -> None:
+    # The stash hangs off the region, not the phase view that materialized it.
     snapshot, replay = _pit_slot_paths(
         tmp_path,
         decision="20240101T235959+0800",
@@ -1697,41 +1457,9 @@ def test_asof_view_is_a_directory_per_domain_and_truncates_to_max_days(
     Pin both the recorded domain names and the short-window truncation the
     unofficial rehearsal rides on.
     """
-    snapshot, replay = _pit_slot_paths(
-        tmp_path, decision="layout", replay="layout", generation_id="generation_layout"
-    )
-    (snapshot / "text_library").mkdir()
-    (replay / "text_library").mkdir()
-    _write_domains(snapshot, replay)
-    (snapshot / "manifest.json").write_text(
-        json.dumps(
-            {
-                "snapshot_id": "snap_layout",
-                "kind": "decision_input",
-                "raw_generation": {"generation_id": "generation_layout"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (replay / "manifest.json").write_text(
-        json.dumps(
-            {
-                "snapshot_id": "replay_layout",
-                "kind": "replay_slot",
-                "label": "valid",
-                "period_start": "20240102",
-                "period_end": "20240103",
-                "available_from": "2024-01-01T23:59:59+08:00",
-                "raw_generation": {"generation_id": "generation_layout"},
-                "domains": {"corporate_actions": {"rows": 0}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    chmod_tree(snapshot, file_mode=0o444, dir_mode=0o555)
-    revision = tmp_path / "revision"
-    revision.mkdir()
-    (revision / "main.py").write_text(
+    request = _two_day_request(
+        tmp_path,
+        "layout",
         """import pandas as pd
 
 def generate_orders(context):
@@ -1739,31 +1467,12 @@ def generate_orders(context):
     pd.read_parquet(context.asof_dir + "/daily")
     return []
 """,
-        encoding="utf-8",
     )
 
     def _run(max_days, start_day=None, end_day=None):
         return PITDailyEvaluationBackend(
             tmp_path / f"results_{max_days}_{start_day}_{end_day}", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX
-        ).evaluate(
-            EvaluationRequest(
-                ArtifactRevision("revision_layout", revision),
-                SnapshotBundle(
-                    "snap_layout",
-                    str(snapshot),
-                    str(replay),
-                    generation_id="generation_layout",
-                ),
-                "valid",
-                "20240102",
-                "20240103",
-                StrategySchedule("day", "09:28"),
-                BrokerProfile(initial_cash=100_000, permitted_boards=BOARDS),
-            ),
-            max_days=max_days,
-            start_day=start_day,
-            end_day=end_day,
-        )
+        ).evaluate(request, max_days=max_days, start_day=start_day, end_day=end_day)
 
     full = _run(None)
     record = json.loads(Path(full.result_ref).read_text(encoding="utf-8"))
@@ -2182,38 +1891,6 @@ def _visible_universes(record: dict[str, object]) -> list[list[str]]:
     return [row["universe"] for row in record["pending_orders"] if "universe" in row]
 
 
-def test_a_span_rolls_the_universe_to_each_slots_own_vintage(tmp_path: Path) -> None:
-    """Each slot shows the vintage of its own anchor -- never a later one.
-
-    A's two decisions run on the 2023-12-31 view although B's decision view is
-    already on disk; B's first decision picks up the rename and the listing
-    that happened inside A. One long slot over the same days has only its own
-    anchor, so it never sees them.
-    """
-
-    snapshot, slots = _write_span_release(tmp_path)
-    revision = _span_revision(tmp_path)
-    chain = PITDailyEvaluationBackend(tmp_path / "results_chain", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX).evaluate(
-        _span_request(snapshot, slots["a"], slots["b"], revision=revision)
-    )
-    single = PITDailyEvaluationBackend(tmp_path / "results_single", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX).evaluate(
-        _span_request(snapshot, slots["ab"], revision=revision)
-    )
-    base = ["000001.SZ:平安银行", "000002.SZ:万科A"]
-    rolled = ["000001.SZ:*ST平安", "000002.SZ:万科A", "000003.SZ:新上市"]
-    chain_record, single_record = (
-        json.loads(Path(result.result_ref).read_text(encoding="utf-8")) for result in (chain, single)
-    )
-    # 20240102, 20240103 | 20240104, 20240105
-    assert _visible_universes(chain_record) == [base, base, rolled, rolled]
-    assert _visible_universes(single_record) == [base] * 4
-    # The rolled read is one vintage, not two concatenated (that would repeat
-    # 000001.SZ), and the roll is a new global view: a feature cached on the
-    # old names is invalidated.
-    versions = [int(row["asof_version"]) for row in chain_record["pending_orders"] if "universe" in row]
-    assert versions[2] > versions[1]
-
-
 def test_a_span_refuses_a_slot_whose_anchor_has_no_decision_universe(tmp_path: Path) -> None:
     snapshot, slots = _write_span_release(tmp_path)
     (snapshot.parent / _SPAN_SLOTS["b"][2] / "universe.parquet").unlink()
@@ -2221,35 +1898,6 @@ def test_a_span_refuses_a_slot_whose_anchor_has_no_decision_universe(tmp_path: P
         PITDailyEvaluationBackend(tmp_path / "results", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX).evaluate(
             _span_request(snapshot, slots["a"], slots["b"], revision=_span_revision(tmp_path))
         )
-
-
-def test_the_random_baseline_a_book_meets_depends_only_on_what_is_replayed(tmp_path: Path) -> None:
-    """Two experiments that validate the same bytes on the same span read one active
-    IR, and a replay of that book cut shorter draws with the same seed: the random
-    baseline's seed names neither the experiment nor the span, so identical trades
-    meet identical names in every replay (``test_null_control``: the same trips in
-    a shorter replay)."""
-
-    snapshot, slots = _write_span_release(tmp_path)
-    revision = _span_revision(tmp_path)
-
-    def sidecar(results_root: Path, *replay_dirs: Path) -> dict:
-        result = PITDailyEvaluationBackend(
-            results_root, execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX
-        ).evaluate(_span_request(snapshot, *replay_dirs, revision=revision))
-        return json.loads(
-            (Path(result.result_ref).parent / "style_analysis.json").read_text(encoding="utf-8")
-        )
-
-    first_experiment = sidecar(tmp_path / "first_experiment" / "results", slots["a"], slots["b"])
-    second_experiment = sidecar(tmp_path / "second_experiment" / "results", slots["a"], slots["b"])
-    assert first_experiment["strategy_daily"] == second_experiment["strategy_daily"]
-    assert first_experiment["baseline"]["round_trips"] > 0
-    assert first_experiment["baseline"] == second_experiment["baseline"]
-    assert first_experiment["baseline_daily"] == second_experiment["baseline_daily"]
-    assert first_experiment["baseline_draw_sd"] == second_experiment["baseline_draw_sd"]
-    shorter = sidecar(tmp_path / "first_experiment" / "results_a", slots["a"])
-    assert shorter["baseline"]["seed"] == first_experiment["baseline"]["seed"] == BASELINE_SEED
 
 
 def test_a_re_rank_meets_the_minute_prices_its_replay_met(tmp_path: Path) -> None:
@@ -2288,7 +1936,9 @@ def test_a_span_of_slots_is_one_book_equal_to_one_long_slot(tmp_path: Path) -> N
     position bought in A, one fit under a monthly refit, and byte-equal as-of
     parts, including the part that lands after the boundary and carries A's
     evening rows. The strategy itself fails on any row or bar later than its
-    decision, in both replays.
+    decision, in both replays. Only the universe differs: each slot shows the
+    vintage of its own anchor, never a later one, so the chain rolls to B's
+    view at B's first decision while one long slot keeps its own anchor's.
     """
 
     snapshot, slots = _write_span_release(tmp_path)
@@ -2304,10 +1954,19 @@ def test_a_span_of_slots_is_one_book_equal_to_one_long_slot(tmp_path: Path) -> N
     )
     for key in ("equity_curve", "executions", "corporate_actions", "inference_dates"):
         assert chain_record[key] == single_record[key], key
-    # Everything the strategy saw is equal except the universe vintage and the
-    # version that its roll bumps: the chain has one decision anchor per slot
-    # and rolls to B's at B's first decision, while one long slot only ever has
-    # its own anchor's (test_a_span_rolls_the_universe_to_each_slots_own_vintage).
+    # A's two decisions run on the 2023-12-31 view although B's decision view
+    # is already on disk; B's first decision picks up the rename and the
+    # listing that happened inside A (20240102, 20240103 | 20240104, 20240105).
+    base = ["000001.SZ:平安银行", "000002.SZ:万科A"]
+    rolled = ["000001.SZ:*ST平安", "000002.SZ:万科A", "000003.SZ:新上市"]
+    assert _visible_universes(chain_record) == [base, base, rolled, rolled]
+    assert _visible_universes(single_record) == [base] * 4
+    # The rolled read is one vintage, not two concatenated (that would repeat
+    # 000001.SZ), and the roll is a new global view: a feature cached on the
+    # old names is invalidated.
+    versions = [int(row["asof_version"]) for row in chain_record["pending_orders"] if "universe" in row]
+    assert versions[2] > versions[1]
+    # Everything else the strategy saw is equal.
     assert _without_universe(chain_record["pending_orders"]) == _without_universe(
         single_record["pending_orders"]
     )
