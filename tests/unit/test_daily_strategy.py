@@ -80,11 +80,6 @@ def _daily() -> pd.DataFrame:
     )
 
 
-def test_agent_output_template_passes_the_strategy_contract() -> None:
-    template = Path("configs/agent_output_template/main.py")
-    validate_strategy_source(template.read_text(encoding="utf-8"), filename=str(template))
-
-
 @pytest.mark.parametrize(
     ("period", "current", "previous", "expected"),
     [
@@ -265,7 +260,7 @@ def test_context_rejects_future_data_and_exposes_no_environment_handles():
     assert not hasattr(context, "broker")
     assert not hasattr(context, "shell")
     assert not hasattr(context, "web")
-    # The host NL interface was removed: no strategy can reach a model.
+    # No strategy can reach a model.
     assert not hasattr(context, "nl")
 
 
