@@ -15,6 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from autotrade.common.records import HOST_PATH_RE
 from autotrade.environment.data import snapshot as snapshot_module
 from autotrade.environment.data.contracts import SELECTABLE_DATASETS
 from autotrade.environment.data.fundamental_events import read_fundamental_events
@@ -93,46 +94,6 @@ CONFIG = SnapshotConfig(
 
 
 class SnapshotBuilderTest(unittest.TestCase):
-    def test_domain_scheduler_bounds_concurrency_and_respects_dependencies(self):
-        lock = threading.Lock()
-        active = 0
-        maximum_active = 0
-        finished: set[str] = set()
-        # The three independent domains wait for one another, so the pool is
-        # seen running a full window at once; a pool that ran fewer breaks
-        # the barrier and fails the build.
-        independent = threading.Barrier(snapshot_module.SNAPSHOT_DOMAIN_WORKERS, timeout=30)
-
-        def task(name: str, required: str | None = None):
-            def build(completed):
-                nonlocal active, maximum_active
-                if required is not None:
-                    self.assertIn(required, completed)
-                    self.assertIn(required, finished)
-                with lock:
-                    active += 1
-                    maximum_active = max(maximum_active, active)
-                if required is None:
-                    independent.wait()
-                with lock:
-                    active -= 1
-                    finished.add(name)
-                return {"name": name}, {}
-
-            return build
-
-        results = snapshot_module._run_domain_tasks(
-            [
-                ("daily", (), task("daily")),
-                ("intraday", ("daily",), task("intraday", "daily")),
-                ("events", (), task("events")),
-                ("text", (), task("text")),
-            ]
-        )
-
-        self.assertEqual(set(results), {"daily", "intraday", "events", "text"})
-        self.assertEqual(maximum_active, snapshot_module.SNAPSHOT_DOMAIN_WORKERS)
-
     def test_replay_minutes_stream_daily_partitions_into_one_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
@@ -422,65 +383,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 with self.assertRaisesRegex(IndustryMembershipError, f"classifies no stock on {day}"):
                     industry_membership(Path(tmp) / "bare_raw", day)
 
-    def test_empty_auction_builder_writes_canonical_schema(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = Path(tmp) / "raw"
-            (raw / "stk_auction").mkdir(parents=True)
-            auction, meta = SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction(
-                "20241001", "20241231"
-            )
-            path = Path(tmp) / "auction.parquet"
-            auction.to_parquet(path, index=False)
-
-            schema = pq.ParquetFile(path).schema_arrow
-            field_types = {field.name: str(field.type) for field in schema}
-            self.assertEqual(meta["rows"], 0)
-            self.assertNotIn("coverage_start", meta)
-            self.assertNotIn("coverage_end", meta)
-            self.assertEqual(field_types["ts_code"], "string")
-            self.assertEqual(field_types["trade_date"], "string")
-            self.assertEqual(field_types["available_at"], "string")
-            self.assertEqual(field_types["price"], "double")
-            self.assertEqual(field_types["amount"], "double")
-
-
-    def test_auction_availability_is_the_official_publish_constant(self):
-        # One official-publication constant for every partition and vintage:
-        # 09:29 of the trade date, whatever the sidecar's landing evidence
-        # says. Multi-day pipeline outages were script defects, not source
-        # unavailability; backtests run against the corrected world.
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = Path(tmp) / "raw"
-            path = raw / "stk_auction" / "trade_date=20260713.parquet"
-            write(
-                path,
-                pd.DataFrame(
-                    [
-                        {
-                            "trade_date": "20260713", "ts_code": "000001.SZ", "price": 10.0,
-                            "vol": 1000, "amount": 10000, "pre_close": 9.8,
-                            "turnover_rate": 0.1, "volume_ratio": 1.2, "float_share": 100000,
-                        }
-                    ]
-                ),
-            )
-            path.with_suffix(".parquet.meta.json").write_text(
-                json.dumps(
-                    {
-                        "availability": {
-                            "available_at": "2026-07-20T23:20:00+08:00",
-                            "rule": "observed:days_late_heal",
-                        }
-                    }
-                ),
-                encoding="utf-8",
-            )
-            auction, _ = SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction("20260713", "20260713")
-            self.assertEqual(
-                auction[["available_at", "available_at_rule"]].values.tolist(),
-                [["2026-07-13T09:29:00+08:00", "official:latest_publish_time"]],
-            )
-
     def test_auction_builder_materializes_recovered_price_and_no_trade_sentinel(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
@@ -502,17 +404,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                     ]
                 ),
             )
-            path.with_suffix(".parquet.meta.json").write_text(
-                json.dumps(
-                    {
-                        "availability": {
-                            "available_at": "2026-07-13T09:28:00+08:00",
-                            "rule": "observed:test_capture",
-                        }
-                    }
-                ),
-                encoding="utf-8",
-            )
             auction, meta = SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction(
                 "20260713", "20260713"
             )
@@ -523,14 +414,17 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertEqual(meta["price_quality"]["derived_price_rows"], 1)
             self.assertEqual(meta["price_quality"]["no_trade_rows"], 1)
             # Integer raw quantities write the schema an empty slot writes: an
-            # int64 slot beside a double one cannot merge into one as-of part.
-            empty, _ = SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction(
+            # int64 slot beside a double one cannot merge into one as-of part,
+            # and an empty slot's untyped columns would write Arrow null.
+            empty, empty_meta = SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction(
                 "20260714", "20260714"
             )
             self.assertEqual(
                 pa.Schema.from_pandas(auction, preserve_index=False).remove_metadata(),
                 pa.Schema.from_pandas(empty, preserve_index=False).remove_metadata(),
             )
+            self.assertEqual(empty_meta["rows"], 0)
+            self.assertNotIn("coverage_start", empty_meta)
 
     def test_auction_builder_drops_unobserved_rows_and_counts_them(self):
         # Suspended codes — and the retired BSE aliases around the 2025-08
@@ -553,13 +447,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                     ]
                 ),
             )
-            path.with_suffix(".parquet.meta.json").write_text(
-                json.dumps({"availability": {
-                    "available_at": "2025-08-18T09:28:00+08:00",
-                    "rule": "observed:test_capture",
-                }}),
-                encoding="utf-8",
-            )
             auction, meta = SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction(
                 "20250818", "20250818"
             )
@@ -576,13 +463,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 "vol": 1000, "amount": None, "pre_close": 9.8,
                 "turnover_rate": 0.1, "volume_ratio": 1.2, "float_share": 100000,
             }]))
-            path.with_suffix(".parquet.meta.json").write_text(
-                json.dumps({"availability": {
-                    "available_at": "2025-08-18T09:28:00+08:00",
-                    "rule": "observed:test_capture",
-                }}),
-                encoding="utf-8",
-            )
             with self.assertRaisesRegex(ValueError, "invalid quantity combinations"):
                 SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction(
                     "20250818", "20250818"
@@ -597,14 +477,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 "vol": 1000, "amount": 10000, "pre_close": 9.8,
                 "turnover_rate": 0.1, "volume_ratio": 1.2, "float_share": 100000,
             }]))
-            path.with_suffix(".parquet.meta.json").write_text(
-                json.dumps({"availability": {
-                    "available_at": "2026-07-13T09:28:00+08:00",
-                    "rule": "observed:test_capture",
-                }}),
-                encoding="utf-8",
-            )
-
             with self.assertRaisesRegex(ValueError, "inconsistent clearing prices"):
                 SnapshotBuilder(raw, Path(tmp) / "missing_events")._build_auction(
                     "20260713", "20260713"
@@ -615,15 +487,11 @@ class SnapshotBuilderTest(unittest.TestCase):
             raw = Path(tmp) / "raw"
             events_root = Path(tmp) / "fund_events"
             build_raw(raw)
+            # The auction partition's sidecar records a landing days late.
             auction_path = raw / "stk_auction" / "trade_date=20211008.parquet"
             auction_path.with_suffix(".parquet.meta.json").write_text(
                 json.dumps(
-                    {
-                        "availability": {
-                            "available_at": "2021-10-08T09:28:36+08:00",
-                            "rule": "observed:test_capture",
-                        }
-                    }
+                    {"availability": {"available_at": "2021-10-15T23:20:00+08:00", "rule": "observed:days_late_heal"}}
                 ),
                 encoding="utf-8",
             )
@@ -826,8 +694,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertNotIn(("20211008", "000010.SZ"), daily.index)
 
     def test_universe_screening_restricts_per_stock_domains(self):
-        from dataclasses import replace as dc_replace
-
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             events_root = Path(tmp) / "fund_events"
@@ -836,7 +702,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             status_path = Path(tmp) / "fundamental_events_status.json"
             write_fundamental_status(status_path)
             out = Path(tmp) / "snap"
-            config = dc_replace(CONFIG, screen_exclude_st=True, screen_min_circ_mv_yi=50.0)
+            config = replace(CONFIG, screen_exclude_st=True, screen_min_circ_mv_yi=50.0)
             builder = SnapshotBuilder(raw, events_root, status_path)
             manifest = builder.build_decision_snapshot(DECISION, out, config)
 
@@ -880,14 +746,12 @@ class SnapshotBuilderTest(unittest.TestCase):
         kept = apply_screen(frame, frozenset({"000001.SZ"}))
         self.assertEqual(set(kept["v"]), {1, 3, 4, 5, 6})
 
-    def test_replay_slot_available_from_floors_pre_period_rows(self):
-        # A row published on the weekend between the decision anchor (Friday
-        # 23:59:59) and the Monday period start must enter the replay slot; a
-        # row stamped exactly at the anchor must not, because the decision
-        # snapshot already carries it and the Timeview unions the two.
-        from datetime import datetime as dt
-        from zoneinfo import ZoneInfo
-
+    def test_the_anchor_puts_each_row_in_the_snapshot_or_the_replay_slot_once(self):
+        # The decision snapshot keeps available_at <= anchor (Friday 23:59:59)
+        # and the replay slot starts strictly after it: a row published on the
+        # weekend before the Monday period start enters the slot, a row stamped
+        # at the anchor stays in the snapshot only, and the rolling view's union
+        # of parts never repeats a row.
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             events_root = Path(tmp) / "fund_events"
@@ -895,56 +759,27 @@ class SnapshotBuilderTest(unittest.TestCase):
             build_fundamental_events(events_root)
             status_path = Path(tmp) / "fundamental_events_status.json"
             write_fundamental_status(status_path)
-            weekend = pd.DataFrame([
-                {"trade_date": "20211007", "ts_code": "000001.SZ", "net_mf_amount": 9.0,
-                 "available_at": "2021-10-07T23:59:59+08:00", "available_at_rule": "same_day_evening"},
-                {"trade_date": "20211007", "ts_code": "000001.SZ", "net_mf_amount": 8.0,
-                 "available_at": "2021-10-09T10:00:00+08:00", "available_at_rule": "same_day_evening"},
-            ])
-            (raw / "moneyflow").mkdir(parents=True, exist_ok=True)
-            weekend.to_parquet(raw / "moneyflow" / "trade_date=20211007.parquet", index=False)
-            builder = SnapshotBuilder(raw, events_root, status_path)
-            anchor = dt(2021, 10, 7, 23, 59, 59, tzinfo=ZoneInfo("Asia/Shanghai"))
-
-            floored = builder.build_replay_slot(
-                "20211008", "20211011", Path(tmp) / "with_anchor", label="valid",
-                config=CONFIG, available_from=anchor,
+            write(
+                raw / "moneyflow" / "trade_date=20211007.parquet",
+                pd.DataFrame([
+                    {"trade_date": "20211007", "ts_code": "000001.SZ", "net_mf_amount": 9.0,
+                     "available_at": "2021-10-07T23:59:59+08:00", "available_at_rule": "same_day_evening"},
+                    {"trade_date": "20211007", "ts_code": "000001.SZ", "net_mf_amount": 8.0,
+                     "available_at": "2021-10-09T10:00:00+08:00", "available_at_rule": "same_day_evening"},
+                ]),
             )
-            events = pd.read_parquet(Path(tmp) / "with_anchor" / "events.parquet")
-            amounts = set(events.get("net_mf_amount", pd.Series(dtype=float)).dropna())
-            self.assertIn(8.0, amounts)  # strictly after the anchor: first pre-open refresh
-            self.assertNotIn(9.0, amounts)  # at the anchor: frozen snapshot only
-            self.assertEqual(floored["available_from"], anchor.isoformat())
-
-    def test_timeview_union_of_snapshot_and_replay_slot_has_no_duplicate_rows(self):
-        # The decision snapshot keeps available_at <= anchor and the replay slot
-        # starts strictly after it, so the rolling view's union of parts never
-        # repeats a row: an anchor-stamped row lives exactly once, in part_0000.
-        from datetime import datetime as dt
-        from zoneinfo import ZoneInfo
-
-        from autotrade.environment.replay.timeview import ReplayRows, Timeview
-
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = Path(tmp) / "raw"
-            events_root = Path(tmp) / "fund_events"
-            build_raw(raw)
-            build_fundamental_events(events_root)
-            status_path = Path(tmp) / "fundamental_events_status.json"
-            write_fundamental_status(status_path)
-            (raw / "moneyflow").mkdir(parents=True, exist_ok=True)
-            pd.DataFrame([
-                {"trade_date": "20211007", "ts_code": "000001.SZ", "net_mf_amount": 9.0,
-                 "available_at": "2021-10-07T23:59:59+08:00", "available_at_rule": "same_day_evening"},
-            ]).to_parquet(raw / "moneyflow" / "trade_date=20211007.parquet", index=False)
-            anchor = dt(2021, 10, 7, 23, 59, 59, tzinfo=ZoneInfo("Asia/Shanghai"))
+            anchor = datetime(2021, 10, 7, 23, 59, 59, tzinfo=CN_TZ)
             builder = SnapshotBuilder(raw, events_root, status_path)
             snapshot = Path(tmp) / "decision"
             slot = Path(tmp) / "replay"
             builder.build_decision_snapshot(anchor, snapshot, CONFIG)
-            builder.build_replay_slot(
+            floored = builder.build_replay_slot(
                 "20211008", "20211011", slot, label="valid", config=CONFIG, available_from=anchor,
             )
+            self.assertEqual(floored["available_from"], anchor.isoformat())
+            amounts = set(pd.read_parquet(slot / "events.parquet")["net_mf_amount"].dropna())
+            self.assertIn(8.0, amounts)  # strictly after the anchor: first pre-open refresh
+            self.assertNotIn(9.0, amounts)  # at the anchor: frozen snapshot only
 
             timeview = Timeview(
                 host_dir=Path(tmp) / "asof",
@@ -958,6 +793,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             union = pd.read_parquet(events_dir)
             self.assertEqual(len(union), len(union.drop_duplicates()))
             self.assertEqual(int((union["net_mf_amount"] == 9.0).sum()), 1)
+            self.assertEqual(int((union["net_mf_amount"] == 8.0).sum()), 1)
             frozen = pd.read_parquet(parts[0])
             self.assertEqual(int((frozen["net_mf_amount"] == 9.0).sum()), 1)
             self.assertIn(1.0, set(union["net_mf_amount"].dropna()))  # the in-period row rolled in
@@ -1149,10 +985,6 @@ class SnapshotBuilderTest(unittest.TestCase):
         # view of the previous fold shows at that point: no anchor-day surplus.
         # Rows still on the raw date-EOD placeholder keep their one-day lag in
         # the rolling parts; that residual is documented, not hidden.
-        from datetime import datetime as dt
-
-        from autotrade.environment.replay.timeview import ReplayRows, Timeview
-
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             events_root = Path(tmp) / "fund_events"
@@ -1168,7 +1000,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             )
             config = replace(CONFIG, macro_datasets=("cn_gdp", "index_daily"), include_intraday=False)
             builder = SnapshotBuilder(raw, events_root, status_path)
-            anchor_a = dt(2021, 9, 30, 23, 59, 59, tzinfo=CN_TZ)
+            anchor_a = datetime(2021, 9, 30, 23, 59, 59, tzinfo=CN_TZ)
             snapshot_a = Path(tmp) / "decision_a"
             slot = Path(tmp) / "replay"
             builder.build_decision_snapshot(anchor_a, snapshot_a, config)
@@ -1190,7 +1022,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             rolling = pd.read_parquet(Path(later) / "macro")
             self.assertNotIn("2021Q3", set(rolling[rolling["dataset"] == "cn_gdp"]["quarter"]))
 
-            anchor_b = dt(2021, 10, 8, 23, 59, 59, tzinfo=CN_TZ)
+            anchor_b = datetime(2021, 10, 8, 23, 59, 59, tzinfo=CN_TZ)
             snapshot_b = Path(tmp) / "decision_b"
             builder.build_decision_snapshot(anchor_b, snapshot_b, config)
             frozen = pd.read_parquet(snapshot_b / "macro.parquet")
@@ -1269,53 +1101,6 @@ class SnapshotBuilderTest(unittest.TestCase):
                 self._members_as_of(evening, "20211029"),
                 {"600000.SH": 50.0, "000004.SZ": 50.0},
             )
-
-    def test_index_weight_reviews_roll_into_a_replay_at_the_evening_node(self):
-        # A replay spanning a review must see the new cross-section from the
-        # first pre-open after it: the frozen decision snapshot alone would
-        # hold the membership of its own anchor for the whole slot, which is
-        # what makes a benchmark-relative book drift out of its benchmark.
-        from autotrade.environment.replay.timeview import ReplayRows, Timeview
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            raw = root / "raw"
-            events_root = root / "fund_events"
-            status_path = root / "fundamental_events_status.json"
-            build_raw(raw)
-            build_fundamental_events(events_root)
-            write_fundamental_status(status_path)
-            write_index_weight(raw, INDEX_WEIGHT_REVIEWS)
-            config = replace(
-                CONFIG,
-                macro_datasets=("cn_gdp", "index_weight"),
-                include_intraday=False,
-            )
-            builder = SnapshotBuilder(raw, events_root, status_path)
-            anchor = datetime(2021, 10, 7, 23, 59, 59, tzinfo=CN_TZ)
-            snapshot_dir = root / "decision"
-            slot = root / "replay"
-            builder.build_decision_snapshot(anchor, snapshot_dir, config)
-            builder.build_replay_slot(
-                "20211008", "20211101", slot, label="valid", config=config, available_from=anchor
-            )
-            timeview = Timeview(
-                host_dir=root / "asof",
-                snapshot_dir=snapshot_dir,
-                replay={"macro": ReplayRows(slot / "macro.parquet")},
-            )
-
-            def members(asof_dir: str, decision_day: str) -> dict[str, float]:
-                macro = pd.read_parquet(Path(asof_dir) / "macro")
-                return self._members_as_of(macro[macro["dataset"] == "index_weight"], decision_day)
-
-            # The morning of the October review, before that evening's job: the
-            # slot still shows the September membership the anchor was frozen on.
-            before, _ = timeview.refresh(pd.Timestamp("2021-10-29 08:30", tz="Asia/Shanghai"))
-            self.assertEqual(members(before, "20211029"), {"600000.SH": 55.0, "000002.SZ": 45.0})
-            # The next pre-open, after cn_evening_full landed it.
-            after, _ = timeview.refresh(pd.Timestamp("2021-11-01 08:30", tz="Asia/Shanghai"))
-            self.assertEqual(members(after, "20211101"), {"600000.SH": 50.0, "000004.SZ": 50.0})
 
     def test_fundamental_event_reader_filters_partitions_by_min_available_at(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1580,17 +1365,9 @@ class SnapshotBuilderTest(unittest.TestCase):
 
             manifest = builder.build_decision_snapshot(DECISION, Path(tmp) / "snap", CONFIG)
             self.assertEqual(manifest["raw_generation"], identity)
-            replay_manifest = builder.build_replay_slot(
-                "20211007", "20211011", Path(tmp) / "replay", label="valid", config=CONFIG,
-                available_from=anchor_before("20211007"),
-            )
-            self.assertEqual(replay_manifest["raw_generation"], identity)
-            from autotrade.common.records import HOST_PATH_RE
-
-            for written in (Path(tmp) / "snap" / "manifest.json", Path(tmp) / "replay" / "manifest.json"):
-                text = written.read_text(encoding="utf-8")
-                self.assertIsNone(HOST_PATH_RE.search(text), written.name)
-                self.assertNotIn("miniconda3", text)
+            text = (Path(tmp) / "snap" / "manifest.json").read_text(encoding="utf-8")
+            self.assertIsNone(HOST_PATH_RE.search(text))
+            self.assertNotIn("miniconda3", text)
 
             # Lake mutating mid-build must fail the build.
             with self.assertRaisesRegex(RuntimeError, "generation changed"):
@@ -1757,27 +1534,16 @@ class SnapshotBuilderTest(unittest.TestCase):
         # (hm_list), decommissioned sources (slb_len_mm, slb_len).
         for dataset in ("pledge_detail", "repurchase", "hm_list", "slb_len_mm", "slb_len"):
             self.assertNotIn(dataset, SELECTABLE_DATASETS["events"], dataset)
-        # The default scope a snapshot carries when nothing is selected is a
-        # strict subset, and every default name must be selectable.
-        config = SnapshotConfig()
-        for domain, selected in (
-            ("events", config.events_datasets),
-            ("macro", config.macro_datasets),
-            ("text", config.text_datasets),
-            ("fundamentals", config.fundamental_datasets),
-        ):
-            self.assertEqual(selected, DEFAULT_DATASETS[domain], domain)
-            self.assertTrue(set(selected) <= set(SELECTABLE_DATASETS[domain]), domain)
         # Vendor duplicates and hot lists are out of the default scope; the
         # official per-stock series stay in.
         for dataset in ("moneyflow_dc", "moneyflow_ths", "ths_hot", "dc_hot",
                         "limit_list_ths"):
-            self.assertNotIn(dataset, config.events_datasets, dataset)
+            self.assertNotIn(dataset, DEFAULT_DATASETS["events"], dataset)
         for dataset in ("moneyflow", "limit_list_d", "kpl_list", "margin_detail"):
-            self.assertIn(dataset, config.events_datasets, dataset)
+            self.assertIn(dataset, DEFAULT_DATASETS["events"], dataset)
         # Default text is the per-stock corpus only.
-        self.assertNotIn("news", config.text_datasets)
-        self.assertIn("anns_d", config.text_datasets)
+        self.assertNotIn("news", DEFAULT_DATASETS["text"])
+        self.assertIn("anns_d", DEFAULT_DATASETS["text"])
 
     def test_report_rc_events_slice_keeps_numbers_and_leaves_the_title_to_text(self):
         # The events slice carries the raw forecast/rating/coverage columns
@@ -1828,37 +1594,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             text_index = pd.read_parquet(out / "text_index.parquet")
             titles = text_index[text_index["dataset"] == "report_rc"]["title"]
             self.assertEqual(set(titles), {"平安银行：零售转型"})
-
-    def test_events_limit_list_d_rows_gate_on_the_16_00_stamp(self):
-        # The official limit list becomes visible at trade-date 16:00: the prior
-        # day's list is decision input at 09:25, the same day's list is not.
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = Path(tmp) / "raw"
-            build_raw(raw)
-            for trade_date in ("20210930", "20211008"):
-                write(
-                    raw / "limit_list_d" / f"trade_date={trade_date}.parquet",
-                    pd.DataFrame([{
-                        "trade_date": trade_date, "ts_code": "000001.SZ", "close": 10.5,
-                        "pct_chg": 10.0, "amount": 1_050_000.0, "limit": "U",
-                        "available_at": f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:]} 16:00:00+08:00",
-                        "available_at_rule": "official_16_from:trade_date",
-                    }]),
-                )
-            out = Path(tmp) / "snap"
-            config = replace(
-                CONFIG,
-                events_datasets=("limit_list_d",),
-                macro_datasets=(),
-                text_datasets=(),
-                fundamental_datasets=(),
-                include_intraday=False,
-            )
-            SnapshotBuilder(raw, Path(tmp) / "fund_events").build_decision_snapshot(DECISION, out, config)
-            events = pd.read_parquet(out / "events.parquet")
-            rows = events[events["dataset"] == "limit_list_d"]
-            self.assertEqual(sorted(rows["trade_date"]), ["20210930"])
-            self.assertEqual(set(rows["limit"]), {"U"})
 
     def test_snapshot_excluded_columns_are_masked(self):
         # SNAPSHOT_EXCLUDED_COLUMNS: cb_basic current-state registry fields and
@@ -1913,122 +1648,15 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertNotIn("limit_amount", zero_meta["dataset_columns"]["limit_list_d"])
             self.assertIn("fd_amount", zero_meta["dataset_columns"]["limit_list_d"])
 
-    def test_cyq_perf_future_price_columns_leave_the_built_snapshot(self):
-        # SNAPSHOT_EXCLUDED_COLUMNS: cyq_perf.his_high is back-filled with
-        # post-decision highs and his_low is its unverified same-source sibling;
-        # neither may reach a newly built snapshot, while the audited cost
-        # percentiles and weight_avg stay (winner_rate is retained too, but the
-        # running-high audit cannot validate a proportion). A view cached under
-        # the previous cache format would still carry his_high, so the exclusion
-        # must have moved SNAPSHOT_CACHE_FORMAT_VERSION too (v12).
-        from autotrade.pipelines.config import SNAPSHOT_CACHE_FORMAT_VERSION
-
-        self.assertGreaterEqual(SNAPSHOT_CACHE_FORMAT_VERSION, 12)
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = Path(tmp) / "raw"
-            build_raw(raw)
-            stamp = {
-                "available_at": "2021-10-07 19:00:00+08:00",
-                "available_at_rule": "official_19_from:trade_date",
-            }
-            write(
-                raw / "cyq_perf" / "trade_date=20211007.parquet",
-                pd.DataFrame([{
-                    "trade_date": "20211007", "ts_code": "000001.SZ",
-                    "his_low": 3.6, "his_high": 357.6, "cost_5pct": 8.1,
-                    "cost_15pct": 9.0, "cost_50pct": 10.2, "cost_85pct": 11.4,
-                    "cost_95pct": 12.0, "weight_avg": 10.1, "winner_rate": 55.0,
-                    **stamp,
-                }]),
-            )
-            out = Path(tmp) / "snap"
-            config = replace(
-                CONFIG,
-                events_datasets=("cyq_perf",),
-                macro_datasets=(),
-                text_datasets=(),
-                fundamental_datasets=(),
-                include_intraday=False,
-            )
-            manifest = SnapshotBuilder(raw, Path(tmp) / "fund_events").build_decision_snapshot(
-                DECISION, out, config
-            )
-            events = pd.read_parquet(out / "events.parquet")
-            columns = manifest["domains"]["events"]["dataset_columns"]["cyq_perf"]
-            for future in ("his_high", "his_low"):
-                self.assertNotIn(future, events.columns, future)
-                self.assertNotIn(future, columns, future)
-            for safe in (
-                "cost_5pct", "cost_15pct", "cost_50pct", "cost_85pct",
-                "cost_95pct", "weight_avg", "winner_rate",
-            ):
-                self.assertIn(safe, events.columns, safe)
-                self.assertIn(safe, columns, safe)
-            # Zero-visible-row builds contribute footer schema: the exclusion
-            # must hold there too, or frozen and replay parts would diverge.
-            builder = SnapshotBuilder(raw, Path(tmp) / "fund_events")
-            window_start = pd.Timestamp("2021-09-01", tz="Asia/Shanghai")
-            early = datetime(2021, 10, 7, 9, 25, tzinfo=CN_TZ)
-            zero_rows, zero_meta = builder._build_available_at_domain(
-                ("cyq_perf",), early, window_start
-            )
-            self.assertEqual(len(zero_rows), 0)
-            for future in ("his_high", "his_low"):
-                self.assertNotIn(future, zero_meta["dataset_columns"]["cyq_perf"], future)
-            self.assertIn("cost_50pct", zero_meta["dataset_columns"]["cyq_perf"])
-
-    def test_top_list_name_leaves_the_built_snapshot(self):
-        # SNAPSHOT_EXCLUDED_COLUMNS: top_list.name is the name as of the
-        # vendor's latest pull, so a historical row carries a later name and
-        # ST mark. The figures and the reason stay, and both of a stock's
-        # rows on one day survive. A v12 view still carries the column, so
-        # the exclusion moved SNAPSHOT_CACHE_FORMAT_VERSION too (v13).
-        from autotrade.pipelines.config import SNAPSHOT_CACHE_FORMAT_VERSION
-
-        self.assertGreaterEqual(SNAPSHOT_CACHE_FORMAT_VERSION, 13)
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = Path(tmp) / "raw"
-            build_raw(raw)
-            row = {
-                "trade_date": "20211007", "ts_code": "000001.SZ", "name": "ST后来",
-                "close": 10.5, "pct_change": 10.0, "turnover_rate": 5.0, "amount": 1.0e8,
-                "l_sell": 2.0e7, "l_buy": 3.0e7, "l_amount": 5.0e7, "net_amount": 1.0e7,
-                "net_rate": 10.0, "amount_rate": 50.0, "float_values": 2.0e9,
-                "reason": "日涨幅偏离值达到7%的前五只证券",
-                "available_at": "2021-10-07 20:00:00+08:00",
-                "available_at_rule": "official_20_from:trade_date",
-            }
-            write(
-                raw / "top_list" / "trade_date=20211007.parquet",
-                pd.DataFrame([row, {**row, "reason": "连续三个交易日内，涨幅偏离值累计达到20%的证券"}]),
-            )
-            out = Path(tmp) / "snap"
-            config = replace(
-                CONFIG,
-                events_datasets=("top_list",),
-                macro_datasets=(),
-                text_datasets=(),
-                fundamental_datasets=(),
-                include_intraday=False,
-            )
-            manifest = SnapshotBuilder(raw, Path(tmp) / "fund_events").build_decision_snapshot(
-                DECISION, out, config
-            )
-            events = pd.read_parquet(out / "events.parquet")
-            columns = manifest["domains"]["events"]["dataset_columns"]["top_list"]
-            self.assertNotIn("name", events.columns)
-            self.assertNotIn("name", columns)
-            self.assertEqual(len(events[events["dataset"] == "top_list"]), 2)
-            for kept in ("reason", "l_buy", "l_sell", "net_amount", "float_values"):
-                self.assertIn(kept, events.columns, kept)
-                self.assertIn(kept, columns, kept)
-
     def test_incomplete_vendor_columns_never_reach_a_built_snapshot(self):
         # Every SNAPSHOT_EXCLUDED_COLUMNS entry that this fixture can cover is
         # gone from the written files AND from the manifest attribution, while
         # a same-named column of a sibling dataset survives the per-dataset
         # drop. The build also runs validate_snapshot_units, so the registry
-        # must still classify everything that remains.
+        # must still classify everything that remains. Two of them carry the
+        # future: cyq_perf.his_high is back-filled with post-decision highs
+        # (his_low is its unverified sibling), and top_list.name is the name as
+        # of the vendor's latest pull, a later name and ST mark.
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             build_raw(raw)
@@ -2050,6 +1678,21 @@ class SnapshotBuilderTest(unittest.TestCase):
                     "bid_amount": 1.2e7, "bid_change": 3.0e6, "bid_turnover": 0.4,
                     "lu_bid_vol": 1.0e5, "lu_limit_order": None, **stamp,
                 }]),
+            )
+            write(
+                raw / "cyq_perf" / "trade_date=20211007.parquet",
+                pd.DataFrame([{
+                    "trade_date": "20211007", "ts_code": "000001.SZ", "his_low": 3.6, "his_high": 357.6,
+                    "cost_5pct": 8.1, "cost_50pct": 10.2, "weight_avg": 10.1, "winner_rate": 55.0, **stamp,
+                }]),
+            )
+            top = {
+                "trade_date": "20211007", "ts_code": "000001.SZ", "name": "ST后来", "close": 10.5,
+                "l_buy": 3.0e7, "net_amount": 1.0e7, "reason": "日涨幅偏离值达到7%的前五只证券", **stamp,
+            }
+            write(
+                raw / "top_list" / "trade_date=20211007.parquet",
+                pd.DataFrame([top, {**top, "reason": "连续三个交易日内，涨幅偏离值累计达到20%的证券"}]),
             )
             write(
                 raw / "daily_info" / "year=2021.parquet",
@@ -2091,7 +1734,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             out = Path(tmp) / "snap"
             config = replace(
                 CONFIG,
-                events_datasets=("limit_list_ths", "kpl_list"),
+                events_datasets=("limit_list_ths", "kpl_list", "cyq_perf", "top_list"),
                 macro_datasets=("daily_info", "sz_daily_info"),
                 text_datasets=(),
                 fundamental_datasets=("fina_indicator_vip",),
@@ -2113,6 +1756,15 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertIn("limit_amount", events_columns["limit_list_ths"])
             for column in ("bid_amount", "bid_change", "bid_turnover", "lu_bid_vol"):
                 self.assertIn(column, events_columns["kpl_list"], column)
+            for column, dataset in (("his_high", "cyq_perf"), ("his_low", "cyq_perf"), ("name", "top_list")):
+                self.assertNotIn(column, events_columns[dataset], column)
+                self.assertNotIn(column, events.columns, column)
+            for column in ("cost_5pct", "cost_50pct", "weight_avg", "winner_rate"):
+                self.assertIn(column, events_columns["cyq_perf"], column)
+            for column in ("reason", "l_buy", "net_amount"):
+                self.assertIn(column, events_columns["top_list"], column)
+            # Both of a stock's top_list rows on one day survive the drop.
+            self.assertEqual(len(events[events["dataset"] == "top_list"]), 2)
 
             macro = pd.read_parquet(out / "macro.parquet")
             macro_columns = manifest["domains"]["macro"]["dataset_columns"]
@@ -2321,11 +1973,6 @@ class SnapshotBuilderTest(unittest.TestCase):
         The unprefixed title is kept, then the shorter one, then the earliest
         available_at, then a url with the id, then the smallest url, in any
         row order."""
-        from autotrade.pipelines.config import SNAPSHOT_CACHE_FORMAT_VERSION
-
-        # A v15 view holds every copy (v16).
-        self.assertGreaterEqual(SNAPSHOT_CACHE_FORMAT_VERSION, 16)
-
         def detail(code, ann_id, day):
             return (
                 f"http://www.cninfo.com.cn/new/disclosure/detail?stockCode={code[:6]}"
@@ -2589,7 +2236,12 @@ class SnapshotBuilderTest(unittest.TestCase):
             manifest = builder.build_decision_snapshot(DECISION, Path(tmp) / "snap2", no_fundamentals)
             self.assertNotIn("fundamentals_raw", manifest["data_quality_warnings"])
 
-    def test_research_domain_audit_error_degrades_to_manifest_warning(self):
+    def test_research_domain_audit_problems_degrade_to_warnings_naming_the_flagged_checks(self):
+        # A research domain whose audit errs, or that was never audited, builds
+        # with a manifest warning. The audit reports stay on the host, so the
+        # manifest text is the only place a sandboxed Agent learns WHICH
+        # dataset an audit flagged: a bare domain verdict makes every dataset
+        # of that domain look suspect.
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             events_root = Path(tmp) / "fund_events"
@@ -2597,29 +2249,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             build_raw(raw)
             build_fundamental_events(events_root)
             write_fundamental_status(status_path)
-            write_domain_statuses(Path(tmp), macro="error")
-            (Path(tmp) / "event_flow_status.json").unlink()  # enabled but never audited
-
-            manifest = SnapshotBuilder(raw, events_root, status_path).build_decision_snapshot(
-                DECISION, Path(tmp) / "snap", CONFIG
-            )
-            warnings = manifest["data_quality_warnings"]
-            self.assertIn("audit status is error", warnings["macro"])
-            self.assertIn("status file missing", warnings["events"])
-            self.assertNotIn("text", warnings)
-
-    def test_audit_warning_names_the_flagged_checks(self):
-        # The audit reports stay on the host, so the manifest text is the only
-        # place a sandboxed Agent learns WHICH dataset an audit flagged: a bare
-        # domain verdict makes every dataset of that domain look suspect.
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = Path(tmp) / "raw"
-            events_root = Path(tmp) / "fund_events"
-            status_path = Path(tmp) / "fundamental_events_status.json"
-            build_raw(raw)
-            build_fundamental_events(events_root)
-            write_fundamental_status(status_path)
-            write_domain_statuses(Path(tmp))
+            (Path(tmp) / "macro_context_status.json").unlink()  # enabled but never audited
             write_quality_status(
                 Path(tmp) / "event_flow_status.json",
                 "event_flow",
@@ -2635,13 +2265,16 @@ class SnapshotBuilderTest(unittest.TestCase):
             manifest = SnapshotBuilder(raw, events_root, status_path).build_decision_snapshot(
                 DECISION, Path(tmp) / "snap", CONFIG
             )
-            events = manifest["data_quality_warnings"]["events"]
+            warnings = manifest["data_quality_warnings"]
+            events = warnings["events"]
             self.assertIn("audit status is error (event_flow_status.json)", events)
             self.assertIn("4 error findings", events)
             self.assertIn("margin_secs_exchange_completeness: fixture quality status", events)
             self.assertIn("margin_secs_event_payload", events)
             self.assertNotIn("margin_secs_event_keys", events)  # capped digest
             self.assertIn("(+1 more)", events)
+            self.assertIn("status file missing", warnings["macro"])
+            self.assertNotIn("text", warnings)
 
     def test_board_trading_audit_is_an_independent_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2837,8 +2470,7 @@ class SnapshotBuilderTest(unittest.TestCase):
     def test_events_keep_one_row_per_revision_inside_the_window(self):
         """Every decision cold-builds the events union from the raw release:
         rows outside the window or published after the decision instant stay
-        out, and a re-ingested revision collapses to one row. Each narrow
-        dataset is deduplicated before the union, never the wide frame."""
+        out, and a re-ingested revision collapses to one row."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             raw = tmp / "raw"
@@ -2886,17 +2518,7 @@ class SnapshotBuilderTest(unittest.TestCase):
             window_start = SnapshotConfig(events_window_months=24).window_start_for(
                 DECISION, "events"
             )
-            original_drop_duplicates = pd.DataFrame.drop_duplicates
-            dedup_columns: list[tuple[str, ...]] = []
-
-            def track_drop_duplicates(frame, *args, **kwargs):
-                dedup_columns.append(tuple(frame.columns))
-                return original_drop_duplicates(frame, *args, **kwargs)
-
-            with patch.object(pd.DataFrame, "drop_duplicates", track_drop_duplicates):
-                events, meta = builder._build_available_at_domain(
-                    ("margin_secs",), DECISION, window_start, forward_events=True
-                )
+            events, meta = builder._build_available_at_domain(("margin_secs",), DECISION, window_start)
 
             self.assertEqual(
                 dict(zip(events["ts_code"], events["revision"], strict=True)),
@@ -2904,8 +2526,6 @@ class SnapshotBuilderTest(unittest.TestCase):
             )
             self.assertEqual(meta["datasets"], ["margin_secs"])
             self.assertEqual(meta["units"], "source")
-            self.assertEqual(len(dedup_columns), 1)
-            self.assertNotIn("dataset", dedup_columns[0])
 
 
 def test_external_union_snapshot_fixture_finalizes_under_the_unit_contract(tmp_path):

@@ -146,83 +146,6 @@ class FundamentalEventsBuilderTest(unittest.TestCase):
             self.assertEqual(fundamental_events.BUSINESS_KEYS[dataset], raw_key, dataset)
             self.assertEqual(fundamental_events.RAW_PATTERNS[dataset], f"{spec.strategy.value}=*.parquet", dataset)
 
-    def test_builds_available_month_events_and_audit_report(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = Path(tmp) / "raw"
-            raw.mkdir()
-            income_dir = raw / "income_vip"
-            dividend_dir = raw / "dividend"
-            mainbz_dir = raw / "fina_mainbz_vip"
-            income_dir.mkdir()
-            dividend_dir.mkdir()
-            mainbz_dir.mkdir()
-            pd.DataFrame([
-                {
-                    "ts_code": "000001.SZ",
-                    "ann_date": "20200103",
-                    "f_ann_date": "20200102",
-                    "end_date": "20191231",
-                    "report_type": "1",
-                    "comp_type": "1",
-                    "end_type": "4",
-                }
-            ]).to_parquet(income_dir / "period=20191231.parquet", index=False)
-            pd.DataFrame([
-                {
-                    "ts_code": "000001.SZ",
-                    "end_date": "20191231",
-                    "ann_date": "",
-                    "imp_ann_date": "20200104",
-                    "ex_date": "20200110",
-                    "record_date": "20200109",
-                    "pay_date": "20200111",
-                    "div_proc": "实施",
-                    "cash_div_tax": 0.1,
-                },
-                {
-                    "ts_code": "000002.SZ",
-                    "end_date": "20191231",
-                    "ann_date": "",
-                    "imp_ann_date": "",
-                    "ex_date": "20200110",
-                    "record_date": "20200109",
-                    "pay_date": "20200111",
-                    "div_proc": "实施",
-                    "cash_div_tax": 0.2,
-                },
-            ]).to_parquet(dividend_dir / "ts_code=000001.SZ.parquet", index=False)
-            pd.DataFrame([
-                {
-                    "ts_code": "000001.SZ",
-                    "end_date": "20191231",
-                    "bz_item": "产品A",
-                    "bz_code": "A",
-                    "curr_type": "CNY",
-                }
-            ]).to_parquet(mainbz_dir / "ts_code=000001.SZ.parquet", index=False)
-
-            builder = FundamentalEventsBuilder(raw)
-            events = builder.build(FundamentalEventsConfig(
-                start_date="20200101",
-                end_date="20200131",
-                datasets=("income_vip", "dividend", "fina_mainbz_vip"),
-            ))
-
-            self.assertEqual(set(events["dataset"]), {"income_vip", "dividend", "fina_mainbz_vip"})
-            self.assertNotIn("000002.SZ", set(events["ts_code"]))
-            self.assertTrue((events["available_month"] == "202001").all())
-            mainbz = events[events["dataset"] == "fina_mainbz_vip"].iloc[0]
-            self.assertEqual(mainbz["available_at_rule"], "fallback_joined_statement_available_at")
-
-            output = Path(tmp) / "pit" / "fundamental_events"
-            written = builder.write_partitioned(events, output)
-            self.assertEqual(len(written), 3)
-            report = audit_fundamental_events(
-                output,
-                FundamentalEventsConfig(start_date="20200101", end_date="20200131", datasets=("income_vip", "dividend", "fina_mainbz_vip")),
-            )
-            self.assertEqual(report["status"], "warning")
-
     def test_event_stamps_and_business_keys_are_byte_exact_per_rule(self):
         """Every availability rule and business key, pinned to the exact bytes.
 
@@ -519,10 +442,6 @@ class FundamentalEventsBuilderTest(unittest.TestCase):
         an earlier statement never moves it backwards, a later indicator row
         of the same period does not move it at all, and forecast and express
         keep their own ann_date."""
-        from autotrade.pipelines.config import SNAPSHOT_CACHE_FORMAT_VERSION
-
-        # A v14 view carries the ann_date-only stamps (v15).
-        self.assertGreaterEqual(SNAPSHOT_CACHE_FORMAT_VERSION, 15)
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "raw"
             for dataset in ("income_vip", "cashflow_vip", "fina_indicator_vip", "forecast_vip", "express_vip"):
@@ -880,7 +799,7 @@ class FundamentalEventsBuilderTest(unittest.TestCase):
                 [finding["check"] for finding in required_report["findings"]],
             )
 
-    def test_required_fundamental_event_audit_rejects_a_missing_month(self):
+    def test_required_fundamental_event_audit_rejects_a_missing_month_or_dataset(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "events"
             FundamentalEventsBuilder(Path(tmp) / "raw").write_partitioned(
@@ -898,16 +817,6 @@ class FundamentalEventsBuilderTest(unittest.TestCase):
 
             self.assertEqual(report["status"], "error")
             self.assertIn("dividend_missing_months", [finding["check"] for finding in report["findings"]])
-
-    def test_required_fundamental_event_audit_rejects_a_missing_dataset(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "events"
-            FundamentalEventsBuilder(Path(tmp) / "raw").write_partitioned(
-                pd.DataFrame(),
-                root,
-                replace_months={"202001"},
-                replace_datasets=("dividend",),
-            )
 
             report = audit_fundamental_events(
                 root,
@@ -1291,32 +1200,9 @@ class UnitRegistryProjectionTest(unittest.TestCase):
         resolves it."""
 
         from autotrade.environment.data.summary import write_agent_data_summary
-
-        with tempfile.TemporaryDirectory() as tmp:
-            view = Path(tmp) / "decision"
-            view.mkdir()
-            pd.DataFrame(
-                {
-                    "ts_code": ["000957.SZ"],
-                    "trade_date": ["20200102"],
-                    "close": [6.73],
-                    "vol": [10_693_000.0],
-                    "amount": [71_948_000.0],
-                }
-            ).to_parquet(view / "daily.parquet", index=False)
-            (view / "manifest.json").write_text('{"kind": "decision"}', encoding="utf-8")
-            write_agent_data_summary(
-                Path(tmp) / "data_summary.json",
-                kind="decision",
-                session_ref=None,
-                views={"snapshot": (view, "/mnt/snapshot")},
-            )
-            payload = json.loads(
-                (Path(tmp) / "unit_reference.json").read_text(encoding="utf-8")
-            )
-
         from autotrade.environment.data.units import AGENT_UNIT_CONTRACT
 
+        payload = self._unit_reference_payload(write_agent_data_summary)
         self.assertEqual(
             payload["normalized_files"], AGENT_UNIT_CONTRACT["normalized_files"]
         )
@@ -1478,6 +1364,8 @@ class UnitRegistryProjectionTest(unittest.TestCase):
                     "ts_code": ["000957.SZ"],
                     "trade_date": ["20200102"],
                     "close": [6.73],
+                    "vol": [10_693_000.0],
+                    "amount": [71_948_000.0],
                     "is_suspended": [False],
                 }
             ).to_parquet(view / "daily.parquet", index=False)

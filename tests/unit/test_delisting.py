@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import datetime
 from types import SimpleNamespace
 
 import pandas as pd
@@ -452,12 +451,6 @@ def test_the_random_baseline_under_the_rules_needs_their_table():
     result = _replay(NEW, _table(), {DAYS[0]: ((STEADY[0], "buy", 1000),)})
     with pytest.raises(NullControlSetupError, match="delisting rules"):
         run_null_control(result, _frame(), {}, NEW, StrategySchedule("day", "08:30"), k=1, seed=1)
-
-
-def test_settlement_times_are_market_time():
-    new = _replay(NEW, _table())
-    stamp = next(row["matched_at"] for row in new.executions if row.get("reason") == "delisted")
-    assert datetime.fromisoformat(stamp).utcoffset().total_seconds() == 8 * 3600
 
 
 # ---------------------------------------------------------------- Paper

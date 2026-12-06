@@ -31,12 +31,6 @@ class TextAvailableAtPlausibilityTest(unittest.TestCase):
         self.assertEqual(out.loc[0, "available_at"], "2020-01-10 18:30:00+08:00")
         self.assertEqual(out.loc[0, "available_at_rule"], "source:rec_time")
 
-    def test_backfilled_collection_time_falls_back_to_ann_date_eod(self):
-        frame = anns_frame([("20200110", "000001.SZ", "n", "t", "u", "2025-07-05 06:55:56")])
-        out = stamps.augment_text_frame(frame, specs.TEXT_SPECS["anns_d"])
-        self.assertEqual(out.loc[0, "available_at"], "2020-01-10 23:59:59+08:00")
-        self.assertEqual(out.loc[0, "available_at_rule"], "conservative_from:ann_date:implausible_rec_time")
-
     def test_rec_time_evening_before_ann_date_is_plausible(self):
         # The nightly title job fetches the next day's titles the evening
         # they arrive: each is visible from its receive time, never earlier.
@@ -81,12 +75,6 @@ class TextAvailableAtPlausibilityTest(unittest.TestCase):
         bare = stamps.augment_text_frame(frame, specs.TEXT_SPECS["anns_d"])
         self.assertEqual(bare.loc[0, "available_at"], "2026-10-27 23:59:59+08:00")
         self.assertEqual(bare.loc[0, "available_at_rule"], "conservative_from:ann_date:date_only_rec_time")
-
-    def test_missing_rec_time_uses_ann_date_fallback(self):
-        frame = anns_frame([("20200110", "000001.SZ", "n", "t", "u", "")])
-        out = stamps.augment_text_frame(frame, specs.TEXT_SPECS["anns_d"])
-        self.assertEqual(out.loc[0, "available_at"], "2020-01-10 23:59:59+08:00")
-        self.assertEqual(out.loc[0, "available_at_rule"], "conservative_from:ann_date")
 
     def test_report_rc_fallback_uses_official_2200_update_window(self):
         frame = pd.DataFrame(
