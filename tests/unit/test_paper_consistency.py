@@ -104,6 +104,15 @@ def _matching() -> tuple[BookRecords, dict[str, object]]:
 VINTAGES = {"daily": "v1", "anns_d": "v2"}
 
 
+def _dividend(day: str) -> dict[str, object]:
+    """A cash dividend of 0.10 a share on ``day`` to the 100 shares held."""
+
+    return {
+        "trade_date": day, "symbol": SYMBOL, "last_close": 10.55, "pre_close": 10.45, "cash_per_share": 0.1,
+        "quantity_before": 100, "quantity_after": 100, "cash_credit": 10.0, "dividend_tax_withheld": 0.0,
+    }
+
+
 def test_identical_records_are_consistent_and_nothing_settled_is_never_consistent():
     records, replay = _matching()
     result = compare(records, replay, vintages=VINTAGES, code=CODE)
@@ -146,18 +155,17 @@ def test_an_order_paper_alone_holds_is_the_first_difference_and_what_follows_is_
 
 def test_a_decision_on_an_ex_date_of_a_held_name_differs_by_the_accepted_timing():
     """A replay opens the day (and credits the dividend) before it decides;
-    Paper decides from the previous close."""
+    Paper decides from the previous close. The timing is accepted even when the
+    book ran other code than the check."""
 
     records, replay = _matching()
-    action = {
-        "trade_date": DAYS[2], "symbol": SYMBOL, "last_close": 10.55, "pre_close": 10.45, "cash_per_share": 0.1,
-        "quantity_before": 100, "quantity_after": 100, "cash_credit": 10.0, "dividend_tax_withheld": 0.0,
-    }
-    records.corporate_actions[DAYS[2]] = [dict(action)]
-    replay["corporate_actions"] = [dict(action)]
+    records.corporate_actions[DAYS[2]] = [_dividend(DAYS[2])]
+    replay["corporate_actions"] = [_dividend(DAYS[2])]
     replay["executions"][1]["quantity"] = 200
     first = compare(records, replay, vintages=VINTAGES, code=CODE, repeat=lambda day: [])["first_difference"]
     assert (first["trade_date"], first["level"], first["cause"]) == (DAYS[2], "orders", "ex_date_timing")
+    first = compare(_ran_on(records, "a" * 40), replay, vintages=VINTAGES, code=CODE)["first_difference"]
+    assert first["cause"] == "ex_date_timing"
 
 
 def test_settlement_differences_are_restated_data_when_their_inputs_moved_and_a_rule_otherwise():
@@ -176,10 +184,7 @@ def test_settlement_differences_are_restated_data_when_their_inputs_moved_and_a_
 
     # An ex-date settled from another reference price is restated data.
     records, replay = _matching()
-    action = {
-        "trade_date": DAYS[1], "symbol": SYMBOL, "last_close": 10.55, "pre_close": 10.45, "cash_per_share": 0.1,
-        "quantity_before": 100, "quantity_after": 100, "cash_credit": 10.0, "dividend_tax_withheld": 0.0,
-    }
+    action = _dividend(DAYS[1])
     records.corporate_actions[DAYS[1]] = [dict(action)]
     replay["corporate_actions"] = [{**action, "pre_close": 10.4, "cash_per_share": 0.15, "cash_credit": 15.0}]
     first = compare(records, replay, vintages=VINTAGES, code=CODE)["first_difference"]
@@ -245,21 +250,11 @@ def test_a_cause_reached_by_elimination_names_a_code_change_when_the_book_ran_ot
     assert cause(_ran_on(records, new), new + "-dirty") == ("code_changed", "unresolved", "dirty", [new])
     assert cause(_ran_on(records, new + "-dirty"), new + "-dirty")[2] == "dirty"
 
-    # A settlement difference too; an accepted timing is not one.
+    # A settlement difference too (an accepted timing is not one: the ex-date test).
     records, replay = _matching()
     replay["executions"][0]["price"] = 10.015
     first = compare(_ran_on(records, old), replay, vintages=VINTAGES, code=new)["first_difference"]
     assert (first["level"], first["cause"], first["evidence"]["otherwise"]) == ("fills", "code_changed", "data_revised")
-    records, replay = _matching()
-    action = {
-        "trade_date": DAYS[2], "symbol": SYMBOL, "last_close": 10.55, "pre_close": 10.45, "cash_per_share": 0.1,
-        "quantity_before": 100, "quantity_after": 100, "cash_credit": 10.0, "dividend_tax_withheld": 0.0,
-    }
-    records.corporate_actions[DAYS[2]] = [dict(action)]
-    replay["corporate_actions"] = [dict(action)]
-    replay["executions"][1]["quantity"] = 200
-    first = compare(_ran_on(records, old), replay, vintages=VINTAGES, code=new)["first_difference"]
-    assert first["cause"] == "ex_date_timing"
 
 
 def test_the_code_revision_is_the_checkouts_commit_marked_dirty_when_a_tracked_file_differs(
