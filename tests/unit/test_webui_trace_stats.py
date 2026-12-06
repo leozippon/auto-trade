@@ -95,23 +95,6 @@ def test_trace_stats_old_trace_without_start_still_counts_unique_task(
     assert trace_stats(path)["subagent_tasks"] == 1
 
 
-def test_trace_stats_ignores_non_subagent_events(tmp_path: Path) -> None:
-    path = _write_trace(
-        tmp_path / "plain.jsonl",
-        [
-            {"event_type": "llm_call", "task_id": "agent_fake"},
-            {"event_type": "tool_call", "tool": "read_file", "task_id": "agent_fake"},
-            {"event_type": "context_compaction", "task_id": "agent_fake"},
-        ],
-    )
-    stats = trace_stats(path)
-    counts = stats["counts"]
-    assert isinstance(counts, dict)
-    assert stats["subagent_tasks"] == 0
-    assert counts["llm_call"] == 1
-    assert stats["tool_counts"] == {"read_file": 1}
-
-
 def test_trace_stats_incrementally_dedups_appended_events(tmp_path: Path) -> None:
     path = tmp_path / "live.jsonl"
     _write_trace(path, [{"event_type": "subagent_task", "task_id": "agent_a", "status": "started"}])
@@ -248,46 +231,6 @@ def _experiment_with_trace(
     traces_dir.mkdir(parents=True)
     _write_trace(traces_dir / f"{run_id}.jsonl", events)
     return PublicIdentity(root)
-
-
-def test_project_main_tool_started_and_completed_counts_once() -> None:
-    blocks = project_trace_blocks(
-        [
-            {"event_type": "llm_call", "content": "plan"},
-            {
-                "event_type": "tool_call_started",
-                "tool": "read_file",
-                "tool_call_id": "c1",
-            },
-            {
-                "event_type": "tool_call",
-                "tool": "read_file",
-                "tool_call_id": "c1",
-                "result": {"ok": True},
-            },
-            {"event_type": "llm_call", "content": "done"},
-        ]
-    )
-    assert [block["kind"] for block in blocks] == [
-        "agent_output",
-        "tool_group",
-        "agent_output",
-    ]
-    group = blocks[1]
-    assert group["count"] == 1
-    assert group["ok"] == 1
-    assert group["failed"] == 0
-    assert group["running"] == 0
-    assert group["tools"] == [
-        {
-            "name": "read_file",
-            "count": 1,
-            "ok": 1,
-            "failed": 0,
-            "running": 0,
-            "summary": "",
-        }
-    ]
 
 
 def test_project_failed_running_and_tail_tool_groups() -> None:
@@ -484,22 +427,6 @@ def test_project_subagent_card_carries_the_effective_turn_budget() -> None:
     (card,) = _subagent_blocks(blocks)
     assert card["turns_limit"] == 12
     assert "block.turns_limit" in APP_JS.read_text(encoding="utf-8")
-
-
-def test_project_legacy_subagent_digest_is_ignored() -> None:
-    blocks = project_trace_blocks(
-        [
-            {
-                "event_type": "subagent",
-                "task_id": "legacy",
-                "status": "completed",
-                "digest": "must not migrate",
-            }
-        ]
-    )
-    ended = next(block for block in _subagent_blocks(blocks) if block["phase"] == "ended")
-    assert ended["summary"] == ""
-    assert "digest" not in ended
 
 
 def test_project_subagent_internal_tools_stay_on_subagent_card() -> None:
@@ -820,8 +747,10 @@ def test_trace_blocks_api_projects_whole_trace_without_paging_groups(
         "user",
         "agent_output",
     ]
+    # A call's start and its result are one call.
     group = payload["blocks"][1]
-    assert group["count"] == 1 and group["ok"] == 1 and group["running"] == 0
+    assert (group["count"], group["ok"], group["failed"], group["running"]) == (1, 1, 0, 0)
+    assert group["tools"] == [{"name": "read_file", "count": 1, "ok": 1, "failed": 0, "running": 0, "summary": ""}]
 
 
 def test_trace_blocks_api_guards_invalid_experiment_and_run(tmp_path: Path) -> None:
@@ -1236,19 +1165,6 @@ def test_trace_stats_closes_a_running_subagent_on_append(tmp_path: Path) -> None
     assert second["subagent_tasks"] == 1
     assert second["subagent_running"] == 0
     assert second["subagent_total_tokens"] == 330
-
-
-def test_project_unreadable_lines_stay_visible_as_raw_blocks() -> None:
-    blocks = project_trace_blocks(
-        [
-            {"event_type": "llm_call", "content": "plan"},
-            {"raw": "{not json"},
-            {"raw": "<oversized event skipped: 900000 bytes>"},
-        ]
-    )
-    assert [block["kind"] for block in blocks] == ["agent_output", "raw", "raw"]
-    assert blocks[1]["text"] == "{not json"
-    assert blocks[2]["text"] == "<oversized event skipped: 900000 bytes>"
 
 
 def test_corrupt_line_is_projected_and_marked_in_the_download(

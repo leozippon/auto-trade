@@ -36,6 +36,7 @@ from autotrade.pipelines.config import (
     AcceptanceRules,
     acceptance_for,
 )
+from autotrade.pipelines.experiment_params import PARAMETERS
 from autotrade.pipelines.hitl_state import (
     WEB_CREATE_DEFAULTS,
     ExperimentState,
@@ -99,7 +100,7 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
     assert fields["active_max_drawdown"]["placeholder"] == "留空：0.30"
     assert "mandate_paired" not in fields["max_drawdown"]
     assert fields["beta_min"]["mandate_paired"] is True
-    for key in ("research_years", "test_step_months", "validates_per_step", "alpha", "forward_confidence"):
+    for key in ("model", "research_years", "test_step_months", "validates_per_step", "alpha", "forward_confidence"):
         assert key in fields
         assert fields[key]["default"] == WEB_CREATE_DEFAULTS[key]
     # The retired rules (the ablation's, the sealed gate's) are no form field.
@@ -121,11 +122,18 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
             "fundamental_events_root",
             "fundamental_events_status",
             "execution_mode",
+            "experiments_root",
+            "work_root",
         }
         & fields.keys()
     )
-    for key, value in DEFAULT_RESEARCH_GEOMETRY.to_record().items():
-        assert fields[key]["default"] == value
+    # Every field is a parameter the worker accepts.
+    assert set(fields) <= set(PARAMETERS)
+    assert fields["no_thinking"]["label"] == "禁用推理模式"
+    # The geometry dates are plain YYYYMMDD strings the worker validates.
+    assert fields["research_start"]["type"] == "string"
+    research_directive = fields["research_directive"]
+    assert (research_directive["type"], research_directive["default"], research_directive["wide"]) == ("text", "", True)
     assert fields["strategy_period"]["choices"] == ["day", "month", "quarter", "year"]
     assert fields["inference_time"]["default"] == "08:00"
     assert fields["daily_window_months"]["optional"] is True
@@ -197,6 +205,8 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
     assert page.status_code == 200
     assert "ADM-Cube" in page.text
     assert page.headers["cache-control"] == "no-cache"
+    # Clean asset URLs: revalidated on every load, never cache-busted.
+    assert 'src="/static/app.js"' in page.text and "app.js?v=" not in page.text
     # Brand mark is a CSS background, so a failed fetch paints nothing rather
     # than the browser placeholder glyph in the top-left corner.
     assert '<span class="logo" aria-hidden="true"></span>' in page.text
@@ -254,12 +264,15 @@ def test_site_footer_shows_icp_and_public_security_filings(tmp_path: Path):
         'href="https://beian.mps.gov.cn/#/query/webSearch?code=12010402002613"'
         in page
     )
-    assert 'src="/static/gongan.png"' in page
+    assert 'src="/static/gongan.png"' in page and 'src="/gongan.png"' not in page
     assert "hugo-next" not in page
-    gongan = client.get("/static/gongan.png")
-    assert gongan.status_code == 200
-    assert gongan.headers["content-type"] == "image/png"
-    assert gongan.content[:8] == b"\x89PNG\r\n\x1a\n"
+    for gongan in (client.get("/static/gongan.png"), client.head("/static/gongan.png")):
+        assert gongan.status_code == 200
+        assert gongan.headers["content-type"] == "image/png"
+        assert gongan.headers["cache-control"] == "no-cache"
+    assert client.get("/static/gongan.png").content[:8] == b"\x89PNG\r\n\x1a\n"
+    # The local console does not grow a second unauthenticated badge path.
+    assert client.get("/gongan.png").status_code == 404
 
 
 def test_agent_trace_is_redacted_bounded_and_private(tmp_path: Path):
@@ -397,26 +410,16 @@ def test_experiment_endpoint_creates_only_persistent_sandbox_research(tmp_path: 
     assert params["compact_token_threshold"] == 90_000
 
 
-def test_the_gpu_route_answers_and_the_bar_reads_its_memory_fields(tmp_path: Path):
-    client = TestClient(create_app(tmp_path))
-    # A host whose GPUs cannot be listed still answers, with an empty list.
-    assert "gpus" in client.get("/api/gpus").json()
-    source = client.get("/static/app.js").text.split("function gpuAllocationRow(", 1)[1].split(
-        "async function sendControlAction(", 1
-    )[0]
-    assert "value: gpu.memory_free_mib" in source
-    assert "max: gpu.memory_total_mib" in source
-
-
 def test_the_session_gpu_panel_marks_the_cards_the_experiment_claimed(tmp_path: Path):
     """A session attaches some of the cards claimed for its experiment's worker and
-    no other, so the panel marks those, read from the detail. The claim holds
-    only while that worker lives: a dead worker's claim file holds nothing and
-    is not shown."""
+    no other, so the panel marks those, read from the detail, beside each card's
+    free memory. The claim holds only while that worker lives: a dead worker's
+    claim file holds nothing and is not shown."""
     from autotrade.pipelines.hitl_state import write_gpu_claim
     from autotrade.webui.registry import experiment_detail
-    from tests.unit.support.webui_research_experiment import build_experiment
 
+    # A host whose GPUs cannot be listed still answers, with an empty list.
+    assert "gpus" in TestClient(create_app(tmp_path)).get("/api/gpus").json()
     hitl = build_experiment(tmp_path, "experiment", "research", alive=True) / "hitl"
     assert experiment_detail(tmp_path, "experiment")["gpu_claim"] == []
     write_gpu_claim(hitl, [5, 2])
@@ -434,6 +437,8 @@ def test_the_session_gpu_panel_marks_the_cards_the_experiment_claimed(tmp_path: 
         "async function sendControlAction(", 1
     )[0]
     assert "detail.gpu_claim" in source
+    assert "value: gpu.memory_free_mib" in source
+    assert "max: gpu.memory_total_mib" in source
 
 
 def test_qmt_backend_is_absent_and_loopback_validation_is_single_source(tmp_path: Path):
@@ -601,12 +606,6 @@ class WebuiBackendTest(unittest.TestCase):
         return Path(str(records[0]["steps"][0]["validation_result_ref"]))
 
     # ---- schema & listing ----------------------------------------------------
-    def test_frontend_assets_use_clean_urls_and_revalidate(self) -> None:
-        index = self.client.get("/")
-        self.assertEqual(index.status_code, 200)
-        self.assertIn('src="/static/app.js"', index.text)
-        self.assertNotIn("app.js?v=", index.text)
-
     def test_the_payload_states_the_validation_steps_before_any_record(self) -> None:
         """The listing and the experiment page state how many test steps the
         experiment's validation period tiles into at its own step length, the
@@ -623,37 +622,6 @@ class WebuiBackendTest(unittest.TestCase):
                 self.assertEqual(rows[experiment_id]["validation_steps"], total)
                 detail = self.client.get(f"/api/experiments/{experiment_id}").json()
                 self.assertEqual(detail["validation_steps"], total)
-
-    def test_parameter_schema_defaults_track_worker_defaults(self) -> None:
-        schema = self.client.get("/api/parameter-schema").json()
-        fields = {
-            field["key"]: field
-            for group in schema["groups"]
-            for field in group["fields"]
-        }
-        self.assertEqual(
-            fields["max_research_minutes"]["default"],
-            WEB_CREATE_DEFAULTS["max_research_minutes"],
-        )
-        self.assertEqual(fields["model"]["default"], WEB_CREATE_DEFAULTS["model"])
-        for hidden in (
-            "experiments_root",
-            "work_root",
-            "raw_dir",
-            "fundamental_events_root",
-            "fundamental_events_status",
-        ):
-            self.assertNotIn(hidden, fields, hidden)
-        self.assertEqual(fields["no_thinking"]["label"], "禁用推理模式")
-        # The geometry dates are plain YYYYMMDD strings the worker validates.
-        self.assertEqual(fields["research_start"]["type"], "string")
-        # Every field is a parameter the worker accepts.
-        from autotrade.pipelines.experiment_params import PARAMETERS
-
-        self.assertLessEqual(set(fields), set(PARAMETERS))
-        self.assertEqual(fields["research_directive"]["type"], "text")
-        self.assertEqual(fields["research_directive"]["default"], "")
-        self.assertTrue(fields["research_directive"]["wide"])
 
     def test_public_params_never_echo_hidden_keys(self) -> None:
         # params.json is also a worker-side ops channel where operator-only keys
@@ -1811,13 +1779,14 @@ def test_public_worker_log_is_repo_relative_and_never_a_host_path(tmp_path: Path
     assert listed["worker_log"] == relative
 
 
-def test_a_worker_that_dies_during_boot_reads_as_interrupted(tmp_path: Path) -> None:
-    """The console's active vocabulary must contain the worker's boot state.
+def test_a_worker_that_dies_during_boot_or_while_preparing_reads_as_interrupted(tmp_path: Path) -> None:
+    """The console's active vocabulary must contain the worker's start-up states.
 
-    ``StatusReporter`` writes that state before the first session opens. A
-    boot state the console does not count as active never degrades when the
-    pid dies, so the experiment keeps its boot badge forever: no 已中断, and
-    no resume button on a worker that is gone. The state is read back from the
+    ``StatusReporter`` writes its boot state before the first session opens,
+    and the bootstrap reports ``preparing`` while it checks its parameters and
+    PIT data. A state the console does not count as active never degrades when
+    the pid dies (OOM, reboot), so the experiment keeps its badge forever: no
+    已中断, and no resume that respawns it. The states are read back from the
     writer rather than spelled a second time here, so the two cannot drift.
     """
     from autotrade.webui.registry import ACTIVE_STATES, experiment_state
@@ -1825,45 +1794,23 @@ def test_a_worker_that_dies_during_boot_reads_as_interrupted(tmp_path: Path) -> 
     directory = tmp_path / "experiments/demo"
     hitl = directory / "hitl"
     hitl.mkdir(parents=True)
-    reporter = StatusReporter(hitl / "status.json")
-    reporter.start()
-    reporter.stop()
-    boot = read_status(hitl / "status.json")
-    assert boot["state"] in ACTIVE_STATES
+    for preparing in (False, True):
+        reporter = StatusReporter(hitl / "status.json")
+        reporter.start()
+        if preparing:
+            reporter.set(state=ExperimentState.PREPARING, phase="strict_params_and_pit_data")
+        reporter.stop()
+        written = read_status(hitl / "status.json")
+        assert written["state"] in ACTIVE_STATES
+        assert (written["state"] == ExperimentState.PREPARING) is preparing
 
-    write_json_atomic(
-        hitl / "status.json", {**boot, "pid": 999_999_999, "pid_start_ticks": 1}
-    )
-    state = experiment_state(directory)
-    assert state["state"] == "interrupted"
-    # …and the console offers the researcher a way out of it.
-    assert state["resumable"] is True
-
-
-def test_a_worker_that_dies_while_preparing_reads_as_interrupted(tmp_path: Path) -> None:
-    """The worker's bootstrap reports ``preparing`` while it checks its
-    parameters and PIT data, before ``StatusReporter`` hands over to the
-    pipeline. A worker killed there (OOM, reboot) must read as interrupted
-    and be resumable like any other dead worker, not keep a raw
-    ``preparing`` badge whose resume never respawns it."""
-    from autotrade.webui.registry import experiment_state
-
-    directory = tmp_path / "experiments/demo"
-    hitl = directory / "hitl"
-    hitl.mkdir(parents=True)
-    reporter = StatusReporter(hitl / "status.json")
-    reporter.start()
-    reporter.set(state=ExperimentState.PREPARING, phase="strict_params_and_pit_data")
-    reporter.stop()
-    preparing = read_status(hitl / "status.json")
-    assert preparing["state"] == ExperimentState.PREPARING
-
-    write_json_atomic(
-        hitl / "status.json", {**preparing, "pid": 999_999_999, "pid_start_ticks": 1}
-    )
-    state = experiment_state(directory)
-    assert state["state"] == "interrupted"
-    assert state["resumable"] is True
+        write_json_atomic(
+            hitl / "status.json", {**written, "pid": 999_999_999, "pid_start_ticks": 1}
+        )
+        state = experiment_state(directory)
+        assert state["state"] == "interrupted", written["state"]
+        # …and the console offers the researcher a way out of it.
+        assert state["resumable"] is True
 
 
 

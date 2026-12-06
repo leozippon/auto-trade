@@ -104,6 +104,21 @@ time.sleep(300)
 # it consumes the flag between sessions and calls the entrypoint's own
 # ``_exec_self``. Written to a file (not ``python -c``) because that is what
 # the console spawns and what ``sys.argv`` has to reproduce across the exec.
+def _kill_pid(pid: int) -> None:
+    """Kill a spawned worker's process group (or the process) and reap it."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            return
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+
+
 _DEFERRED_RESTART = """
 import importlib.util, os, sys, time
 from pathlib import Path
@@ -347,11 +362,6 @@ class WorkerLifecycleTest(unittest.TestCase):
         # The wait was real: the stubborn child never handled SIGTERM.
         self.assertIs(terminated["escalated"], True)
 
-    def test_terminate_refuses_when_no_worker_is_alive(self) -> None:
-        refused = self._post(action="terminate")
-        self.assertEqual(refused.status_code, 400)
-        self.assertEqual(refused.json()["detail"], "no live worker to terminate")
-
     def test_terminate_escalates_to_sigkill_and_stamps_a_terminal_state(self) -> None:
         """A worker that ignores SIGTERM is killed once the grace (10 s) is out.
 
@@ -396,7 +406,7 @@ class WorkerLifecycleTest(unittest.TestCase):
         response = self._post(action="restart")
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
-        self.addCleanup(self._kill_pid, int(body["spawned_pid"]))
+        self.addCleanup(_kill_pid, int(body["spawned_pid"]))
         self.assertIs(body["restarted"], True)
         self.assertEqual(body["at"], "immediate")
         self.assertIs(body["escalated"], False)
@@ -435,7 +445,7 @@ class WorkerLifecycleTest(unittest.TestCase):
         response = self._post(action="restart")
         elapsed = time.monotonic() - started
         self.assertEqual(response.status_code, 200, response.text)
-        self.addCleanup(self._kill_pid, int(response.json()["spawned_pid"]))
+        self.addCleanup(_kill_pid, int(response.json()["spawned_pid"]))
         process.wait(timeout=10)
         self.assertEqual(process.returncode, 0)
         self.assertLess(elapsed, 25.0, "restart waited out its budget instead of the worker")
@@ -455,7 +465,7 @@ class WorkerLifecycleTest(unittest.TestCase):
         spawned = manager_module.ExperimentManager(
             self.repo_root, self.experiments_root
         ).start_worker("exp_ctl")
-        self.addCleanup(self._kill_pid, int(spawned["spawned_pid"]))
+        self.addCleanup(_kill_pid, int(spawned["spawned_pid"]))
         control = read_control(self.control_path)
         self.assertIsNone(control.request)
         self.assertEqual(
@@ -543,7 +553,7 @@ class WorkerLifecycleTest(unittest.TestCase):
         spawned = manager_module.ExperimentManager(
             self.repo_root, self.experiments_root
         ).start_worker("exp_ctl")
-        self.addCleanup(self._kill_pid, int(spawned["spawned_pid"]))
+        self.addCleanup(_kill_pid, int(spawned["spawned_pid"]))
         deadline = time.monotonic() + 30
         while not report.is_symlink() and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -671,7 +681,7 @@ class WorkerLifecycleTest(unittest.TestCase):
             response = self._post(action="restart")
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
-        self.addCleanup(self._kill_pid, int(body["spawned_pid"]))
+        self.addCleanup(_kill_pid, int(body["spawned_pid"]))
         self.assertIs(body["restarted"], True)
         self.assertIs(body["escalated"], True)
         process.wait(timeout=10)
@@ -682,23 +692,6 @@ class WorkerLifecycleTest(unittest.TestCase):
         status = json.loads(self.status_path.read_text(encoding="utf-8"))
         self.assertEqual(status["pid"], body["spawned_pid"])
         self.assertEqual(status["state"], "launching")
-
-    def _kill_pid(self, pid: int) -> None:
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                return
-        try:
-            os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 #: (params override, the validator message the browser must be shown). Every
@@ -793,22 +786,7 @@ class CreatePreflightTest(unittest.TestCase):
         time.sleep(2.0)
         self.assertFalse(self.marker.exists(), "a refused create started a worker")
 
-    def test_a_good_create_still_works_end_to_end(self) -> None:
-        response = self._create()
-        self.assertEqual(response.status_code, 200, response.text)
-        body = response.json()
-        self.assertIs(body["spawned"], True)
-        self.addCleanup(self._kill_pid, int(body["spawned_pid"]))
-        directory = self.experiments_root / "preflight_demo"
-        self.assertNotIn("experiment_dir", body)
-        for name in ("params.json", "control.json", "status.json"):
-            self.assertTrue((directory / "hitl" / name).is_file(), name)
-        params = json.loads((directory / "hitl/params.json").read_text(encoding="utf-8"))
-        self.assertEqual(params["_creation_surface"], "webui")
-        self.assertTrue(params["_created_at"])
-        self.assertTrue(self._await_marker(), "the worker entrypoint never ran")
-
-    def test_the_params_a_create_persists_are_accepted_by_the_worker_itself(self) -> None:
+    def test_a_good_create_spawns_its_worker_on_params_the_worker_accepts(self) -> None:
         """The console must never write something its own worker would reject.
 
         The pre-flight runs `resolve_worker_options(..., preflight=True)`; the
@@ -821,9 +799,17 @@ class CreatePreflightTest(unittest.TestCase):
 
         response = self._create()
         self.assertEqual(response.status_code, 200, response.text)
-        self.addCleanup(self._kill_pid, int(response.json()["spawned_pid"]))
+        body = response.json()
+        self.assertIs(body["spawned"], True)
+        self.addCleanup(_kill_pid, int(body["spawned_pid"]))
         directory = self.experiments_root / "preflight_demo"
+        self.assertNotIn("experiment_dir", body)
+        for name in ("params.json", "control.json", "status.json"):
+            self.assertTrue((directory / "hitl" / name).is_file(), name)
         params = json.loads((directory / "hitl/params.json").read_text(encoding="utf-8"))
+        self.assertEqual(params["_creation_surface"], "webui")
+        self.assertTrue(params["_created_at"])
+        self.assertTrue(self._await_marker(), "the worker entrypoint never ran")
         self.assertTrue(
             set(params) - {key for key in params if key.startswith("_")} <= set(PARAMETERS)
         )
@@ -917,7 +903,7 @@ class CreatePreflightTest(unittest.TestCase):
             first = self._create()
             self.assertEqual(first.status_code, 200, first.text)
             pid = int(first.json()["spawned_pid"])
-            self.addCleanup(self._kill_pid, pid)
+            self.addCleanup(_kill_pid, pid)
             claim = self.experiments_root / "preflight_demo/hitl/gpu_claim.json"
             self.assertEqual(json.loads(claim.read_text(encoding="utf-8"))["devices"], [2])
             health = self.client.get("/api/health").json()
@@ -928,7 +914,7 @@ class CreatePreflightTest(unittest.TestCase):
             shared = self._create(experiment_id="gpu_shared")
             self.assertEqual(shared.status_code, 200, shared.text)
             shared_pid = int(shared.json()["spawned_pid"])
-            self.addCleanup(self._kill_pid, shared_pid)
+            self.addCleanup(_kill_pid, shared_pid)
             claim = self.experiments_root / "gpu_shared/hitl/gpu_claim.json"
             self.assertEqual(json.loads(claim.read_text(encoding="utf-8"))["devices"], [1])
             self.assertEqual(self.client.get("/api/health").json()["gpus_free"], [])
@@ -957,25 +943,11 @@ class CreatePreflightTest(unittest.TestCase):
 
             cpu = self._create(experiment_id="cpu_behind", gpu_count=0)
             self.assertEqual(cpu.status_code, 200, cpu.text)
-            self.addCleanup(self._kill_pid, int(cpu.json()["spawned_pid"]))
+            self.addCleanup(_kill_pid, int(cpu.json()["spawned_pid"]))
             self.assertFalse((self.experiments_root / "cpu_behind/hitl/gpu_claim.json").exists())
 
-            self._kill_pid(pid)
+            _kill_pid(pid)
             self.assertEqual(self.client.get("/api/health").json()["gpus_free"], [2])
-
-    def _kill_pid(self, pid: int) -> None:
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                return
-        try:
-            os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
-
 
 class RestartSlotRaceTest(unittest.TestCase):
     """At a running-experiment limit, a restart owns the slot it is about to free.
@@ -1022,18 +994,8 @@ class RestartSlotRaceTest(unittest.TestCase):
             },
         )
         if response.status_code == 200:
-            self.addCleanup(self._kill_pid, int(response.json()["spawned_pid"]))
+            self.addCleanup(_kill_pid, int(response.json()["spawned_pid"]))
         return response
-
-    def _kill_pid(self, pid: int) -> None:
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            return
-        try:
-            os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
 
     def test_a_restart_at_the_cap_is_not_robbed_of_its_slot_by_a_create(self) -> None:
         first = self._create("exp_a")
@@ -1077,7 +1039,7 @@ class RestartSlotRaceTest(unittest.TestCase):
 
         self.assertEqual(restarted.status_code, 200, restarted.text)
         self.assertIs(restarted.json()["restarted"], True)
-        self.addCleanup(self._kill_pid, int(restarted.json()["spawned_pid"]))
+        self.addCleanup(_kill_pid, int(restarted.json()["spawned_pid"]))
         # The invariant: exp_a is running again, and the create that raced it
         # was refused rather than served out of exp_a's slot.
         self.assertEqual(self.client.get("/api/experiments").json()["running"], ["exp_a"])

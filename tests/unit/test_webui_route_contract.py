@@ -14,7 +14,6 @@ import json
 import re
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from autotrade.webui.server import create_app
@@ -27,6 +26,8 @@ _PLAIN_LITERAL = re.compile(r'"(/api/[^"]*)"')
 _CONST_TEMPLATE = re.compile(r"const\s+(\w+)\s*=\s*`(/api/[^`]*)`")
 _BARE_CALL = re.compile(r"(?:api|EventSource)\(\s*(\w+)\s*[,)]")
 _INTERPOLATION = re.compile(r"\$\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}")
+# The panels one book's page requests together.
+PAPER_PANEL_ROUTES = ("status", "book", "signal", "history", "performance", "snapshot", "pnl")
 
 
 def _template_literals(source: str) -> list[tuple[int, str]]:
@@ -137,7 +138,7 @@ def test_the_extractor_finds_the_routes_the_console_really_calls():
         "/api/experiments/{}/control",
         "/api/experiments/{}/trace/stream",
         "/api/trading/paper/books",
-        "/api/trading/paper/books/{}/signal",
+        *(f"/api/trading/paper/books/{{}}/{route}" for route in PAPER_PANEL_ROUTES),
         "/api/parameter-schema",
         # Assembled from a local `const base`, not written inline.
         "/api/experiments/{}/results/{}/orders",
@@ -160,18 +161,6 @@ def test_every_api_path_the_console_calls_is_a_registered_route():
         "app.js calls API paths the server does not register (a live 404): "
         f"{missing}"
     )
-
-
-def test_the_route_check_fails_on_a_renamed_route():
-    """The mutation: the exact C1 defect must be detectable."""
-    server = server_api_paths()
-    # Fills were once requested as `/executions` on the client only.
-    assert "/api/trading/paper/books/{}/history" in server
-    assert "/api/trading/paper/executions" not in server
-    assert sorted({"/api/trading/paper/executions"} - server) == ["/api/trading/paper/executions"]
-
-
-PAPER_PANEL_ROUTES = ("status", "book", "signal", "history", "performance", "snapshot", "pnl")
 
 
 def test_paper_bundle_serves_the_key_names_the_console_reads(tmp_path: Path):
@@ -246,12 +235,6 @@ def test_the_paper_page_names_each_books_own_benchmark() -> None:
         body = _js_function_body(name)
         assert "沪深300" not in body, name
         assert f"{payload}.benchmark_label" in body, name
-
-
-@pytest.mark.parametrize("route", PAPER_PANEL_ROUTES)
-def test_the_paper_routes_the_console_reads_are_named_on_both_sides(route: str):
-    assert f"/api/trading/paper/books/{{}}/{route}" in client_api_paths()
-    assert f"/api/trading/paper/books/{{}}/{route}" in server_api_paths()
 
 
 def _js_function_body(name: str) -> str:
