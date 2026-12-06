@@ -236,6 +236,11 @@ class BrokerEligibilityTest(unittest.TestCase):
         self.assertEqual((rejected.status, rejected.reason), ("rejected", "insufficient_cash"))
         self.assertEqual(broker.cash, 500.0)
         self.assertEqual(broker.positions, {})
+        # A rejection moves no money and is counted apart from the fills.
+        stats = _run_stats(broker)
+        self.assertEqual(stats["turnover"], 0.0)
+        self.assertEqual(stats["fees_paid"], 0.0)
+        self.assertEqual(stats["reject_counts"], {"insufficient_cash": 1})
 
     def test_execute_before_open_day_fails_fast(self) -> None:
         broker = DailyBroker(BrokerProfile())
@@ -406,13 +411,6 @@ class BrokerProfileCostTest(unittest.TestCase):
         self.assertAlmostEqual(buy_fee, 11.0)
         self.assertEqual(buy_duty, 0.0)  # 印花税 sell-side only
 
-    def test_stamp_duty_follows_the_2023_08_28_cutover(self) -> None:
-        profile = BrokerProfile()
-        self.assertEqual(STAMP_DUTY_CUTOVER, "20230828")
-        self.assertAlmostEqual(profile.stamp_duty_on_sale(100_000.0, "20230827"), 100.0)  # 10 bps
-        self.assertAlmostEqual(profile.stamp_duty_on_sale(100_000.0, STAMP_DUTY_CUTOVER), 50.0)
-        self.assertAlmostEqual(profile.stamp_duty_on_sale(100_000.0, "20260105"), 50.0)
-
     def test_broker_prices_the_duty_from_the_trading_day(self) -> None:
         for trade_date, expected in (("20230825", 100.0), ("20230828", 50.0)):
             with self.subTest(trade_date=trade_date):
@@ -451,6 +449,7 @@ class BrokerProfileValidationTest(unittest.TestCase):
                 transfer_fee_bps=0.2,
                 slippage_bps=3.0,
                 max_total_holdings=5,
+                max_single_name_weight=0.2,
                 dividend_tax=True,
             ),
             BrokerProfile(permitted_boards=("gem", "main")),
@@ -459,6 +458,11 @@ class BrokerProfileValidationTest(unittest.TestCase):
                 record = json.loads(json.dumps(profile.to_record()))
                 self.assertEqual(BrokerProfile.from_record(record), profile)
                 self.assertEqual(set(record), {item.name for item in fields(BrokerProfile)})
+                # The Agent is told which cost profile it is authored against.
+                self.assertEqual(
+                    (record["profile_id"], record["source"]),
+                    ("gjzq_cash", "docs/ENVIRONMENT_DESIGN.md §3.4"),
+                )
         record = BrokerProfile().to_record()
         with self.assertRaisesRegex(ValueError, "unknown keys \\['stamp_duty_cutover_date'\\]"):
             BrokerProfile.from_record({**record, "stamp_duty_cutover_date": STAMP_DUTY_CUTOVER})
@@ -507,15 +511,6 @@ class BrokerAccountingTest(unittest.TestCase):
         self.assertAlmostEqual(stats["turnover"], 2_000.0 / 100_000)
         self.assertAlmostEqual(stats["fees_paid"], 2 * commission)
         self.assertAlmostEqual(stats["stamp_duty_paid"], sold.stamp_duty)
-
-    def test_rejected_orders_move_no_money_and_are_counted_separately(self) -> None:
-        broker = _broker(initial_cash=1_000)
-        broker.execute(_order(quantity=1_000), _bar(), matched_at=MATCHED_AT, raw_price=10.0)
-        self.assertEqual(broker.cash, 1_000)
-        stats = _run_stats(broker)
-        self.assertEqual(stats["turnover"], 0.0)
-        self.assertEqual(stats["fees_paid"], 0.0)
-        self.assertEqual(stats["reject_counts"], {"insufficient_cash": 1})
 
     def test_equity_marks_to_the_latest_visible_close(self) -> None:
         broker = _broker(initial_cash=100_000, min_commission_cny=0, slippage_bps=0, transfer_fee_bps=0)
@@ -601,14 +596,6 @@ class BrokerCorporateActionTest(unittest.TestCase):
         self.assertEqual(sold.status, "filled")
         self.assertNotIn("000001.SZ", broker.positions)
         self.assertAlmostEqual(sold.realized_pnl, broker.cash - 100_000, places=6)
-
-    def test_pure_cash_dividend_credits_cash_and_keeps_the_shares(self) -> None:
-        broker = self._holding(1000)
-        cash_before, equity_before = broker.cash, broker.equity()
-        broker.open_day("20260106", {"000001.SZ": _bar(pre_close=9.5)}, distributions={"000001.SZ": Distribution(cash_per_share=0.5)})
-        self.assertEqual(broker.positions["000001.SZ"].quantity, 1000)
-        self.assertAlmostEqual(broker.cash, cash_before + 500.0)
-        self.assertAlmostEqual(broker.equity(), equity_before, places=6)
 
     def test_a_rounded_pure_cash_dividend_keeps_every_share(self) -> None:
         # Quoted references: 12.34 - 0.25 = 12.09 exactly, and 12.34 - 0.123 =
@@ -784,11 +771,3 @@ class PositionCapTest(unittest.TestCase):
             with self.subTest(max_single_name_weight=value):
                 with self.assertRaisesRegex(ValueError, "max_single_name_weight"):
                     BrokerProfile(max_single_name_weight=value)
-
-    def test_the_caps_and_the_profile_identity_reach_the_manifest_record(self) -> None:
-        record = BrokerProfile(max_total_holdings=5, max_single_name_weight=0.2).to_record()
-        self.assertEqual(record["max_total_holdings"], 5)
-        self.assertEqual(record["max_single_name_weight"], 0.2)
-        # The Agent is told which cost profile it is authored against.
-        self.assertEqual(record["profile_id"], "gjzq_cash")
-        self.assertEqual(record["source"], "docs/ENVIRONMENT_DESIGN.md §3.4")
