@@ -110,6 +110,9 @@ class _DeadlineHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/malformed-error/"):
             self._write_error(b'{"error":{"message":')
             return
+        if self.path.startswith("/status/"):
+            self._write_error(b'{"error":{"message":"busy"}}', status=int(self.path.split("/")[2]))
+            return
         if self.path.startswith("/openai-error/"):
             endpoint = f"http://{self.headers['Host']}{self.path}"
             payload = json.dumps(
@@ -163,8 +166,8 @@ class _DeadlineHandler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
-    def _write_error(self, payload: bytes) -> None:
-        self.send_response(400)
+    def _write_error(self, payload: bytes, *, status: int = 400) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -645,6 +648,15 @@ def test_http_error_redacts_long_endpoint_before_final_truncation():
     assert root not in message
     assert long_path[:100] not in message
     assert message.startswith("provider HTTP error 400: [redacted]")
+
+
+def test_the_http_transport_marks_429_500_and_503_retryable():
+    transport = openai_compatible_module._DirectHTTPTransport()
+    with _provider_server() as root:
+        for status in (429, 500, 503):
+            with pytest.raises(LLMProxyError, match=f"provider HTTP error {status}: busy") as caught:
+                transport.post(f"{root}/status/{status}/v1/chat/completions", {}, b"{}", 5.0)
+            assert (caught.value.status_code, caught.value.retryable) == (status, True)
 
 
 @pytest.mark.parametrize("route", ["oversized-error", "malformed-error"])
