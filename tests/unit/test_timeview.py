@@ -141,15 +141,6 @@ class TimeviewTest(unittest.TestCase):
         col = "trade_date" if "trade_date" in frame.columns else "available_at"
         return set(frame[col].astype(str)) if col in frame.columns else set()
 
-    def test_frozen_base_is_part_zero_and_today_is_hidden(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tv = self._build(Path(tmp))
-            asof, _version = tv.refresh(_when("2022-01-04 09:10:00"))
-            # Intraday-session day: daily view is just the frozen history; today's bar
-            # waits for that night's conservative evening boundary (~03:05 next day).
-            self.assertEqual(self._dates(asof, "daily"), {"20211231"})
-            self.assertTrue((Path(asof) / "daily" / "part_0000.parquet").exists())
-
     def test_schema_padded_null_column_carries_replay_values_without_warning(self):
         # End-to-end for the v6 schema padding: a dataset absent from the
         # decision window contributes a null-typed column to the frozen file;
@@ -240,10 +231,19 @@ class TimeviewTest(unittest.TestCase):
     def test_daily_rolls_after_evening_node(self):
         with tempfile.TemporaryDirectory() as tmp:
             tv = self._build(Path(tmp))
-            tv.refresh(_when("2022-01-04 09:10:00"))
+            asof, _version = tv.refresh(_when("2022-01-04 09:10:00"))
+            # Intraday-session day: daily view is just the frozen history (part 0);
+            # today's bar waits for that night's conservative evening boundary
+            # (~03:05 next day).
+            self.assertEqual(self._dates(asof, "daily"), {"20211231"})
+            self.assertTrue((Path(asof) / "daily" / "part_0000.parquet").exists())
             asof, _ = tv.refresh(_when("2022-01-05 09:10:00"))
             # Prior replay day visible once its evening node completed; today still not.
             self.assertEqual(self._dates(asof, "daily"), {"20211231", "20220104"})
+            asof, _ = tv.refresh(_when("2022-01-05 09:20:00"))
+            # Parts are write-once: a repeated refresh adds no row twice.
+            daily = pd.read_parquet(Path(asof) / "daily")
+            self.assertEqual(list(daily["trade_date"].astype(str)).count("20220104"), 1)
 
     def test_incremental_intraday_partitions_match_eager_visibility(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -337,7 +337,12 @@ class TimeviewTest(unittest.TestCase):
             self.assertEqual(set(index["text_id"].astype(str)), {"frozen_news"})
             self.assertEqual(set(bodies["text_id"].astype(str)), {"frozen_news"})
 
+            # One clock jump crosses the 09:05 margin node and the 23:30
+            # evening text node. Both cursors catch up to the latest eligible
+            # cutoff in a single refresh, while the evening events node (next
+            # day 03:05) has not completed, so block_trade stays invisible.
             asof2, _ = tv.refresh(_when("2022-01-04 23:31:00"))
+            self.assertEqual(pd.read_parquet(Path(asof2) / "events")["dataset"].tolist(), ["margin_secs"])
             index2 = pd.read_parquet(Path(asof2) / "text_index")
             bodies2 = pd.concat(pd.read_parquet(path) for path in sorted((Path(asof2) / "text_library").glob("*.parquet")))
             self.assertEqual(set(index2["text_id"].astype(str)), {"frozen_news", "news_early"})
@@ -382,30 +387,6 @@ class TimeviewTest(unittest.TestCase):
             asof, _ = tv.refresh(_when("2022-01-04 09:05:00"))
             events = pd.read_parquet(Path(asof) / "events")
             self.assertEqual(events["dataset"].tolist(), ["margin_secs"])
-
-    def test_one_refresh_catches_up_across_multiple_boundaries(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tv = self._build(Path(tmp))
-            tv.refresh(_when("2022-01-04 08:59:00"))
-
-            # One clock jump crosses the 09:05 margin node and the 23:30
-            # evening text node. Both cursors catch up to the latest eligible
-            # cutoff in a single refresh, while the evening events node (next
-            # day 03:05) has not completed, so block_trade stays invisible.
-            asof, _ = tv.refresh(_when("2022-01-04 23:31:00"))
-            events = pd.read_parquet(Path(asof) / "events")
-            text = pd.read_parquet(Path(asof) / "text_index")
-            self.assertEqual(events["dataset"].tolist(), ["margin_secs"])
-            self.assertIn("news_early", set(text["text_id"].astype(str)))
-
-    def test_parts_are_write_once_no_duplicate_rows(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tv = self._build(Path(tmp))
-            tv.refresh(_when("2022-01-05 09:10:00"))
-            asof, _ = tv.refresh(_when("2022-01-05 09:20:00"))  # same signatures: no new parts
-            daily = pd.read_parquet(Path(asof) / "daily")
-            # 20220104 appears exactly once even after repeated refreshes.
-            self.assertEqual(list(daily["trade_date"].astype(str)).count("20220104"), 1)
 
     def test_stash_requires_a_validated_contract_before_reuse(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -489,37 +470,6 @@ class TimeviewTest(unittest.TestCase):
         # index becomes visible in a single roll.
         asof, _ = view.refresh(_when("2022-01-06 09:10:00"))
         return Path(asof)
-
-    def test_text_parts_are_stashed_once_and_reused_by_the_next_candidate(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            stash = self._text_stash(root)
-            first = self._rolled_text(root, "asof_1", stash=stash)
-            index_part = stash / "text_index" / "part_0001.parquet"
-            body_part = stash / "text_library" / "news__part_0001.parquet"
-            self.assertTrue(index_part.is_file() and body_part.is_file())
-            self.assertEqual(len(pd.read_parquet(index_part)), 2)
-            published = (index_part.stat().st_ino, body_part.stat().st_ino)
-
-            second = self._rolled_text(root, "asof_2", stash=stash)
-            # The second candidate hardlinks the very same parts: nothing in
-            # the stash was rewritten, and no library read happened at all.
-            self.assertEqual(
-                (index_part.stat().st_ino, body_part.stat().st_ino), published
-            )
-            for run in (first, second):
-                self.assertEqual(
-                    (run / "text_index" / "part_0001.parquet").stat().st_ino,
-                    index_part.stat().st_ino,
-                )
-                self.assertEqual(
-                    (run / "text_library" / "news__part_0001.parquet").stat().st_ino,
-                    body_part.stat().st_ino,
-                )
-            pd.testing.assert_frame_equal(
-                pd.read_parquet(first / "text_index"), pd.read_parquet(second / "text_index")
-            )
-            self.assertEqual(list(stash.rglob("*.tmp")), [])
 
     def test_a_stashed_text_index_part_with_the_wrong_row_count_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -626,11 +576,12 @@ class TimeviewTest(unittest.TestCase):
             ).fetchdf()
             self.assertTrue(duck_empty.empty)
             self.assertEqual(str(duck_empty["ts_code"].dtype), "object")
-            # The observed boundary is second-precision; crossing it within the
-            # same minute must not be hidden by a minute-rounded signature.
+            # The observed boundary is second-precision and inclusive; crossing
+            # it within the same minute must not be hidden by a minute-rounded
+            # signature.
             _, still_before = tv.refresh(_when("2022-01-04 09:28:35"))
             self.assertEqual(still_before, before)
-            asof, after = tv.refresh(_when("2022-01-04 09:28:40"))
+            asof, after = tv.refresh(_when("2022-01-04 09:28:36"))
             self.assertNotEqual(before, after)
             auction = pd.read_parquet(Path(asof) / "auction")
             self.assertEqual(auction["ts_code"].tolist(), [TS])
@@ -710,25 +661,6 @@ class TimeviewIntradaySchemaTest(unittest.TestCase):
             # The replay row carries real correction columns, not NaN-backfill.
             self.assertFalse(intraday["auction_correction_rule"].isna().any())
             self.assertFalse(intraday["vol_pit"].isna().any())
-
-
-def test_timeview_releases_auction_only_at_row_availability(tmp_path: Path) -> None:
-    replay = pd.DataFrame({
-        "ts_code": ["000001.SZ"],
-        "trade_date": ["20240102"],
-        "price": [10.0],
-        "available_at": ["2024-01-02T09:29:00+08:00"],
-    })
-    view = Timeview(
-        host_dir=tmp_path / "asof",
-        snapshot_dir=tmp_path / "snapshot",
-        replay=_replay_rows(tmp_path, {"auction": replay}),
-    )
-    _, before = view.refresh(pd.Timestamp("2024-01-02T09:28:00+08:00"))
-    assert before == "0"
-    _, after = view.refresh(pd.Timestamp("2024-01-02T09:29:00+08:00"))
-    assert int(after) > 0
-    assert len(pd.read_parquet(tmp_path / "asof" / "auction")) == 1
 
 
 def _events_slot(days: list[str], *, scores: bool) -> pd.DataFrame:
@@ -876,6 +808,10 @@ def test_a_stash_hit_reads_no_replay_rows(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(ReplayRows, "take", refuse)
     monkeypatch.setattr(module._TextView, "_read_body_rows", staticmethod(refuse))
     assert rolled("second") == first  # the same inodes: hardlinked, never re-encoded
+    # Both views link the stash's own parts, published once under these names.
+    for name in ("text_index/part_0001.parquet", "text_library/news__part_0001.parquet"):
+        assert (stash / name).stat().st_ino == first[name]
+    assert list(stash.rglob("*.tmp")) == []
 
 
 def test_an_incremental_domain_takes_partitions_only(tmp_path: Path) -> None:
@@ -934,14 +870,22 @@ def _continue(view: Timeview, root: Path, host: str, universe_file: Path | None)
 
 
 def test_the_universe_rolls_to_the_vintage_of_the_slot_being_opened(tmp_path: Path) -> None:
-    """Crossing a slot boundary shows the names, ST flags, industries and
-    listings of that slot's anchor -- as one vintage, not two concatenated."""
+    """Only opening the next slot publishes that slot's vintage.
+
+    The later vintage is already on disk here; every refresh inside slot A,
+    even one dated past A's last day, still shows slot A's anchor and nothing
+    dated after it. Crossing the slot boundary then shows the names, ST flags,
+    industries and listings of the new slot's anchor -- as one vintage, not
+    two concatenated.
+    """
 
     view, vintage_b = _universe_view(tmp_path)
-    asof, before = view.refresh(_when("2022-01-05 09:10:00"))
-    frozen = pd.read_parquet(Path(asof) / "universe")
-    assert list(frozen["ts_code"]) == [TS, "600705.SH"]
-    assert frozen.loc[frozen["ts_code"] == TS, "name"].item() == "平安银行"
+    for instant in ("2022-01-04 09:10:00", "2022-01-05 03:10:00", "2022-01-05 09:10:00", "2022-01-06 09:10:00"):
+        asof, before = view.refresh(_when(instant))
+        visible = pd.read_parquet(Path(asof) / "universe")
+        assert list(visible["ts_code"]) == [TS, "600705.SH"]
+        assert set(visible["name"]) == {"平安银行", "中航资本"}
+        assert set(visible["l1_name"]) == {"银行", "非银金融"}
 
     _continue(view, tmp_path, "asof", vintage_b)
     asof, after = view.refresh(_when("2022-01-06 09:10:00"))
@@ -951,22 +895,6 @@ def test_the_universe_rolls_to_the_vintage_of_the_slot_being_opened(tmp_path: Pa
     assert rolled.loc[rolled["ts_code"] == "600705.SH", "l1_name"].item() == "综合"  # reclassified
     assert len(list((Path(asof) / "universe").glob("*.parquet"))) == 1  # replaced, not appended
     assert int(after) > int(before)  # a feature cached on the old names is invalidated
-
-
-def test_no_refresh_shows_a_universe_vintage_its_slot_has_not_reached(tmp_path: Path) -> None:
-    """Only opening the next slot publishes that slot's vintage.
-
-    The later vintage is already on disk here; every refresh inside slot A must
-    still show slot A's anchor and nothing dated after it.
-    """
-
-    view, _vintage_b = _universe_view(tmp_path)
-    for instant in ("2022-01-04 09:10:00", "2022-01-05 03:10:00", "2022-01-05 09:10:00", "2022-01-06 09:10:00"):
-        asof, _version = view.refresh(_when(instant))
-        visible = pd.read_parquet(Path(asof) / "universe")
-        assert list(visible["ts_code"]) == [TS, "600705.SH"]
-        assert set(visible["name"]) == {"平安银行", "中航资本"}
-        assert set(visible["l1_name"]) == {"银行", "非银金融"}
 
 
 def test_a_slot_without_a_usable_universe_vintage_is_refused(tmp_path: Path) -> None:
