@@ -126,25 +126,6 @@ def test_write_skill_rejects_invalid_names_and_paths(
     assert result.value["error_type"] == "skill_policy"
 
 
-def test_the_index_titles_a_skill_from_its_heading(tmp_path: Path) -> None:
-    """SKILL.md carries no front-matter contract: the index reads the first
-    heading as the title and the first paragraph as the summary."""
-
-    assert "# Title" in WriteSkillTool.spec.description
-    assert "front matter" not in WriteSkillTool.spec.description
-    workspace = _workspace(tmp_path)
-    registry = ToolRegistry([WriteSkillTool(SafeWorkspace(workspace))])
-    written = registry.invoke(
-        "write_skill",
-        {"name": "schema-notes", "path": "SKILL.md", "content": "# Schema Notes\n\n正文一句。\n"},
-    )
-    assert written.ok, written.error
-    index = build_skills_index(workspace / "skills")
-    assert [(entry["title"], entry["summary"]) for entry in index["skills"]] == [
-        ("Schema Notes", "正文一句。")
-    ]
-
-
 def test_write_skill_declares_its_size_caps_and_refuses_with_the_measured_length(
     tmp_path: Path,
 ) -> None:
@@ -158,6 +139,10 @@ def test_write_skill_declares_its_size_caps_and_refuses_with_the_measured_length
     assert str(MAX_SKILL_FILE_BYTES) in description
     assert str(MAX_SKILL_CHARS) in content_schema["description"]
     assert str(MAX_SKILL_FILE_BYTES) in content_schema["description"]
+    # SKILL.md carries no front-matter contract: the index titles a skill from
+    # its first heading (test_skill_tools_write_index_and_delete_without_exposing_body).
+    assert "# Title" in description
+    assert "front matter" not in description
 
     workspace = _workspace(tmp_path)
     registry = ToolRegistry([WriteSkillTool(SafeWorkspace(workspace))])
