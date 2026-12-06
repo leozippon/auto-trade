@@ -102,7 +102,7 @@ def test_step_rollback_refuses_a_node_outside_the_current_session(tmp_path: Path
     assert "generate_orders" in (work / "main.py").read_text(encoding="utf-8")
 
 
-def test_modification_check_keeps_daily_json_entry(tmp_path: Path):
+def test_modification_check_reports_the_strategy_entry(tmp_path: Path):
     output = tmp_path / "output"
     output.mkdir()
     (output / "main.py").write_text("def generate_orders(context):\n    return []\n", encoding="utf-8")
