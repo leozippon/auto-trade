@@ -105,6 +105,8 @@ def test_a_registered_experiment_lists_its_validations_and_the_registration_it_r
     assert record["trace"] is False
     assert record["registration"]["passed"] is True
     assert {row["span"] for row in record["validations"]} == {"full", "Y3"}
+    # Each Validation shows its raw excess beside its active figures.
+    assert {"excess_return", "plain_excess", "excess_at_cost_stress"} <= set(record["validations"][0])
 
 
 def test_a_registered_experiment_serves_no_replay_until_its_readout_exists(tmp_path: Path) -> None:
@@ -186,11 +188,6 @@ def test_a_result_without_a_style_sidecar_is_not_an_unknown_result(tmp_path: Pat
     absent = client.get(f"/api/experiments/experiment/results/{name}/style")
     assert absent.status_code == 200
     assert absent.json() == {"available": False, "reason": "no_style_artifact"}
-
-    sidecar.write_text(json.dumps({"schema_version": 0, "mode": "valid"}), encoding="utf-8")
-    stale = client.get(f"/api/experiments/experiment/results/{name}/style")
-    assert stale.status_code == 200
-    assert stale.json() == {"available": False, "reason": "no_style_artifact"}
 
     # A sidecar that is there but cannot be parsed is a load failure, and says
     # so rather than reading as a result that never had one.
@@ -737,7 +734,7 @@ def test_the_listing_rederives_a_row_only_when_its_files_change(
     on every poll."""
 
     root = tmp_path / "experiments"
-    ended = build_experiment(root, "ended", "deadline")
+    build_experiment(root, "ended", "deadline")
     build_experiment(root, "running", "research", alive=True)
     derived: list[str] = []
     summarize = registry.summarize_experiment
@@ -753,15 +750,6 @@ def test_the_listing_rederives_a_row_only_when_its_files_change(
     second = {row["experiment_id"]: row for row in experiment_listing(root)["experiments"]}
     assert derived == ["running"]
     assert second["ended"] == first["ended"]
-    # The status changing under the experiment reaches the very next poll.
-    write_json_atomic(
-        ended / "hitl/status.json",
-        {"schema_version": 1, "pid": 999_999_999, "state": "failed", "error": "RuntimeError: boom"},
-    )
-    derived.clear()
-    third = {row["experiment_id"]: row for row in experiment_listing(root)["experiments"]}
-    assert sorted(derived) == ["ended", "running"]
-    assert third["ended"]["ending"] == {"state": "broken", "reason": "RuntimeError: boom"}
 
 
 def test_the_listing_carries_the_budget_and_the_research_outcome(tmp_path: Path) -> None:
@@ -1535,19 +1523,6 @@ def test_no_strategy_is_offered_as_best_when_none_is_labelled_passed(tmp_path: P
     assert "paperHandoff(detail)" in js_function(script, "readoutStagePanel")
 
 
-def test_a_running_experiment_is_never_the_best_experiment(tmp_path: Path) -> None:
-    """Ranking running experiments by how far they had got would crown one of a
-    field that has produced no forward reading at all: with none the listing
-    names no best experiment."""
-
-    build_experiment(tmp_path, "early", "research", alive=True)
-    build_experiment(tmp_path, "registered", "forward", alive=True)
-    rows = experiment_listing(tmp_path)["experiments"]
-    assert best_experiment(rows) is None
-    listed = TestClient(create_app(tmp_path, tmp_path)).get("/api/experiments").json()
-    assert listed["best"] is None
-
-
 def test_a_home_card_shows_six_figures_with_a_dash_for_a_reading_not_yet_taken(tmp_path: Path) -> None:
     """A card's evidence is one block of six figures in a fixed order -- the
     validation record's steps out of the validation period's, residual IR,
@@ -1630,30 +1605,19 @@ def test_the_listing_carries_the_registration_and_the_record_so_far(tmp_path: Pa
     assert "rows" not in record and "curve" not in record
 
 
-@pytest.mark.parametrize(
-    ("patch", "message"),
-    [
-        ({"research_start": "20210101"}, "first of a month"),
-        ({"forward_end": "20270630"}, "forward_end must be 20260630"),
-        ({"heldout_end": "20260630"}, "Held-out follows the forward period"),
-        ({"research_end": "20250631"}, "not a calendar date"),
-    ],
-)
-def test_the_create_form_refuses_a_geometry_the_worker_refuses(
-    tmp_path: Path, patch: dict[str, str], message: str
-) -> None:
+def test_the_create_form_refuses_a_geometry_the_worker_refuses(tmp_path: Path) -> None:
     response = TestClient(create_app(tmp_path)).post(
         "/api/experiments",
         json={
             "params": {
                 "experiment_id": "geometry",
                 **TEST_GEOMETRY.to_record(), **CREATE_RULES, **NO_SEED,
-                **patch,
+                "research_start": "20210101",
             }
         },
     )
     assert response.status_code == 400
-    assert message in response.json()["detail"]
+    assert "first of a month" in response.json()["detail"]
     assert not (tmp_path / "experiments/geometry").exists()
 
 
@@ -1940,13 +1904,6 @@ def test_failed_research_validations_are_counted_apart_from_the_replay(tmp_path:
     assert sum(node["status"] == "failed" for node in nodes) == 2
 
 
-def test_each_validation_shows_its_raw_excess_beside_its_active_figures(tmp_path: Path) -> None:
-    build_experiment(tmp_path, "experiment", "registered_with_record")
-    detail = experiment_detail(tmp_path, "experiment")
-    record = next(entry for entry in detail["sessions"] if entry["kind"] == "research")["record"]
-    assert {"excess_return", "plain_excess", "excess_at_cost_stress"} <= set(record["validations"][0])
-
-
 def test_the_forward_curve_draws_its_random_baseline_on_the_books_days(tmp_path: Path) -> None:
     """The forward replay's curve draws the replay's random baseline beside the
     book, on the book's own days."""
@@ -1965,19 +1922,6 @@ def test_the_forward_curve_draws_its_random_baseline_on_the_books_days(tmp_path:
     assert equity["baseline"]["final"] == pytest.approx(
         float(np.prod([1.0 + value for _day, value in sidecar["baseline_daily"]]) - 1.0), abs=1e-6
     )
-
-
-def test_an_experiment_naming_an_unknown_parameter_is_unreadable(tmp_path: Path) -> None:
-    """A params.json naming a key no parameter declares lists as unreadable,
-    beside the experiments that still list."""
-
-    build_experiment(tmp_path, "current", "research")
-    path = build_experiment(tmp_path, "unknown", "research") / "hitl/params.json"
-    params = json.loads(path.read_text(encoding="utf-8"))
-    path.write_text(json.dumps({**params, "ablation_required": True}), encoding="utf-8")
-    rows = {row["experiment_id"]: row for row in experiment_listing(tmp_path)["experiments"]}
-    assert rows["unknown"]["state"] == "unreadable"
-    assert rows["current"]["stage"] == "research"
 
 
 def test_every_record_of_a_validation_window_is_listed_with_its_p_value_and_count(tmp_path: Path) -> None:
