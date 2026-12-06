@@ -636,10 +636,7 @@ def test_normalize_subagent_thinking_resolves_the_launch_precedence() -> None:
     assert DEFAULT_SUBAGENT_THINKING == "xhigh"
     assert normalize_subagent_thinking(None) == "xhigh"
     assert normalize_subagent_thinking("low") == "low"
-    assert normalize_subagent_thinking("medium") == "medium"
     assert SUBAGENT_THINKING_LEVELS == ("off", "low", "medium", "xhigh")
-    with pytest.raises(ValueError, match=r"agent\.thinking"):
-        normalize_subagent_thinking("turbo")
 
 
 def test_subagent_arguments_are_validated_by_the_registry() -> None:

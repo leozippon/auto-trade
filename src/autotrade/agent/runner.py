@@ -77,7 +77,6 @@ from .subagent import (
     AgentTool,
     SubAgentEngine,
     deliver_subagent_report,
-    normalize_subagent_thinking,
     resolve_subagent_max_turns,
     subagent_role,
 )
@@ -1158,7 +1157,6 @@ class AgentSessionRunner:
         try:
             # Validated here so a bad value is a tool error on the parent's
             # turn; the engine resolves the same precedence for the record.
-            thinking = normalize_subagent_thinking(arguments.get("thinking"))
             max_turns = resolve_subagent_max_turns(
                 arguments.get("max_turns"), self.subagent.config.max_turns
             )
@@ -1227,7 +1225,7 @@ class AgentSessionRunner:
                 role=role,
                 max_turns=max_turns,
                 parent_call_id=call_id,
-                thinking=thinking,
+                thinking=arguments.get("thinking"),
                 inherit_context=inherit,
                 parent_messages=parent_messages,
                 transcript=transcript,
