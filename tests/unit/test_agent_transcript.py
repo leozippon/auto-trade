@@ -134,10 +134,8 @@ def test_long_fields_are_clipped_and_the_transcript_rotates_into_readable_parts(
     assert all(part.stat().st_size < 2_000 + 800 for part in parts)
     texts = [part.read_text(encoding="utf-8") for part in parts]
     assert sum(text.count("=== ") for text in texts) == 6
-    assert all(text.startswith("=== ") and text.endswith("\n\n") for text in texts)
     # Every part is a whole number of blocks, so no event is cut in two.
-    for part in parts:
-        assert part.read_text(encoding="utf-8").startswith("=== ")
+    assert all(text.startswith("=== ") and text.endswith("\n\n") for text in texts)
     huge = "y" * (trace.TRACE_CONTENT_PREVIEW_CHARS + 50)
     block = render_transcript_block({"ts": "t", "event_type": "llm_call", "content": huge})
     assert "[... 50 more characters in the host trace]" in block

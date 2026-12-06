@@ -241,8 +241,11 @@ def _console_experiment(experiments_root: Path, name: str) -> Path:
 
 
 def test_the_listing_splits_the_reference_labels_the_session_and_scrubs_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
+    """The ordering, the experiment filter and the page cap are the shared
+    page's, tested on the issue channel in ``test_report_issue``."""
+
     experiments = tmp_path / "experiments"
     first = _console_experiment(experiments, "expA")
     second = _console_experiment(experiments, "expB")
@@ -259,8 +262,6 @@ def test_the_listing_splits_the_reference_labels_the_session_and_scrubs_paths(
     )
     payload = feedback.skill_feedback(experiments)
     assert payload["total"] == 2 and payload["unreadable"] == []
-    stamps = [str(item["recorded_at"]) for item in payload["reports"]]
-    assert stamps == sorted(stamps, reverse=True)
     rows = {str(item["experiment_id"]): item for item in payload["reports"]}
     labelled = rows["expA"]
     # The stored reference is one fact; the page gets the mount's own split so
@@ -275,11 +276,6 @@ def test_the_listing_splits_the_reference_labels_the_session_and_scrubs_paths(
     assert rows["expB"]["name"] == "validation-readings"
     # A session key the plan no longer names still lists, just unlabelled.
     assert rows["expB"]["session_label"] == ""
-    only = feedback.skill_feedback(experiments, experiment_id="expA")
-    assert [item["experiment_id"] for item in only["reports"]] == ["expA"]
-    monkeypatch.setattr(feedback, "FEEDBACK_PAGE", 1)
-    capped = feedback.skill_feedback(experiments)
-    assert len(capped["reports"]) == 1 and (capped["total"], capped["limit"]) == (2, 1)
 
 
 def test_a_claim_or_entry_no_code_can_label_is_named_unreadable(tmp_path: Path) -> None:

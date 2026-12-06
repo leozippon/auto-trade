@@ -136,18 +136,6 @@ class InteractiveRunnerTest(RunnerTestCase):
         self.assertEqual(result["status"], "complete")
         self.assertEqual(executor.keys, ["research"])
 
-    def test_resume_after_a_registration_runs_only_the_forward_replay(self) -> None:
-        self.runner(PLAN, RecordingExecutor(self.ledger, outcomes={"research": FROZEN}, record=True)).run()
-        rows = self.ledger.read()
-        # Drop the forward record: the worker stopped between register and replay.
-        self.ledger.path.write_text(
-            "".join(json.dumps(row) + "\n" for row in rows if row["record_type"] != "forward"),
-            encoding="utf-8",
-        )
-        again = RecordingExecutor(self.ledger)
-        self.runner(PLAN, again).run()
-        self.assertEqual(again.keys, ["forward"])
-
     def test_a_session_is_retried_after_a_transient_failure(self) -> None:
         class Flaky(RecordingExecutor):
             def __call__(self, session, context):

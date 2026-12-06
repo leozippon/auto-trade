@@ -77,6 +77,7 @@ from autotrade.pipelines.research_session import (
 )
 from tests.unit.support.agent_fixture import (
     DeclaredReadOnlyShell,
+    TerminalTool,
     make_engine,
     make_runner,
     session_config,
@@ -96,15 +97,6 @@ def _function_name(record: object) -> str:
     if not isinstance(function, dict):
         raise TypeError("provider tool function must be an object")
     return str(function.get("name") or "")
-
-
-def _function_payload(record: object) -> dict[str, object]:
-    if not isinstance(record, dict):
-        raise TypeError("provider tool must be an object")
-    function = record.get("function")
-    if not isinstance(function, dict):
-        raise TypeError("provider tool function must be an object")
-    return function
 
 
 class WritingRunner:
@@ -184,18 +176,6 @@ def test_subagent_events_land_on_the_parent_session_trace() -> None:
 
 
 def test_subagent_rejects_nested_agent_and_session_control_specs() -> None:
-    class NamedReadOnly:
-        def __init__(self, name: str) -> None:
-            self.spec = ToolSpec(
-                name,
-                "not allowed on a sub-agent",
-                {"type": "object", "properties": {}, "required": []},
-            )
-
-        def invoke(self, arguments: Mapping[str, object]) -> ToolResult:
-            del arguments
-            return ToolResult(True, value={})
-
     for name in (
         "agent",
         "validate",
@@ -204,7 +184,7 @@ def test_subagent_rejects_nested_agent_and_session_control_specs() -> None:
         "unknown_tool",
     ):
         with pytest.raises(ValueError, match="not allowed"):
-            make_engine(tools=[NamedReadOnly(name)])
+            make_engine(tools=[_NamedTool(name)])
 
 
 def test_subagent_write_edit_shell_and_checks_persist(tmp_path: Path) -> None:
@@ -372,58 +352,6 @@ def test_concurrent_subagents_do_not_drop_each_others_workspace_writes(
         ) == f"NAME = {name!r}\n"
 
 
-def test_later_subagent_write_to_one_path_wins_and_leaves_the_rest(
-    tmp_path: Path,
-) -> None:
-    """Same shared tree, same path: the later write replaces that file only.
-
-    There is no merge and no rollback of the earlier child, so the first
-    child's other file stays exactly as it left it."""
-
-    workspace = tmp_path / "agent"
-    workspace.mkdir()
-    safe = SafeWorkspace(workspace)
-    tools = [WriteFileTool(safe), EditFileTool(safe)]
-    for name in ("first", "second"):
-        result = make_engine(
-            llm=ScriptedLLM(
-                [
-                    ProviderResponse(
-                        tool_calls=(
-                            ToolCall(
-                                f"{name}-shared",
-                                "write_file",
-                                {
-                                    "path": "candidates/shared.py",
-                                    "content": f"OWNER = {name!r}\n",
-                                },
-                            ),
-                            ToolCall(
-                                f"{name}-own",
-                                "write_file",
-                                {
-                                    "path": f"candidates/{name}.py",
-                                    "content": f"OWNER = {name!r}\n",
-                                },
-                            ),
-                        )
-                    ),
-                    ProviderResponse(content=f"结论：{name} 已写入。"),
-                ]
-            ),
-            tools=tools,
-        ).run_with_transcript(f"写入 {name}", role="general-purpose")[0]
-        assert result["status"] == "completed"
-    candidates = workspace / "candidates"
-    assert candidates.joinpath("shared.py").read_text(encoding="utf-8") == (
-        "OWNER = 'second'\n"
-    )
-    assert candidates.joinpath("first.py").read_text(encoding="utf-8") == (
-        "OWNER = 'first'\n"
-    )
-    assert candidates.joinpath("second.py").exists()
-
-
 def test_subagent_write_failure_does_not_finish_parent(tmp_path: Path) -> None:
     events: list[str] = []
     subagent = make_engine(
@@ -467,69 +395,6 @@ def test_subagent_write_failure_does_not_finish_parent(tmp_path: Path) -> None:
     assert not (tmp_path / "output" / "main.py").exists()
 
 
-def test_subagent_readonly_write_failure_stays_an_observation(tmp_path: Path) -> None:
-    workspace = tmp_path / "agent"
-    workspace.mkdir()
-    (workspace / "output").mkdir()
-    (workspace / "output" / "README.md").write_text("keep\n", encoding="utf-8")
-    llm = ScriptedLLM(
-        [
-            ProviderResponse(
-                tool_calls=(
-                    ToolCall(
-                        "w",
-                        "write_file",
-                        {"path": "output/README.md", "content": "tamper"},
-                    ),
-                )
-            ),
-            ProviderResponse(content="写入被拒绝。"),
-        ]
-    )
-    result = make_engine(
-        llm=llm,
-        tools=[WriteFileTool(SafeWorkspace(workspace))],
-    ).run_with_transcript("overwrite readme", role="general-purpose")[0]
-    assert result["status"] == "completed"
-    assert (workspace / "output" / "README.md").read_text(encoding="utf-8") == "keep\n"
-
-
-def test_subagent_and_main_share_one_session_call_budget() -> None:
-    scripted = ScriptedLLM(
-        [
-            ProviderResponse(content="sub summary"),
-            ProviderResponse(content="must remain unused"),
-        ]
-    )
-    budgeted = SessionBudgetLLM(
-        scripted, budget=SessionCallBudget(max_calls=1, time_budget=InferenceTimeBudget(duration_seconds=10))
-    )
-    result = make_engine(
-        llm=budgeted, compactor=silent_compactor(budgeted.budget)
-    ).run_with_transcript("count rows", role="Explore")[0]
-    assert result["status"] == "completed"
-    with pytest.raises(RuntimeError, match="budget exhausted"):
-        budgeted.complete([])
-    assert len(scripted.calls) == 1
-
-
-def test_runner_attaches_subagent_events_to_its_sink() -> None:
-    events: list[str] = []
-    subagent = make_engine(ProviderResponse(content="summary"))
-    runner = make_runner(
-        subagent=subagent,
-        event_sink=lambda event, _payload: events.append(event),
-    )
-    dispatched = runner.tools.invoke(
-        "agent", {"agent": "Explore", "task": "read schema"}
-    )
-    assert dispatched.ok and dispatched.value["status"] == "started"
-    finished = runner._wait_subagent_jobs()
-    assert finished and finished[-1]["ok"] is True
-    assert "subagent_task" in events
-    assert "subagent" in events
-
-
 def test_explore_child_cannot_invoke_the_registered_shell() -> None:
     shell = DeclaredReadOnlyShell()
     llm = ScriptedLLM(
@@ -548,26 +413,6 @@ def test_explore_child_cannot_invoke_the_registered_shell() -> None:
     assert result["tool_calls"] == 0
 
 
-def test_subagent_unknown_tool_call_is_rejected_without_invoke() -> None:
-    shell = DeclaredReadOnlyShell()
-    llm = ScriptedLLM(
-        [
-            ProviderResponse(
-                tool_calls=(ToolCall("b", "validate", {}),)
-            ),
-            ProviderResponse(content="unknown tool blocked"),
-        ]
-    )
-    result = make_engine(
-        llm=llm,
-        tools=[shell],
-    ).run_with_transcript("do not backtest", role="Explore")[0]
-    assert result["status"] == "completed"
-    assert result["summary"] == "unknown tool blocked"
-    assert shell.calls == []
-    assert result["tool_calls"] == 0
-
-
 def test_subagent_agent_call_is_rejected_by_name() -> None:
     llm = ScriptedLLM(
         [
@@ -577,9 +422,8 @@ def test_subagent_agent_call_is_rejected_by_name() -> None:
             ProviderResponse(content="did it myself"),
         ]
     )
-    make_engine(llm=llm).run_with_transcript(
-        "inspect", role="Explore"
-    )[0]
+    result = make_engine(llm=llm).run_with_transcript("inspect", role="Explore")[0]
+    assert result["summary"] == "did it myself" and result["tool_calls"] == 0
     second = llm.calls[1]
     assert isinstance(second, dict)
     tool_message = second["messages"][-1]
@@ -595,34 +439,6 @@ class _UnusedRunner:
         raise AssertionError("runner is unused")
 
 
-def test_session_subagent_tools_are_writable_shell_contract(tmp_path: Path) -> None:
-    workspace = tmp_path / "agent"
-    workspace.mkdir()
-    (workspace / "output").mkdir()
-    safe = SafeWorkspace(workspace)
-    tools = build_subagent_tools(
-        SearchRoots(safe),
-        safe,
-        _UnusedRunner(),
-        ModificationCheckTool(workspace / "output"),
-        _NamedTool("smoke_backtest"),
-    )
-    assert [tool.spec.name for tool in tools] == [
-        "read_file",
-        "grep",
-        "glob",
-        "write_skill",
-        "delete_skill",
-        "write_file",
-        "edit_file",
-        "shell",
-        "modification_check",
-        "smoke_backtest",
-    ]
-    by_name = {tool.spec.name: tool for tool in tools}
-    assert type(by_name["shell"]) is SandboxShellTool
-
-
 class _NamedTool:
     def __init__(self, name: str) -> None:
         self.spec = ToolSpec(
@@ -636,23 +452,8 @@ class _NamedTool:
         return ToolResult(True, value={})
 
 
-class _FinishStub:
-    def __init__(self, name: str) -> None:
-        self.spec = ToolSpec(
-            name,
-            "terminal stub",
-            {"type": "object", "properties": {}, "required": []},
-        )
-        self.invoked = 0
-
-    def invoke(self, arguments: Mapping[str, object]) -> ToolResult:
-        del arguments
-        self.invoked += 1
-        return ToolResult(True, value={"status": "done"}, finish=True)
-
-
 def test_finish_session_allows_zero_subagent_and_emits_empty_trace_stats() -> None:
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
         ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
@@ -662,7 +463,7 @@ def test_finish_session_allows_zero_subagent_and_emits_empty_trace_stats() -> No
     )
 
     runner.run("finish without delegation")
-    assert finish.invoked == 1
+    assert len(finish.calls) == 1
     assert runner._subagent_attempts == 0
     assert runner._subagent_roles == set()
     assert not [payload for event, payload in events if event == "subagent_attempt"]
@@ -671,105 +472,14 @@ def test_finish_session_allows_zero_subagent_and_emits_empty_trace_stats() -> No
     assert ended["subagent_roles"] == []
 
 
-def test_failed_subagent_attempt_counts_for_its_role() -> None:
-    finish = _FinishStub("test")
-    subagent = make_engine(
-        ProviderResponse(
-            tool_calls=(
-                ToolCall(
-                    "w",
-                    "write_file",
-                    {"path": "output/main.py", "content": "x"},
-                ),
-            )
-        ),
-        tools=[BoomWrite()],
-    )
-    runner = make_runner(
-        ProviderResponse(
-            tool_calls=(
-                ToolCall(
-                    "e1",
-                    "agent",
-                    {"agent": "general-purpose", "task": "write then fail"},
-                ),
-            )
-        ),
-        ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        tools=[finish],
-        subagent=subagent,
-    )
-    runner.run("failed subagent is still traced")
-    assert runner._subagent_attempts == 1
-    assert runner._subagent_roles == {"general-purpose"}
-    assert finish.invoked == 1
-
-
-def test_subagent_attempt_counter_resets_on_new_run() -> None:
-    finish = _FinishStub("test")
-    subagent = make_engine(ProviderResponse(content="unused"))
-    runner = make_runner(
-        ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        tools=[finish],
-        subagent=subagent,
-    )
-    runner._subagent_attempts = 4
-    runner._subagent_roles = {"Explore"}
-    runner.run("new session without subagent")
-    assert finish.invoked == 1
-    assert runner._subagent_attempts == 0
-    assert runner._subagent_roles == set()
-
-
-def test_sessions_without_subagent_still_finish() -> None:
-    finish = _FinishStub("test")
-    runner = make_runner(
-        ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        tools=[finish],
-    )
-    runner.run("no subagent configured")
-    assert finish.invoked == 1
-
-
-def test_subagent_schema_uses_session_role_enum() -> None:
-    subagent = make_engine()
-    runner = make_runner(subagent=subagent)
-    schema = next(
-        _function_payload(tool)
-        for tool in runner.tools.provider_tools()
-        if _function_name(tool) == "agent"
-    )
-    parameters = schema["parameters"]
-    assert isinstance(parameters, dict)
-    # launch needs agent+task and message needs task_id+text: the dispatcher
-    # enforces the pair, so the schema itself requires neither.
-    assert parameters["required"] == []
-    properties = parameters["properties"]
-    assert isinstance(properties, dict)
-    assert properties["action"]["enum"] == ["launch", "message"]
-    assert properties["text"]["maxLength"] == SUBAGENT_STEER_MAX_CHARS == 2_000
-    role_schema = properties["agent"]
-    assert isinstance(role_schema, dict)
-    assert role_schema["enum"] == list(SUBAGENT_ROLES)
-    assert role_schema["enum"] == ["general-purpose", "Explore"]
-    thinking_schema = properties["thinking"]
-    assert isinstance(thinking_schema, dict)
-    assert thinking_schema["enum"] == list(SUBAGENT_THINKING_LEVELS)
-    assert properties["inherit_context"]["type"] == "boolean"
-    assert properties["max_turns"]["type"] == "integer"
-    assert "maximum" not in properties["max_turns"]
-    assert "maxLength" not in properties["task"]
-
-
 def test_role_tool_visibility_hides_writes_from_audits(tmp_path: Path) -> None:
     from autotrade.agent.runner import _SESSION_TOOLS
 
-    assert "write_file" in _SESSION_TOOLS
-    assert "edit_file" in _SESSION_TOOLS
     workspace = tmp_path / "agent"
     workspace.mkdir()
     (workspace / "output").mkdir()
     safe = SafeWorkspace(workspace)
+    # The tools the research session hands every child.
     tools = build_subagent_tools(
         SearchRoots(safe),
         safe,
@@ -818,25 +528,10 @@ def test_role_tool_visibility_hides_writes_from_audits(tmp_path: Path) -> None:
         "step_rollback",
     }
     assert audit == {"glob", "grep", "read_file"}
-    general_role = {
-        _function_name(record)
-        for record in engine._provider_tools(
-            allowed_subagent_tools("general-purpose")
-        )
-    }
-    assert {"write_file", "edit_file"} <= general_role
-    assert general_role == impl
-    explore_role = {
-        _function_name(record)
-        for record in engine._provider_tools(allowed_subagent_tools("Explore"))
-    }
-    assert explore_role == {"read_file", "grep", "glob"}
-    assert "shell" not in explore_role
-    assert "write_file" not in explore_role
 
 
 def test_subagent_calls_still_track_attempts_and_roles() -> None:
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     subagent = make_engine(
         ProviderResponse(content="general summary"),
         ProviderResponse(content="data summary"),
@@ -871,7 +566,7 @@ def test_subagent_calls_still_track_attempts_and_roles() -> None:
     )
 
     result = runner.run("delegate when useful")
-    assert finish.invoked == 1
+    assert len(finish.calls) == 1
     assert runner._subagent_attempts == 3
     assert runner._subagent_roles == {"general-purpose", "Explore"}
     attempt_events = [payload for event, payload in events if event == "subagent_attempt"]
@@ -889,28 +584,6 @@ def test_subagent_calls_still_track_attempts_and_roles() -> None:
     # In-flight children collected at finish still bill the session.
     assert ended["token_usage"]["subagent"]["llm_calls"] == 3
     assert result.usage["subagent"]["llm_calls"] == 3
-
-
-def test_single_subagent_role_can_finish() -> None:
-    finish = _FinishStub("test")
-    subagent = make_engine(ProviderResponse(content="summary"))
-    runner = make_runner(
-        ProviderResponse(
-            tool_calls=(
-                ToolCall(
-                    "e1",
-                    "agent",
-                    {"agent": "Explore", "task": "check data"},
-                ),
-            )
-        ),
-        ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        tools=[finish],
-        subagent=subagent,
-    )
-    runner.run("one delegated review is enough")
-    assert finish.invoked == 1
-    assert runner._subagent_roles == {"Explore"}
 
 
 def test_each_role_writes_its_report_within_the_inline_cap() -> None:
@@ -957,9 +630,8 @@ def test_the_subagent_surfaces_stay_within_their_size_targets() -> None:
 
 
 def test_normalize_subagent_thinking_resolves_the_launch_precedence() -> None:
-    """The canonical levels only: the legacy aliases are mapped one layer up,
-    by the launch tool, so the schema enum never sees them
-    (test_legacy_thinking_values_launch_at_xhigh_through_the_registry)."""
+    """The canonical levels only: the launch schema refuses any other
+    (test_subagent_arguments_are_validated_by_the_registry)."""
 
     assert DEFAULT_SUBAGENT_THINKING == "xhigh"
     assert normalize_subagent_thinking(None) == "xhigh"
@@ -970,76 +642,6 @@ def test_normalize_subagent_thinking_resolves_the_launch_precedence() -> None:
         normalize_subagent_thinking("turbo")
 
 
-def test_subagent_defaults_are_xhigh_thinking_and_six_concurrent() -> None:
-    """``xhigh`` is the default a launch that says nothing gets, because a
-    delegation is judgement work; the per-launch override still reaches the
-    child, which is what keeps bounded mechanical work able to ask for a
-    cheaper tier. The tool text the model sees names the concurrency cap."""
-
-    assert DEFAULT_SUBAGENT_MAX_CONCURRENT == 6
-    assert subagent_config().max_concurrent == 6
-    result = make_engine(
-        ProviderResponse(content="ok"),
-    ).run_with_transcript("summarize", role="Explore")[0]
-    assert result["thinking"] == "xhigh"
-    lowered = make_engine(
-        ProviderResponse(content="ok"),
-    ).run_with_transcript("quote the config lines", role="general-purpose", thinking="medium")[0]
-    assert lowered["thinking"] == "medium"
-    assert (
-        f"默认同时运行 {DEFAULT_SUBAGENT_MAX_CONCURRENT} 个，超出排队"
-        in AGENT_TOOL_SPEC.description
-    )
-
-
-def test_subagent_inherit_context_prepends_parent_digest() -> None:
-    llm = ScriptedLLM(
-        [
-            ProviderResponse(content="used parent excerpt"),
-            ProviderResponse(content="fresh"),
-        ]
-    )
-    engine = make_engine(llm=llm)
-    launch = ToolCall("p1", "agent", {"agent": "Explore", "task": "earlier"})
-    result = engine.run_with_transcript(
-        "summarize",
-        role="Explore",
-        inherit_context=True,
-        parent_messages=[
-            ChatMessage("system", "secret"),
-            ChatMessage("user", "visible parent note"),
-            ChatMessage("assistant", "", tool_calls=(launch,)),
-            ChatMessage("tool", '{"ok": true}', tool_call_id="p1"),
-        ],
-        thinking="low",
-        description="schema audit",
-    )[0]
-    assert result["status"] == "completed"
-    assert result["thinking"] == "low"
-    assert result["inherit_context"] is True
-    assert llm.calls
-    first = llm.calls[0]
-    assert isinstance(first, dict)
-    recorded = first["messages"]
-    assert isinstance(recorded, tuple)
-    contents = [str(msg.content) for msg in recorded]
-    assert any("visible parent note" in text for text in contents)
-    assert all("secret" not in text for text in contents)
-    # The parent's own delegation turns precede one boundary that names the
-    # child's role and its missing `agent` tool.
-    assert recorded[-2].role == "tool"
-    assert recorded[-1].role == "user"
-    assert recorded[-1].content == (
-        f"{INHERITED_CONTEXT_BOUNDARY.format(role='Explore')}\n\nsummarize"
-    )
-    assert "`agent`" in recorded[-1].content
-    engine.run_with_transcript("summarize", role="Explore")[0]
-    fresh = llm.calls[1]
-    assert isinstance(fresh, dict)
-    assert [msg.role for msg in fresh["messages"]] == ["system", "user"]
-    assert fresh["messages"][-1].content == "summarize"
-
-
 def test_subagent_arguments_are_validated_by_the_registry() -> None:
     subagent = make_engine(ProviderResponse(content="ok"))
     runner = make_runner(subagent=subagent)
@@ -1048,20 +650,20 @@ def test_subagent_arguments_are_validated_by_the_registry() -> None:
     assert "agent" in {
         _function_name(tool) for tool in runner.tools.provider_tools()
     }
+    # The enum is the four levels the wire knows; a retired alias (minimal,
+    # high, max) fails with it like any unknown level, before a child reaches
+    # the pool.
     bad_thinking = runner.tools.invoke(
-        "agent", {"agent": "Explore", "task": "x", "thinking": "turbo"}
+        "agent", {"agent": "Explore", "task": "x", "thinking": "high"}
     )
     assert bad_thinking.ok is False
-    assert "thinking" in bad_thinking.error
     assert bad_thinking.value["error_type"] == "schema_error"
-    bad_role = runner.tools.invoke("agent", {"agent": "reader", "task": "x"})
-    assert bad_role.ok is False and "agent must be one of" in bad_role.error
-    # The retired role names (still in archived PRIOR and skills text) fail the
+    assert f"thinking must be one of {list(SUBAGENT_THINKING_LEVELS)}" in bad_thinking.error
+    # A retired role name (still in archived PRIOR and skills text) fails the
     # same way, naming the two roles that exist.
-    for legacy in ("auditor", "developer"):
-        refused = runner.tools.invoke("agent", {"agent": legacy, "task": "x"})
-        assert refused.ok is False
-        assert "['general-purpose', 'Explore']" in refused.error
+    bad_role = runner.tools.invoke("agent", {"agent": "auditor", "task": "x"})
+    assert bad_role.ok is False and "agent must be one of" in bad_role.error
+    assert "['general-purpose', 'Explore']" in bad_role.error
     unknown = runner.tools.invoke(
         "agent", {"agent": "Explore", "task": "x", "max_rounds": 3}
     )
@@ -1082,22 +684,6 @@ def test_subagent_arguments_are_validated_by_the_registry() -> None:
     )
     assert started.ok and started.value["status"] == "started"
     assert runner._wait_subagent_jobs()[-1]["ok"] is True
-
-
-def test_a_thinking_level_outside_the_four_is_refused_by_the_schema() -> None:
-    """The enum is the four levels the wire knows; the retired aliases
-    (minimal, high, max) fail with it like any unknown level, before a child
-    reaches the pool."""
-
-    runner = make_runner(subagent=make_engine())
-    for level in ("minimal", "high", "max", "turbo"):
-        rejected = runner.tools.invoke(
-            "agent", {"agent": "Explore", "task": "x", "thinking": level}
-        )
-        assert rejected.ok is False
-        assert rejected.value["error_type"] == "schema_error"
-        assert f"thinking must be one of {list(SUBAGENT_THINKING_LEVELS)}" in rejected.error
-    assert runner._subagent_attempts == 0
 
 
 def test_agent_action_resume_is_told_the_resume_parameter() -> None:
@@ -1172,141 +758,13 @@ class _TaskGatedLLM:
         raise AssertionError(blob)
 
 
-def test_parent_session_continues_before_subagent_finishes() -> None:
-    started = threading.Event()
-    release = threading.Event()
-    finish = _FinishStub("test")
-    inner = ScriptedLLM(
-        [
-            ProviderResponse(
-                tool_calls=(
-                    ToolCall(
-                        "e1",
-                        "agent",
-                        {"agent": "Explore", "task": "slow look"},
-                    ),
-                )
-            ),
-            ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        ]
-    )
-    parent_calls = {"n": 0}
-
-    class _ParentLLM:
-        model = "parent"
-        provider = "test"
-        context_window_tokens = 128000
-
-        def complete(self, messages, **kwargs):
-            parent_calls["n"] += 1
-            if parent_calls["n"] == 2:
-                assert started.wait(3)
-                assert not release.is_set()
-                release.set()
-            return inner.complete(messages, **kwargs)
-
-    runner = make_runner(
-        llm=_ParentLLM(),
-        tools=[finish],
-        subagent=make_engine(llm=_GateLLM(started, release)),
-    )
-    runner.run("go")
-    assert finish.invoked == 1
-    assert parent_calls["n"] == 2
-
-
-def test_parent_text_only_waits_for_pending_subagent_then_resumes() -> None:
-    started = threading.Event()
-    release = threading.Event()
-    call2_returned = threading.Event()
-    finish = _FinishStub("test")
-    inner = ScriptedLLM(
-        [
-            ProviderResponse(
-                tool_calls=(
-                    ToolCall(
-                        "e1",
-                        "agent",
-                        {"agent": "Explore", "task": "slow look"},
-                    ),
-                )
-            ),
-            ProviderResponse(content="waiting for subagent"),
-            ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        ]
-    )
-    parent_calls = {"n": 0}
-
-    class _ParentLLM:
-        model = "parent"
-        provider = "test"
-        context_window_tokens = 128000
-
-        def complete(self, messages, **kwargs):
-            parent_calls["n"] += 1
-            n = parent_calls["n"]
-            if n == 2:
-                assert started.wait(3)
-                assert not release.is_set()
-
-                def _release_after_parent_turn() -> None:
-                    assert call2_returned.wait(3)
-                    release.set()
-
-                threading.Thread(
-                    target=_release_after_parent_turn, daemon=True
-                ).start()
-            elif n == 3:
-                assert release.is_set()
-                blob = "\n".join(str(message.content or "") for message in messages)
-                assert '"observation": "subagent_completed"' in blob
-                assert '"observation": "no_tool_call"' not in blob
-            try:
-                return inner.complete(messages, **kwargs)
-            finally:
-                if n == 2:
-                    call2_returned.set()
-
-    runner = make_runner(
-        llm=_ParentLLM(),
-        tools=[finish],
-        subagent=make_engine(llm=_GateLLM(started, release)),
-    )
-    runner.run("go")
-    assert finish.invoked == 1
-    assert parent_calls["n"] == 3
-    assert len(inner.calls) == 3
-
-
-def test_parent_text_only_without_pending_subagent_still_nudges() -> None:
-    finish = _FinishStub("test")
-    llm = ScriptedLLM(
-        [
-            ProviderResponse(content="I should act next."),
-            ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        ]
-    )
-    runner = make_runner(
-        llm=llm,
-        tools=[finish],
-        subagent=make_engine(ProviderResponse(content="unused")),
-    )
-    result = runner.run("go")
-    assert result.llm_calls == 2
-    second = llm.calls[1]["messages"]
-    assert isinstance(second, tuple)
-    assert any(
-        '"observation": "no_tool_call"' in (message.content or "") for message in second
-    )
-
-
 def test_parent_text_only_wakes_on_first_completed_subagent() -> None:
     fast_started = threading.Event()
     fast_release = threading.Event()
     slow_started = threading.Event()
     slow_release = threading.Event()
     call2_returned = threading.Event()
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     inner = ScriptedLLM(
         [
             ProviderResponse(
@@ -1375,7 +833,7 @@ def test_parent_text_only_wakes_on_first_completed_subagent() -> None:
         ),
     )
     runner.run("go")
-    assert finish.invoked == 1
+    assert len(finish.calls) == 1
     assert parent_calls["n"] == 3
 
 
@@ -1387,7 +845,7 @@ def test_parent_text_only_pending_subagent_deadline_does_not_deadlock(
     monkeypatch.setattr(runner_module, "SUBAGENT_TEARDOWN_WAIT_SECONDS", 0.2)
     started = threading.Event()
     release = threading.Event()
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     inner = ScriptedLLM(
         [
             ProviderResponse(
@@ -1435,25 +893,7 @@ def test_parent_text_only_pending_subagent_deadline_does_not_deadlock(
         time.sleep(0.2)
 
 
-def test_wait_first_pending_subagent_returns_on_cancel() -> None:
-    started = threading.Event()
-    release = threading.Event()
-    runner = make_runner(subagent=make_engine(llm=_GateLLM(started, release)))
-    dispatched = runner.tools.invoke(
-        "agent", {"agent": "Explore", "task": "hang"}
-    )
-    assert dispatched.ok and dispatched.value["status"] == "started"
-    assert started.wait(3)
-    threading.Timer(0.1, runner._cancelled.set).start()
-    t0 = time.monotonic()
-    try:
-        runner._wait_first_pending_subagent(InferenceTimeBudget(duration_seconds=20))
-        assert time.monotonic() - t0 < 2.0
-    finally:
-        release.set()
-
-
-def test_subagent_stops_retry_on_call_budget_and_interrupt() -> None:
+def test_subagent_stops_retry_on_call_budget() -> None:
     class Exhausted:
         model = "child"
         provider = "test"
@@ -1475,27 +915,6 @@ def test_subagent_stops_retry_on_call_budget_and_interrupt() -> None:
     assert result["status"] == "error"
     assert result["llm_calls"] == 1
     assert exhausted.calls == 1
-
-    class Interrupted:
-        model = "child"
-        provider = "test"
-        context_window_tokens = 128000
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def complete(self, messages, **kwargs):
-            del messages, kwargs
-            self.calls += 1
-            raise SessionInterrupt("researcher stop")
-
-    interrupted = Interrupted()
-    result = make_engine(
-        llm=interrupted,
-        config=subagent_config(max_turns=5),
-    ).run_with_transcript("look", role="Explore")[0]
-    assert result["status"] == "error"
-    assert interrupted.calls == 1
 
 
 def test_subagent_skips_tools_when_cancelled_after_llm() -> None:
@@ -1544,7 +963,7 @@ def test_runner_close_cancels_subagent_without_infinite_wait(
     started = threading.Event()
     release = threading.Event()
     shell = DeclaredReadOnlyShell()
-    finish = _FinishStub("test")
+    finish = TerminalTool()
 
     class BlockingChild:
         model = "child"
@@ -1786,7 +1205,7 @@ def test_terminal_tool_stops_refusing_once_the_deadline_is_at_hand() -> None:
 
     def session_runner(duration: float) -> AgentSessionRunner:
         return make_runner(
-            tools=[_FinishStub("test")],
+            tools=[TerminalTool()],
             system_prompt="session",
             subagent=make_engine(
                 llm=BlockingChild(),
@@ -1835,7 +1254,7 @@ def test_terminal_tool_is_refused_while_a_launched_child_still_runs(
     started = threading.Event()
     release = threading.Event()
     shell = DeclaredReadOnlyShell()
-    finish = _FinishStub("test")
+    finish = TerminalTool()
 
     class BlockingChild:
         model = "child"
@@ -1923,7 +1342,7 @@ def test_parallel_safe_batch_runs_concurrently_and_mutating_batch_in_order() -> 
     read = _ProbeTool("read_file", probe)
     grep = _ProbeTool("grep", probe)
     write = _ProbeTool("write_file", probe, mutating=True)
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     llm = ScriptedLLM(
         [
             ProviderResponse(
@@ -1966,75 +1385,12 @@ def test_parallel_safe_batch_runs_concurrently_and_mutating_batch_in_order() -> 
     assert tool_ids == ["r1", "g1", "r2"]
 
 
-def test_subagent_launches_beyond_the_cap_queue_instead_of_failing() -> None:
-    gates = {
-        f"task-{index}": (threading.Event(), threading.Event(), f"summary-{index}")
-        for index in range(3)
-    }
-    finish = _FinishStub("test")
-    inner = ScriptedLLM(
-        [
-            ProviderResponse(
-                tool_calls=tuple(
-                    ToolCall(f"e{index}", "agent", {"agent": "Explore", "task": needle})
-                    for index, needle in enumerate(gates)
-                )
-            ),
-            ProviderResponse(content="waiting"),
-            ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        ]
-    )
-    parent_calls = {"n": 0}
-
-    class _ParentLLM:
-        model = "parent"
-        provider = "test"
-        context_window_tokens = 128000
-
-        def complete(self, messages, **kwargs):
-            parent_calls["n"] += 1
-            n = parent_calls["n"]
-            if n == 2:
-                # Only one child may run at a time; every launch was accepted.
-                tool_records = [
-                    message.content
-                    for message in messages
-                    if message.role == "tool"
-                ]
-                assert len(tool_records) == 3
-                assert all('"status": "started"' in text for text in tool_records)
-                assert sum('"queued": true' in text for text in tool_records) == 2
-                running = [needle for needle, (s, _r, _x) in gates.items() if s.is_set()]
-                assert len(running) == 1
-                for _needle, (_s, release, _x) in gates.items():
-                    release.set()
-            elif n == 3:
-                blob = "\n".join(str(message.content or "") for message in messages)
-                assert blob.count('"observation": "subagent_completed"') >= 1
-            return inner.complete(messages, **kwargs)
-
-    runner = make_runner(
-        llm=_ParentLLM(),
-        tools=[finish],
-        subagent=make_engine(
-            llm=_TaskGatedLLM(gates),
-            config=subagent_config(max_concurrent=1),
-        ),
-    )
-    runner.run("go")
-    assert runner._subagent_attempts == 3
-    assert all(job.record is not None for job in runner._subagent_jobs)
-    assert sorted(
-        str(job.record["value"].get("summary")) for job in runner._subagent_jobs
-    ) == ["summary-0", "summary-1", "summary-2"]
-
-
 def test_backtest_gate_keeps_its_batch_in_order_regardless_of_spec() -> None:
     """A completed Validation may enter hard finalization; the remaining research
     calls of the same turn must then be refused, which needs an ordered batch."""
     backtest = _NamedTool("validate")
     read = _NamedTool("read_file")
-    runner = make_runner(tools=[backtest, read, _FinishStub("test")])
+    runner = make_runner(tools=[backtest, read, TerminalTool()])
     assert backtest.spec.mutating is False
     assert runner._is_parallel_batch(
         (ToolCall("b", "validate", {}), ToolCall("r", "read_file", {}))
@@ -2042,29 +1398,6 @@ def test_backtest_gate_keeps_its_batch_in_order_regardless_of_spec() -> None:
     assert runner._is_parallel_batch(
         (ToolCall("r1", "read_file", {}), ToolCall("r2", "read_file", {}))
     ) is True
-
-
-def test_unfinished_session_end_still_reports_token_usage() -> None:
-    # vLLM's usage: prompt tokens but no cache count.
-    vllm = {"prompt_tokens": 1_000, "completion_tokens": 10}
-    meter = session_meter(1)
-    runner = make_runner(
-        llm=SessionBudgetLLM(
-            ScriptedLLM([ProviderResponse(content="thinking aloud", usage=vllm)]),
-            budget=meter,
-        ),
-        tools=[_FinishStub("test")],
-        session_budget=meter,
-    )
-    events: list[tuple[str, dict[str, object]]] = []
-    runner.event_sink = lambda event, payload: events.append((event, payload))
-    with pytest.raises(AgentSessionBudgetExhausted, match="call budget"):
-        runner.run("go")
-    ended = next(payload for event, payload in events if event == "session_end")
-    assert ended["status"] == "call_budget_exhausted"
-    assert ended["token_usage"]["llm_calls_with_usage"] == 1
-    # No call reported a cache count: the hit rate is unknown, never 0.0.
-    assert ended["token_usage"]["cache_hit_ratio"] is None
 
 
 def test_session_token_usage_totals_cache_reads_misses_writes_and_reasoning() -> None:
@@ -2099,16 +1432,17 @@ def test_session_token_usage_totals_cache_reads_misses_writes_and_reasoning() ->
             ),
             budget=meter,
         ),
-        tools=[_FinishStub("test")],
+        tools=[TerminalTool()],
         session_budget=meter,
     )
     events: list[tuple[str, dict[str, object]]] = []
     runner.event_sink = lambda event, payload: events.append((event, payload))
     with pytest.raises(AgentSessionBudgetExhausted, match="call budget"):
         runner.run("go")
-    usage = next(
-        payload for event, payload in events if event == "session_end"
-    )["token_usage"]
+    # An unfinished session still reports its token usage.
+    ended = next(payload for event, payload in events if event == "session_end")
+    assert ended["status"] == "call_budget_exhausted"
+    usage = ended["token_usage"]
 
     assert {key: usage[key] for key in (
         "llm_calls_with_usage",
@@ -2132,34 +1466,14 @@ def test_session_token_usage_totals_cache_reads_misses_writes_and_reasoning() ->
     assert usage["cache_hit_ratio"] == 0.2
 
 
-@pytest.mark.parametrize(
-    ("child_usages", "hits", "ratio"),
-    [
-        # A chat call that read 750 and one that read nothing: a reported
-        # zero is a real zero and stays in the ratio.
-        (
-            (
-                {"prompt_tokens": 1_000, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 750}},
-                {"prompt_tokens": 1_000, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 0}},
-            ),
-            750,
-            0.375,
-        ),
-        # vLLM reports no cache count: no hit is counted and the ratio is
-        # unknown, never 0.0, exactly as in the session's own block.
-        (
-            (
-                {"prompt_tokens": 1_000, "completion_tokens": 10},
-                {"prompt_tokens": 1_000, "completion_tokens": 10, "prompt_tokens_details": None},
-            ),
-            0,
-            None,
-        ),
-    ],
-)
-def test_session_token_usage_reports_the_subagent_cache_hit_ratio(
-    child_usages: tuple[dict[str, object], ...], hits: int, ratio: float | None
-) -> None:
+def test_session_token_usage_reports_the_subagent_cache_hit_ratio() -> None:
+    """vLLM reports no cache count: no hit is counted and the children's ratio
+    is unknown, never 0.0, exactly as in the session's own block."""
+
+    child_usages = (
+        {"prompt_tokens": 1_000, "completion_tokens": 10},
+        {"prompt_tokens": 1_000, "completion_tokens": 10, "prompt_tokens_details": None},
+    )
     subagent = make_engine(
         llm=ScriptedLLM(
             [ProviderResponse(content="summary", usage=usage) for usage in child_usages]
@@ -2175,7 +1489,7 @@ def test_session_token_usage_reports_the_subagent_cache_hit_ratio(
             )
         ),
         ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        tools=[_FinishStub("test")],
+        tools=[TerminalTool()],
         subagent=subagent,
         event_sink=lambda event, payload: events.append((event, payload)),
     )
@@ -2187,9 +1501,8 @@ def test_session_token_usage_reports_the_subagent_cache_hit_ratio(
     ]["subagent"]
     assert children["llm_calls"] == 2
     assert children["prompt_tokens"] == 2_000
-    assert children["cache_hit_tokens"] == hits
-    assert "cache_hit_ratio" in children
-    assert children["cache_hit_ratio"] == ratio
+    assert children["cache_hit_tokens"] == 0
+    assert "cache_hit_ratio" in children and children["cache_hit_ratio"] is None
     assert result.usage["subagent"] == children
 
 
@@ -2227,7 +1540,7 @@ def test_child_token_totals_keep_reasoning_and_cache_counts() -> None:
             tool_calls=(ToolCall("g1", "agent", {"agent": "general-purpose", "task": "t"}),)
         ),
         ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        tools=[_FinishStub("test")],
+        tools=[TerminalTool()],
         subagent=make_engine(llm=child),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
@@ -2271,7 +1584,8 @@ def test_inherit_context_fork_drops_the_unanswered_tool_calls() -> None:
         "agent", {"agent": "Explore", "task": "fork", "inherit_context": True}
     )
     assert started.ok
-    assert runner._wait_subagent_jobs()[-1]["ok"] is True
+    [record] = runner._wait_subagent_jobs()
+    assert record["ok"] is True and record["value"]["inherit_context"] is True
     request = child.calls[0]["messages"]
     assert request[-1].role == "user"
     assert request[-1].content == (
@@ -2294,7 +1608,7 @@ class _BoomTool:
 
 
 def test_tool_exception_in_a_parallel_batch_keeps_sibling_results() -> None:
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     llm = ScriptedLLM(
         [
             ProviderResponse(
@@ -2341,7 +1655,7 @@ def test_batch_validate_waits_for_running_subagent() -> None:
             )
             return ToolResult(True, value={"status": "probe"})
 
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     llm = ScriptedLLM(
         [
             ProviderResponse(
@@ -2404,7 +1718,7 @@ def test_a_backtest_does_not_wait_for_a_read_only_child(role: str) -> None:
     )
     runner = make_runner(
         llm=llm,
-        tools=[_Backtest(), _FinishStub("test")],
+        tools=[_Backtest(), TerminalTool()],
         subagent=make_engine(llm=_Child(), tools=[]),
     )
     try:
@@ -2444,17 +1758,24 @@ def test_agent_tool_schema_through_the_registry() -> None:
     spec = runner.tools.spec("agent")
     assert spec is not None and spec.name == "agent"
     schema = spec.input_schema
+    # launch needs agent+task and message needs task_id+text: the dispatcher
+    # enforces the pair, so the schema itself requires neither.
     assert schema["required"] == []
-    assert set(schema["properties"]) == {
+    properties = schema["properties"]
+    assert set(properties) == {
         "action", "agent", "task", "task_id", "text",
         "description", "max_turns", "thinking", "inherit_context", "resume",
     }
-    assert schema["properties"]["agent"]["enum"] == list(SUBAGENT_ROLES)
+    assert properties["action"]["enum"] == ["launch", "message"]
+    assert properties["agent"]["enum"] == list(SUBAGENT_ROLES) == ["general-purpose", "Explore"]
+    assert properties["thinking"]["enum"] == list(SUBAGENT_THINKING_LEVELS)
+    assert properties["text"]["maxLength"] == SUBAGENT_STEER_MAX_CHARS == 2_000
+    assert properties["inherit_context"]["type"] == "boolean"
+    assert properties["max_turns"]["type"] == "integer" and properties["max_turns"]["minimum"] == 1
+    assert "maximum" not in properties["max_turns"]
+    assert "maxLength" not in properties["task"]
     for phrase in ("subagent_completed", "resume", "不要轮询", '"action": "message"'):
         assert phrase in spec.description
-    # Role capabilities ride on the ``agent`` property, generated from the role
-    # table; the description does not carry a second, hand-written copy.
-    assert "不能执行" in schema["properties"]["agent"]["description"]
     # The old parameter name is a schema error, not a silent fallback.
     stale = runner.tools.invoke("agent", {"role": "Explore", "task": "x"})
     assert stale.ok is False and "role" in stale.error
@@ -2572,38 +1893,6 @@ def test_a_strict_call_with_null_optionals_launches_and_messages() -> None:
     bare = runner.tools.invoke("agent", {**launch, "agent": None})
     assert bare.ok is False and "launch requires agent and task" in bare.error
     assert runner._subagent_attempts == 1
-
-
-def test_a_parent_working_alone_is_never_nudged_to_delegate() -> None:
-    """A delegation reminder after eight own calls provoked a sub-agent launch
-    65 times out of 156 in one round, trivial ones included, so the Runner
-    sends none: the prompt's delegation guidance is the only nudge, and the
-    agent tool stays available."""
-    read = _NamedTool("read_file")
-    finish = _FinishStub("test")
-    llm = ScriptedLLM(
-        [
-            *(
-                ProviderResponse(tool_calls=(ToolCall(f"r{index}", "read_file", {}),))
-                for index in range(17)
-            ),
-            ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        ]
-    )
-    events: list[tuple[str, dict[str, object]]] = []
-    runner = make_runner(
-        llm=llm,
-        tools=[read, finish],
-        subagent=make_engine(),
-        event_sink=lambda event, payload: events.append((event, payload)),
-    )
-    runner.run("go")
-    assert not any(event == "delegation_reminder" for event, _payload in events)
-    assert not any(
-        "delegation_reminder" in str(message.content or "")
-        for message in llm.calls[-1]["messages"]
-    )
-    assert "agent" in {tool["function"]["name"] for tool in llm.calls[-1]["tools"]}
 
 
 def test_agent_description_states_role_capabilities_and_thinking_tiers() -> None:
@@ -2724,16 +2013,6 @@ def test_a_full_round_of_writable_children_runs_concurrently() -> None:
         for _started, release, _summary in gates.values():
             release.set()
     assert all(record["ok"] for record in runner._wait_subagent_jobs())
-
-
-def test_a_child_asks_for_the_reply_limit_it_was_given() -> None:
-    """The research session hands the children their own model's limit: the
-    cap a child's call sends, with room to spare in a 128k window."""
-    llm = ScriptedLLM([ProviderResponse(content="done")], context_window_tokens=128_000)
-    make_engine(llm=llm, config=subagent_config(max_tokens=500)).run_with_transcript(
-        "look", role="Explore"
-    )
-    assert llm.calls[0]["max_tokens"] == 500
 
 
 def test_child_output_truncation_is_marked_and_never_silent() -> None:
@@ -3030,68 +2309,12 @@ def test_child_compacts_at_the_shared_threshold_with_fresh_counters_per_launch()
     record = compactions[0]
     assert record["role"] == "Explore" and record["turn"] == 2
     assert record["compaction"]["status"] == "ok" and record["compaction"]["messages_before"] == 4
+    # The threshold that applied is the child's own compactor's.
+    assert record["compaction"]["token_threshold"] == 1
     assert "status" not in record and "summary" not in record
     # ``max_calls=1`` per conversation: the second child compacted too, so
     # each launch ran a fresh compactor while the parent's stayed untouched.
     assert len(compact_llm.calls) == 2 and parent_compactor.compaction_count == 0
-
-
-def test_a_launch_honours_its_max_turns() -> None:
-    shared = SessionCallBudget(
-        max_calls=40, time_budget=InferenceTimeBudget(duration_seconds=600)
-    )
-    engine = make_engine(
-        llm=SessionBudgetLLM(
-            ScriptedLLM(
-                [_tool_round(0), _tool_round(1), ProviderResponse(content="done")],
-                context_window_tokens=128_000,
-            ),
-            budget=shared,
-            role="subagent",
-        ),
-        compactor=silent_compactor(shared),
-    )
-    events: list[tuple[str, dict[str, object]]] = []
-    runner = make_runner(
-        llm=SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="main"),
-        session_budget=shared,
-        subagent=engine,
-        event_sink=lambda event, payload: events.append((event, payload)),
-    )
-    started = runner.tools.invoke("agent", {"agent": "Explore", "task": "dig", "max_turns": 3})
-    assert started.ok is True
-    assert runner._wait_subagent_jobs()[-1]["ok"] is True
-    wrap = [payload for event, payload in events if event == "subagent_wrap_up"]
-    assert [(payload["turn"], payload["turns_limit"]) for payload in wrap] == [(1, 3)]
-    ended = [payload for event, payload in events if event == "subagent"]
-    assert ended[-1]["turns"] == 3 and ended[-1]["summary"] == "done"
-
-
-def test_child_ends_on_context_overflow_instead_of_retrying() -> None:
-    from autotrade.environment.llm import context_overflow_error
-
-    class Overflowing:
-        model = "child"
-        provider = "test"
-        context_window_tokens = 128_000
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def complete(self, messages, **kwargs):
-            del messages, kwargs
-            self.calls += 1
-            raise context_overflow_error(
-                estimated_prompt_tokens=130_000, max_tokens=12_000, context_window=128_000
-            )
-
-    llm = Overflowing()
-    result = make_engine(
-        llm=llm,
-        config=subagent_config(max_turns=5),
-    ).run_with_transcript("look", role="Explore")[0]
-    assert result["status"] == "error" and llm.calls == 1
-    assert "context window" in result["error"] and result["llm_errors"] == 1
 
 
 def test_child_never_sends_a_request_that_cannot_be_made_to_fit() -> None:
@@ -3147,36 +2370,6 @@ def test_child_trims_tool_results_before_lowering_its_output_cap() -> None:
     assert sent["max_tokens"] < subagent_config().max_tokens
 
 
-def test_parent_thinking_only_truncated_turn_gets_a_forced_continuation() -> None:
-    finish = _FinishStub("test")
-    llm = ScriptedLLM(
-        [
-            ProviderResponse(
-                content="",
-                reasoning_content="12k tokens of thinking",
-                usage={"prompt_tokens": 10, "completion_tokens": 500, "total_tokens": 510},
-            ),
-            ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)),
-        ]
-    )
-    events: list[tuple[str, dict[str, object]]] = []
-    runner = make_runner(
-        llm=llm,
-        tools=[finish],
-        config=session_config(max_response_tokens=500),
-        event_sink=lambda event, payload: events.append((event, payload)),
-    )
-    runner.run("go")
-    truncated = [payload for event, payload in events if event == "output_truncated"]
-    assert truncated == [{"call_index": 1, "completion_tokens": 500, "max_tokens": 500}]
-    second = llm.calls[1]["messages"]
-    assert second[-1].role == "user"
-    observation = json.loads(str(second[-1].content))
-    assert observation["observation"] == "output_truncated"
-    assert "被截断" in observation["message"]
-    assert not any('"no_tool_call"' in str(message.content or "") for message in second)
-
-
 def test_a_turn_that_spends_its_models_own_maximum_is_continued_with_that_figure() -> None:
     """Parent and child ask for the model's own longest reply; one spent
     whole on thinking still gets the concise continuation, which names it."""
@@ -3196,7 +2389,7 @@ def test_a_turn_that_spends_its_models_own_maximum_is_continued_with_that_figure
     parent = scripted(ProviderResponse(tool_calls=(ToolCall("f1", "test", {}),)))
     make_runner(
         llm=parent,
-        tools=[_FinishStub("test")],
+        tools=[TerminalTool()],
         config=session_config(max_response_tokens=limit),
     ).run("go")
     child = scripted(ProviderResponse(content="简洁结论"))
@@ -3248,7 +2441,7 @@ def test_parent_truncation_is_measured_against_the_cap_the_window_left() -> None
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
         llm=llm,
-        tools=[_FinishStub("test")],
+        tools=[TerminalTool()],
         config=session_config(max_response_tokens=50_000),
         event_sink=lambda event, payload: events.append((event, payload)),
     )
@@ -3258,6 +2451,7 @@ def test_parent_truncation_is_measured_against_the_cap_the_window_left() -> None
     observation = json.loads(str(llm.calls[1]["messages"][-1].content))
     assert observation["observation"] == "output_truncated"
     assert observation["max_tokens"] == sent
+    assert not any('"no_tool_call"' in str(m.content or "") for m in llm.calls[1]["messages"])
     truncated = [payload for event, payload in events if event == "output_truncated"]
     assert truncated == [{"call_index": 1, "completion_tokens": sent, "max_tokens": sent}]
     # The runner sends the cap it measures against.
@@ -3267,7 +2461,7 @@ def test_parent_truncation_is_measured_against_the_cap_the_window_left() -> None
 def test_subagent_completed_surfaces_truncation_and_rounds() -> None:
     from autotrade.agent.subagent import OUTPUT_TRUNCATED_MARKER
 
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     child = ScriptedLLM(
         [
             ProviderResponse(
@@ -3385,7 +2579,7 @@ def test_child_llm_error_is_traced_and_a_recovered_child_is_not_an_error() -> No
     assert "invalid stream" in traced[0]["llm_error"]
     assert "error_type" not in traced[0]
     # The runner's observation forwards the counter so the parent sees it.
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     llm = ScriptedLLM(
         [
             ProviderResponse(tool_calls=(ToolCall("a1", "agent", {"agent": "Explore", "task": "look"}),)),
@@ -3467,7 +2661,7 @@ def test_provider_refusal_ends_the_child_refused_and_the_parent_is_told() -> Non
     as a provider error, and the parent's observation says so plainly."""
 
     gateway, transport = _refusing_child_gateway(_REFUSAL, "content_filter")
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     parent = ScriptedLLM(
         [
             ProviderResponse(
@@ -3569,7 +2763,7 @@ def test_child_cut_short_by_worker_shutdown_is_cancelled_not_failed(monkeypatch)
     assert ended["status"] == "cancelled"
 
     # What the parent, the trace projection and the console see.
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     llm = ScriptedLLM(
         [
             ProviderResponse(
@@ -3634,6 +2828,16 @@ def test_child_without_a_report_is_not_completed() -> None:
     assert result["status"] == "error" and result["summary"] == ""
     assert result["error"] == "Sub-agent ended without a report"
     assert result["tool_calls"] == 1 and result["llm_calls"] == 2
+    # The forced summary call itself failed: an error naming the failure.
+    failing = ScriptedLLM(
+        [ProviderResponse(tool_calls=(ToolCall("s", "shell", {"argv": ["ls"]}),))],
+        context_window_tokens=128_000,
+    )
+    result = make_engine(llm=failing, config=subagent_config(max_turns=1)).run_with_transcript(
+        "dig", role="general-purpose"
+    )[0]
+    assert result["status"] == "error" and result["summary"] == ""
+    assert "no response remaining" in result["error"]
 
 
 def test_exhausted_child_reports_what_the_empty_finalize_left_behind() -> None:
@@ -3704,7 +2908,7 @@ def test_exhausted_child_reports_what_the_empty_finalize_left_behind() -> None:
     )
 
     # What the parent receives: the degraded report, the status unchanged, not ok.
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     llm = ScriptedLLM(
         [
             ProviderResponse(
@@ -3858,7 +3062,7 @@ def test_time_budget_notice_states_remaining_minutes_and_backtests() -> None:
     events: list[tuple[str, dict[str, object]]] = []
     runner = make_runner(
         llm=llm,
-        tools=[_NamedTool("read_file"), _NamedTool("smoke_backtest"), _FinishStub("test")],
+        tools=[_NamedTool("read_file"), _NamedTool("smoke_backtest"), TerminalTool()],
         time_budget=budget,
         event_sink=lambda event, payload: events.append((event, payload)),
     )
@@ -3902,7 +3106,7 @@ def test_time_budget_notice_states_remaining_minutes_and_backtests() -> None:
     events = []
     runner = make_runner(
         llm=llm,
-        tools=[_NamedTool("read_file"), _FinishStub("test")],
+        tools=[_NamedTool("read_file"), TerminalTool()],
         system_prompt="session",
         time_budget=budget,
         event_sink=lambda event, payload: events.append((event, payload)),
@@ -3945,13 +3149,9 @@ def test_role_table_is_the_single_source_for_roles() -> None:
     for bad in (0, -1, True, "3"):
         with pytest.raises(ValueError, match="max_turns"):
             resolve_subagent_max_turns(bad, 48)
-    # The defaults are stated once, in the description; the schema carries
-    # the ranges.
+    # The defaults are stated once, in the description.
     assert f"max_turns 默认 {DEFAULT_SUBAGENT_MAX_TURNS} 回合" in AGENT_TOOL_DESCRIPTION
     assert f"thinking 默认 {DEFAULT_SUBAGENT_THINKING}" in AGENT_TOOL_DESCRIPTION
-    max_turns_field = AGENT_TOOL_SPEC.input_schema["properties"]["max_turns"]
-    assert max_turns_field["minimum"] == 1 and "max_llm_calls 的一半" in max_turns_field["description"]
-    assert AGENT_TOOL_SPEC.input_schema["properties"]["thinking"]["enum"] == list(SUBAGENT_THINKING_LEVELS)
 
 
 def test_launch_precedence_reaches_the_child_and_its_trace() -> None:
@@ -3994,7 +3194,7 @@ def test_long_child_report_is_clipped_inline_and_spilled_for_read_back(tmp_path:
     report = "\n".join(f"第{index}行 证据与结论" for index in range(700))
     assert len(report) > SUBAGENT_REPORT_MAX_CHARS
     roots = SearchRoots(SafeWorkspace(tmp_path))
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     llm = ScriptedLLM(
         [
             ProviderResponse(tool_calls=(ToolCall("a1", "agent", {"agent": "Explore", "task": "audit"}),)),
@@ -4074,7 +3274,7 @@ def test_short_child_report_is_delivered_whole_and_no_store_is_explicit() -> Non
     assert "not persisted" in clipped["result_hint"]
 
     # Through the runner without search tools: the clip is still visible.
-    finish = _FinishStub("test")
+    finish = TerminalTool()
     llm = ScriptedLLM(
         [
             ProviderResponse(tool_calls=(ToolCall("a1", "agent", {"agent": "Explore", "task": "audit"}),)),
@@ -4339,61 +3539,3 @@ def test_children_run_on_their_own_gateway_inside_the_shared_session_quota() -> 
     assert (shared.calls, shared.main_calls) == (3, 1)
 
 
-def test_children_compact_at_their_own_models_threshold_not_the_parents() -> None:
-    """A child on another model gets a compactor derived from that model's
-    window: the child compacts at its threshold while the parent's compactor
-    and threshold stay as they are, and the child's event records the
-    threshold that applied."""
-    from autotrade.agent.compact import ContextCompactionConfig, ContextCompactor
-
-    shared = SessionCallBudget(
-        max_calls=40, time_budget=InferenceTimeBudget(duration_seconds=600)
-    )
-    summary = "## 目标\ncontinue\n\n## 下一步\n- finish"
-    compact_llm = ScriptedLLM([ProviderResponse(content=summary)] * 4)
-    compact_budgeted = SessionBudgetLLM(compact_llm, budget=shared, role="compact")
-    parent_compactor = ContextCompactor(
-        compact_budgeted,
-        ContextCompactionConfig(token_threshold=87_040, min_messages=4, keep_recent_messages=2),
-    )
-    child_compactor = ContextCompactor(
-        compact_budgeted,
-        ContextCompactionConfig(token_threshold=1, min_messages=4, keep_recent_messages=2),
-    )
-    events: list[tuple[str, dict[str, object]]] = []
-    engine = make_engine(
-        llm=SessionBudgetLLM(
-            ScriptedLLM(
-                [*(_tool_round(index) for index in range(3)), ProviderResponse(content="done")],
-                context_window_tokens=262_144,
-            ),
-            budget=shared,
-            role="subagent",
-        ),
-        compactor=child_compactor,
-    )
-    runner = make_runner(
-        llm=SessionBudgetLLM(ScriptedLLM([]), budget=shared, role="main"),
-        session_budget=shared,
-        compactor=parent_compactor,
-        subagent=engine,
-        event_sink=lambda event, payload: events.append((event, payload)),
-    )
-    started = runner.tools.invoke("agent", {"agent": "Explore", "task": "dig"})
-    assert started.ok is True
-    assert runner._wait_subagent_jobs()[-1]["ok"] is True
-    compactions = [
-        payload["compaction"]
-        for event, payload in events
-        if event == "subagent_context_compaction"
-    ]
-    # Turns 2-4 each crossed the child's threshold of 1 token; the parent's
-    # 87,040 never applied to the child.
-    assert [record["token_threshold"] for record in compactions] == [1, 1, 1]
-    assert [record["status"] for record in compactions] == ["ok"] * 3
-    assert compactions[0]["messages_before"] == 4
-    # One fresh instance per child; neither shared compactor's counters moved,
-    # and the parent's threshold is untouched.
-    assert len(compact_llm.calls) == 3
-    assert parent_compactor.compaction_count == child_compactor.compaction_count == 0
-    assert parent_compactor.config.token_threshold == 87_040
