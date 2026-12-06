@@ -128,6 +128,7 @@ from .verdict import (
     residual_reading,
     significance_flag,
     summary_excess_at_cost_stress,
+    versus_control,
 )
 
 
@@ -1555,7 +1556,9 @@ def leg_row(
 # one the first five, its error a fixed sentence). A completed row names its
 # node by ``handle``, by ``node_id`` only where the handle is shared. A
 # completed full-span row carries ``recent`` (``recent_reading``) and, once a
-# step is tested, ``revealed`` (``ValidateTool._read_revealed``).
+# step is tested, ``revealed`` (``ValidateTool._read_revealed``). A completed
+# row beside the batch's one control leg carries ``versus_control``, and so
+# does its ``revealed`` (``ValidateTool._read_versus_control``).
 VALIDATE_ROW_KEYS = (
     "name",
     "control",
@@ -1571,6 +1574,7 @@ VALIDATE_ROW_KEYS = (
     "by_step",
     "concentration",
     "recent",
+    "versus_control",
     "revealed",
     "resources",
     "same_bytes_as",
@@ -1597,7 +1601,9 @@ class ValidateTool(SessionTimeBudgetAware):
     Every candidate gets its own ``modification_check``, its own immutable
     revision, one replay over the batch's span and one Step node; over the
     full span once a step is tested, also a reading over the tested steps
-    (:meth:`_read_revealed`). The interval's ``validates_per_step``
+    (:meth:`_read_revealed`). Where the batch names exactly one control leg,
+    every other completed replay is also read against it
+    (:meth:`_read_versus_control`). The interval's ``validates_per_step``
     allowance rations readings: a call
     counts once, whatever its width, when at least one of its candidates
     completed its replay and returned a reading, and not at all when none
@@ -1641,6 +1647,11 @@ class ValidateTool(SessionTimeBudgetAware):
         "holder's money after every cost: max_drawdown is the equity drawdown "
         "registration limits, turnover is the span's traded notional over opening "
         "capital, orders the orders filed, trades the positions closed. "
+        "Where the batch has exactly one control leg and it completed, every other "
+        "row (and its revealed) carries versus_control, its book's daily return "
+        "against that leg's over the same days: excess (annualized mean of the "
+        "difference), beta and residual_* from its OLS on that leg's return, and "
+        "that fit's own threshold. "
         "concentration.best_year_share is the best year's active excess over "
         "the positive years' sum. Resource limits are budgets.* facts (strategy "
         "clocks scaled by the legs replaying at once). same_bytes_as names earlier "
@@ -1901,9 +1912,16 @@ class ValidateTool(SessionTimeBudgetAware):
         for row, step in recorded:
             row.update(self._reading(step.validation, span, revealed))
             thresholds.append(row["active"].pop("threshold", None))  # type: ignore[attr-defined]
+        # The leg the others are read against: the batch's control leg, where
+        # its candidates name exactly one.
+        controls = [candidate.name for candidate in candidates if candidate.control]
+        control = controls[0] if len(controls) == 1 else None
+        self._read_versus_control(
+            control, {str(row["name"]): (row, step.validation.result_ref) for row, step in recorded}
+        )
         if span.label == FULL_SPAN and self.backtest.tests:
             # Every full-span node, once a step is tested, read over it too.
-            self._read_revealed(recorded, batch_id)
+            self._read_revealed(recorded, batch_id, control)
         # One span, one length, one threshold: a row whose regression read a
         # different number of days keeps its own.
         threshold = next((value for value in thresholds if value is not None), None)
@@ -2296,15 +2314,50 @@ class ValidateTool(SessionTimeBudgetAware):
             )
         return reading
 
+    def _read_versus_control(
+        self, control: str | None, replays: Mapping[str, tuple[dict[str, object], str]]
+    ) -> None:
+        """``versus_control`` on every reading of one span but the control
+        leg's own: each book's daily return against that leg's
+        (``verdict.versus_control``), under the leg's name.
+
+        ``control`` names the batch's control leg where its candidates name
+        exactly one (None otherwise), and ``replays`` are the batch's
+        completed replays of the span by candidate name, each as the reading
+        the block joins and its result. With no such leg among them -- none
+        or several named, or the one named failed its replay -- no reading
+        gets the block: which leg a row is read against never depends on
+        which replay failed.
+        """
+
+        if control not in replays:
+            return
+        plain = result_analysis(replays[control][1])
+        for name, (reading, result_ref) in replays.items():
+            if name != control:
+                reading["versus_control"] = _rounded_row(
+                    {
+                        "control": control,
+                        **versus_control(
+                            result_analysis(result_ref), plain, alpha=self.backtest.rules.alpha
+                        ),
+                    }
+                )
+
     def _read_revealed(
-        self, recorded: Sequence[tuple[dict[str, object], StepResult]], batch_id: str
+        self,
+        recorded: Sequence[tuple[dict[str, object], StepResult]],
+        batch_id: str,
+        control: str | None,
     ) -> None:
         """Each recorded row of a full-span call made once a step is tested
         gets ``revealed``: its candidate over the tested steps, replayed and
         read exactly as span revealed replays and reads it
         (:meth:`SessionValidations.span`), its own threshold kept in
-        ``active``. A replay that fails gives its class alone, as a failed
-        revealed candidate does, and the host keeps the rest.
+        ``active``, and read against the batch's ``control`` leg over those
+        steps as its row is over the research years
+        (:meth:`_read_versus_control`). A replay that fails gives its class
+        alone, as a failed revealed candidate does, and the host keeps the rest.
 
         A reading only: no node, record or registration reads it, so each
         node, its testability and the allowance are what its research replay
@@ -2323,11 +2376,10 @@ class ValidateTool(SessionTimeBudgetAware):
             max_concurrency=self.max_concurrency,
             end_day=backtest.steps_plan.horizon_after(tested),  # type: ignore[arg-type]
         )
+        replays: dict[str, tuple[dict[str, object], str]] = {}
         for (row, _step), replayed in zip(recorded, outcomes, strict=True):
-            row["revealed"] = (
-                self._reading(replayed.evaluation, span, tested)
-                if replayed.evaluation is not None
-                else leg_row(
+            if replayed.evaluation is None:
+                row["revealed"] = leg_row(
                     replayed,
                     period=True,
                     experiment_dir=backtest.experiment_dir,
@@ -2336,7 +2388,11 @@ class ValidateTool(SessionTimeBudgetAware):
                     candidate=row["name"],
                     batch_id=batch_id,
                 )
-            )
+                continue
+            reading = self._reading(replayed.evaluation, span, tested)
+            row["revealed"] = reading
+            replays[str(row["name"])] = (reading, replayed.evaluation.result_ref)
+        self._read_versus_control(control, replays)
 
 
 TEST_DESCRIPTION = (
