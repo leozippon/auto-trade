@@ -635,8 +635,7 @@ class DockerStrategyExecutor:
                 if message_type == PROTOCOL_ERROR_REPLY:
                     # The worker could not speak to the message this host sent
                     # it. That measures the environment exactly as a timeout
-                    # does, so the replay year is refunded rather than charged
-                    # to a candidate whose code never ran.
+                    # does, not a candidate whose code never ran.
                     detail = str(message.get("error") or "no detail")
                     raise StrategyExecutionError(
                         f"Docker {label} failed: strategy worker rejected the host "

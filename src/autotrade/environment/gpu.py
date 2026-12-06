@@ -68,9 +68,9 @@ def host_min_free_gpu_memory_mib() -> int:
     return gib * 1024
 
 
-# The refund threshold for a CUDA out-of-memory failure: a strategy call that
-# had less than this to work with is classed as an environment failure
-# (``gpu_memory_contention``), so a batch leg's replay-years are refunded.
+# The contention threshold for a CUDA out-of-memory failure: a strategy call
+# that had less than this to work with is classed as an environment failure
+# (``gpu_memory_contention``), not a measurement of the strategy.
 # Nothing reserves it and no strategy is capped at it: it is what one quarterly
 # sequence-model refit on a 46 GiB L20 was measured to need (a 9 GiB peak), and
 # it is also the default floor every selection requires free on a card it takes
