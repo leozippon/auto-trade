@@ -231,10 +231,13 @@ class BrokerEligibilityTest(unittest.TestCase):
         self.assertNotIn("000001.SZ", broker.positions)
 
     def test_insufficient_cash_rejects_instead_of_partially_filling(self) -> None:
-        broker = _broker(initial_cash=500.0, min_commission_cny=0, slippage_bps=0)
-        rejected = broker.execute(_order(), _bar(), matched_at=MATCHED_AT, raw_price=10.0)
+        # The cash buys one of the two lots ordered.
+        broker = _broker(initial_cash=1_500.0, min_commission_cny=0, slippage_bps=0)
+        rejected = broker.execute(
+            _order(quantity=200), _bar(), matched_at=MATCHED_AT, raw_price=10.0
+        )
         self.assertEqual((rejected.status, rejected.reason), ("rejected", "insufficient_cash"))
-        self.assertEqual(broker.cash, 500.0)
+        self.assertEqual(broker.cash, 1_500.0)
         self.assertEqual(broker.positions, {})
         # A rejection moves no money and is counted apart from the fills.
         stats = _run_stats(broker)
