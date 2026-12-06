@@ -367,6 +367,9 @@ def test_a_resumed_attempt_opens_with_its_preamble_and_seeded_candidates(tmp_pat
     start = next(payload for event, payload in events if event == "session_start")
     assert start["preamble"] == [checkpoint.content]
     assert runner._complete_validation_nodes == {node_id, "valid_001", "n2"}
+    # Its state is the session's: a further attempt is a new runner.
+    with pytest.raises(RuntimeError, match="already run"):
+        runner.run("continue again")
 
 
 PACK_README = "# 参考包\n- 对照沿用被测试的配置。\n- 最后一次 `test` 之前记录必须完整。\n"
