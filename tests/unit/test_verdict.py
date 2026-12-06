@@ -247,6 +247,23 @@ def test_the_residual_statistic_recovers_a_known_alpha_and_betas():
         verdict.residual_statistics(active[:5], legs(slice(5)), alpha=0.05)
 
 
+def test_a_series_its_legs_explain_to_rounding_has_no_residual_to_read():
+    """A fit that leaves only rounding noise is exact, and the intercept over
+    that noise is not a statistic: a series that is its leg, a fixed share of
+    it or the leg plus a constant reads as :class:`verdict.ExactFit`, as the
+    all-cash series does. Noise a millionth of the series is still a residual."""
+
+    rng = np.random.default_rng(3)
+    leg = rng.normal(0.0004, 0.012, TRADING_DAYS_PER_YEAR)
+    for series in (leg, 0.9 * leg, leg + 0.0002, np.zeros(len(leg))):
+        with pytest.raises(verdict.ExactFit, match="no residual to read"):
+            verdict.residual_statistics(series, {"beta": leg}, alpha=0.05)
+    noise = rng.normal(0.0, 1e-8, len(leg))
+    reading = verdict.residual_statistics(leg + noise, {"beta": leg}, alpha=0.05)
+    assert reading["beta"] == pytest.approx(1.0, abs=1e-4)
+    assert reading["residual_tracking_error"] == pytest.approx(1e-8 * SCALE, rel=0.2)
+
+
 def test_a_pure_low_turnover_tilt_reads_no_residual_on_the_turnover_leg():
     """A book that only leans to low-turnover names earns the leg's premium
     times its loading: on the other three legs alone that premium is all

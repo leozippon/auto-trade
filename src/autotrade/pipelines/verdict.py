@@ -164,9 +164,18 @@ def _regression_rows(
 
 
 class ExactFit(ValueError):
-    """The factor legs explain a series exactly: no residual to read. The
+    """A regression explains a series exactly: no residual to read. The
     series itself is degenerate -- a book that stayed in cash against an
-    empty random baseline -- rather than its data missing."""
+    empty random baseline, a candidate whose daily returns are its control
+    leg's -- rather than its data missing."""
+
+
+# A fit is exact when its residual standard deviation is within this fraction
+# of the series' own root mean square. On a series its legs explain, least
+# squares leaves rounding noise of about 1e-16 of the series, and the
+# intercept over that noise is not a statistic; any measured residual is
+# orders of magnitude above the bound.
+EXACT_FIT_TOLERANCE = 1e-9
 
 
 def residual_threshold(years: float, alpha: float) -> float:
@@ -185,30 +194,31 @@ def residual_threshold(years: float, alpha: float) -> float:
 
 
 def residual_statistics(
-    active: Sequence[float],
+    series: Sequence[float],
     legs: Mapping[str, Sequence[float]],
     *,
     alpha: float,
 ) -> dict[str, float]:
-    """The factor-residual reading of one daily series: the one statistic
+    """The residual reading of one daily series on its legs: the one statistic
     the validation record, every validation and every forward slice is read with.
 
-    ``active`` is the daily active series (the strategy's return minus its
+    ``series`` is the daily active series (the strategy's return minus its
     random-baseline composite, ``series: active``) and ``legs`` the factor
     legs over the same days by loading name (``style.FACTOR_SERIES``, or the
-    legs a stored series carries). OLS of the series on an intercept and the
-    legs (``style.factor_ols``) gives one beta per leg, under its name, and
-    the residuals;
+    legs a stored series carries); or a book's own daily return with a control
+    leg's as its one leg (:func:`versus_control`). OLS of the series on an
+    intercept and the legs (``style.factor_ols``) gives one beta per leg,
+    under its name, and the residuals;
     the residual information ratio is the intercept annualised over the
     residual standard deviation annualised, ``intercept × √244 / σ̂`` with σ̂
     on n minus the fitted coefficients degrees of freedom. ``years`` is
     days / 244 and ``threshold`` the :func:`residual_threshold` at ``alpha``
     for that length. ``ValueError`` on series of unequal length, fewer than
     ``MIN_REGRESSION_DAYS`` days or collinear legs, and :class:`ExactFit` on
-    a series the legs explain exactly.
+    a series the legs explain exactly (``EXACT_FIT_TOLERANCE``).
     """
 
-    y = np.asarray(active, dtype=float)
+    y = np.asarray(series, dtype=float)
     columns = np.column_stack([np.asarray(leg, dtype=float) for leg in legs.values()])
     if columns.shape[0] != len(y):
         raise ValueError("the active series and the factor legs cover different days")
@@ -217,8 +227,8 @@ def residual_statistics(
         raise ValueError(f"{days} day(s) carry every factor leg, fewer than {MIN_REGRESSION_DAYS}")
     coefficients, residual = factor_ols(y, columns)
     sigma = math.sqrt(float(residual @ residual) / (days - len(coefficients)))
-    if not sigma > 0:
-        raise ExactFit("the factor legs explain the series exactly: no residual to read")
+    if not sigma > EXACT_FIT_TOLERANCE * math.sqrt(float(y @ y) / days):
+        raise ExactFit("the regression explains the series exactly: no residual to read")
     scale = math.sqrt(TRADING_DAYS_PER_YEAR)
     years = days / TRADING_DAYS_PER_YEAR
     return {
