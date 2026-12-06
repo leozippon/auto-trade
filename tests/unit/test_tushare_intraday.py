@@ -19,65 +19,28 @@ from .support.tushare_fixture import EmptyClient, LakeTestCase
 
 
 class MinuteUpdateTest(LakeTestCase):
-    def _write_daily_universe(self, trade_date="20200102"):
-        path = self.raw_dir / "daily" / f"trade_date={trade_date}.parquet"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame([
-            {"trade_date": trade_date, "ts_code": "000001.SZ"},
-            {"trade_date": trade_date, "ts_code": "000002.SZ"},
-        ]).to_parquet(path, index=False)
-
-    def test_update_intraday_by_date_refuses_zero_row_write_for_nonempty_universe(self):
-        self._write_trade_cal()
-        self._write_daily_universe()
-        args = argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date="20200102",
-            end_date="20200102",
-            output_dataset=specs.STK_MINS_BY_DATE_DATASET,
-            expected_codes_source="daily",
-            codes=None,
-            max_codes=None,
-            min_rows_per_day=0,
-            allow_missing_codes=2,
-            allow_validation_warnings=True,
-            max_retries=1,
-            retry_delay_seconds=0,
-            page_limit=None,
-            min_interval_seconds=0,
-            timeout_seconds=1,
-            force=False,
-            force_from=None,
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
-
-        output = self.raw_dir / specs.STK_MINS_BY_DATE_DATASET / "trade_date=20200102.parquet"
-        with patch.object(intraday, "load_token", return_value="token"), patch.object(intraday, "TuShareClient", return_value=EmptyClient()):
-            with self.assertRaisesRegex(RuntimeError, "refusing to write zero-row intraday"):
-                intraday.update_intraday_by_date(args)
-        self.assertFalse(output.exists())
-
-    def _minute_update_args(self, start_date, end_date, max_retries=2):
-        return argparse.Namespace(
-            raw_dir=str(self.raw_dir),
-            start_date=start_date,
-            end_date=end_date,
-            output_dataset=specs.STK_MINS_BY_DATE_DATASET,
-            expected_codes_source="daily",
-            codes=None,
-            max_codes=None,
-            min_rows_per_day=0,
-            allow_missing_codes=0,
-            allow_validation_warnings=True,
-            max_retries=max_retries,
-            retry_delay_seconds=0,
-            page_limit=None,
-            min_interval_seconds=0,
-            timeout_seconds=1,
-            force=False,
-            force_from=None,
-            revision_ledger=common.REVISION_EVENTS_PATH,
-        )
+    def _minute_update_args(self, start_date, end_date, **overrides):
+        return argparse.Namespace(**{
+            "raw_dir": str(self.raw_dir),
+            "start_date": start_date,
+            "end_date": end_date,
+            "output_dataset": specs.STK_MINS_BY_DATE_DATASET,
+            "expected_codes_source": "daily",
+            "codes": None,
+            "max_codes": None,
+            "min_rows_per_day": 0,
+            "allow_missing_codes": 0,
+            "allow_validation_warnings": True,
+            "max_retries": 2,
+            "retry_delay_seconds": 0,
+            "page_limit": None,
+            "min_interval_seconds": 0,
+            "timeout_seconds": 1,
+            "force": False,
+            "force_from": None,
+            "revision_ledger": common.REVISION_EVENTS_PATH,
+            **overrides,
+        })
 
     def _write_minute_calendar_and_universe(self, trade_dates, codes):
         path = self.raw_dir / "trade_cal" / "exchange=SSE" / "year=2020.parquet"
@@ -87,6 +50,16 @@ class MinuteUpdateTest(LakeTestCase):
             daily = self.raw_dir / "daily" / f"trade_date={day}.parquet"
             daily.parent.mkdir(parents=True, exist_ok=True)
             pd.DataFrame([{"trade_date": day, "ts_code": code} for code in codes]).to_parquet(daily, index=False)
+
+    def test_update_intraday_by_date_refuses_zero_row_write_for_nonempty_universe(self):
+        self._write_minute_calendar_and_universe(["20200102"], ["000001.SZ", "000002.SZ"])
+        args = self._minute_update_args("20200102", "20200102", allow_missing_codes=2, max_retries=1)
+
+        output = self.raw_dir / specs.STK_MINS_BY_DATE_DATASET / "trade_date=20200102.parquet"
+        with patch.object(intraday, "load_token", return_value="token"), patch.object(intraday, "TuShareClient", return_value=EmptyClient()):
+            with self.assertRaisesRegex(RuntimeError, "refusing to write zero-row intraday"):
+                intraday.update_intraday_by_date(args)
+        self.assertFalse(output.exists())
 
     def test_update_intraday_by_date_batches_codes_and_retries_unanswered_ones(self):
         """The vendor's daily stk_mins quota counts requests, so one request
@@ -148,35 +121,15 @@ class MinuteUpdateTest(LakeTestCase):
         self.assertIn("stk_mins_daily_quota_exhausted", output.getvalue())
 
     def test_minute_expected_universe_uses_existing_minute_store_when_present(self):
-        self._write_daily_universe()
+        self._write_minute_calendar_and_universe(["20200102"], ["000001.SZ", "000002.SZ"])
         minute_path = self.raw_dir / specs.STK_MINS_BY_DATE_DATASET / "trade_date=20200102.parquet"
         minute_rows = pd.DataFrame([
             {
-                "ts_code": "000001.SZ",
-                "trade_time": "2020-01-02 09:30:00",
-                "open": 1.0,
-                "high": 1.0,
-                "low": 1.0,
-                "close": 1.0,
-                "vol": 100,
-                "amount": 100.0,
-                "trade_date": "20200102",
-                "available_at": "2020-01-02 09:30:00+08:00",
-                "available_at_rule": "source:trade_time_bar_close",
-            },
-            {
-                "ts_code": "000001.SZ",
-                "trade_time": "2020-01-02 15:00:00",
-                "open": 1.0,
-                "high": 1.0,
-                "low": 1.0,
-                "close": 1.0,
-                "vol": 100,
-                "amount": 100.0,
-                "trade_date": "20200102",
-                "available_at": "2020-01-02 15:00:00+08:00",
-                "available_at_rule": "source:trade_time_bar_close",
-            },
+                "ts_code": "000001.SZ", "trade_time": f"2020-01-02 {bar}", "open": 1.0, "high": 1.0, "low": 1.0,
+                "close": 1.0, "vol": 100, "amount": 100.0, "trade_date": "20200102",
+                "available_at": f"2020-01-02 {bar}+08:00", "available_at_rule": "source:trade_time_bar_close",
+            }
+            for bar in ("09:30:00", "15:00:00")
         ])
         tushare_io.write_parquet(
             minute_path,
