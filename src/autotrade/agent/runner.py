@@ -1471,7 +1471,7 @@ class AgentSessionRunner:
             future.add_done_callback(_on_done)
             if future.done():
                 return
-        while not completed.is_set() and not self._cancelled.is_set():
+        while not completed.is_set():
             waitable = time_budget.remaining() - floor
             if waitable <= 0:
                 return
