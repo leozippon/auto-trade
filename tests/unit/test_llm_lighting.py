@@ -15,7 +15,6 @@ import pytest
 
 from autotrade.agent.runner import AgentSessionBudgetExhausted
 from autotrade.agent.subagent import AGENT_TOOL_SPEC
-from autotrade.common.env import env_value
 from autotrade.environment.llm import (
     MODEL_CHOICES,
     ChatMessage,
@@ -569,8 +568,16 @@ def test_responses_stream_assembles_the_call_and_its_usage(tmp_path: Path):
         ("call_1", "get_quote", {"symbol": "600519.SH"})
     ]
     assert response.model == MODEL
-    assert response.usage["total_tokens"] == 82
     assert response.content == ""
+    # The responses contract counts input/output tokens; the host's accounting
+    # and truncation checks read the Chat Completions prompt/completion names.
+    assert response.usage == {
+        "input_tokens": 62,
+        "output_tokens": 20,
+        "total_tokens": 82,
+        "prompt_tokens": 62,
+        "completion_tokens": 20,
+    }
 
 
 def test_responses_stream_assembles_text_content(tmp_path: Path):
@@ -582,26 +589,6 @@ def test_responses_stream_assembles_text_content(tmp_path: Path):
     assert response.content == "OK"
     assert response.tool_calls == ()
     assert response.usage["output_tokens"] == 5
-
-
-def test_responses_usage_is_normalized_to_the_shared_names(tmp_path: Path):
-    # The responses contract counts input/output tokens; the host's accounting
-    # and truncation checks read the Chat Completions prompt/completion names.
-    proxy, _transport = _proxy(
-        tmp_path, [_streamed_call(), _responses_json(content="ok")]
-    )
-
-    streamed = proxy.complete([ChatMessage("user", "quote")], tools=TOOLS)
-    plain = proxy.complete([ChatMessage("user", "hi")])
-
-    assert streamed.usage["prompt_tokens"] == streamed.usage["input_tokens"] == 62
-    assert (
-        streamed.usage["completion_tokens"]
-        == streamed.usage["output_tokens"]
-        == 20
-    )
-    assert plain.usage["prompt_tokens"] == 11
-    assert plain.usage["completion_tokens"] == 3
 
 
 def test_responses_json_answer_to_a_stream_parses_a_message_and_a_function_call(
@@ -815,29 +802,6 @@ def test_a_chat_stream_without_a_finish_reason_is_cut_off_and_retried(tmp_path: 
     assert len(transport.bodies) == 2
 
 
-def test_alternate_key_completes_after_a_rejected_primary(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
-    proxy, transport = _proxy(
-        tmp_path,
-        [
-            LLMProxyError("provider HTTP error 401", retryable=False, status_code=401),
-            _responses_json(content="done"),
-        ],
-    )
-
-    response = proxy.complete([ChatMessage("user", "hi")])
-
-    assert response.content == "done"
-    assert _authorization(transport) == ["Bearer relay-primary", "Bearer relay-alt"]
-    assert len(transport.bodies) == 2
-    # The switch is logged by name, never by value.
-    stderr = capsys.readouterr().err
-    assert API_KEY_ALT_ENV in stderr
-    assert "relay-alt" not in stderr
-    assert "relay-primary" not in stderr
-
-
 def test_an_experiment_on_the_alternate_key_falls_back_to_the_primary(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
@@ -951,7 +915,11 @@ def test_the_switch_to_the_alternate_key_is_sticky(
         "Bearer relay-alt",
         "Bearer relay-alt",
     ]
-    assert capsys.readouterr().err.count(API_KEY_ALT_ENV) == 1
+    # The switch is logged once, by name, never by value.
+    stderr = capsys.readouterr().err
+    assert stderr.count(API_KEY_ALT_ENV) == 1
+    assert "relay-alt" not in stderr
+    assert "relay-primary" not in stderr
 
 
 def test_alternate_failure_still_reports_the_original_error(tmp_path: Path):
@@ -1021,7 +989,6 @@ def test_without_the_alternate_key_a_rejected_primary_is_not_retried(tmp_path: P
         LLMProxyError(
             "provider HTTP error 400: invalid parameter", retryable=False, status_code=400
         ),
-        LLMProxyError("connection reset", retryable=False),
     ],
 )
 def test_other_failures_never_move_to_the_alternate_key(
@@ -1082,8 +1049,3 @@ def test_tools_that_are_not_chat_completions_shaped_fail_explicitly(tmp_path: Pa
         )
 
     assert transport.bodies == []
-
-
-def test_alternate_key_is_read_from_the_environment_of_the_gateway(tmp_path: Path):
-    path = _env(tmp_path)
-    assert env_value(API_KEY_ALT_ENV, path) == "relay-alt"

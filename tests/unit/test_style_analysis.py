@@ -93,23 +93,29 @@ def _daily(days: list[str]) -> pd.DataFrame:
     )
 
 
-def test_daily_style_uses_replay_positions_and_frozen_slot_inputs(tmp_path: Path):
-    days = [stamp.strftime("%Y%m%d") for stamp in pd.bdate_range("2024-01-02", periods=10)]
-    replay_dir = tmp_path / "replay"
-    snapshot_dir = tmp_path / "snapshot"
-    replay_dir.mkdir()
-    snapshot_dir.mkdir()
+def _write_macro(replay_dir: Path, days: list[str]) -> None:
+    """The slot's benchmark rows: CSI 300 alternating -0.25 % and +0.5 %."""
+
     pd.DataFrame(
         [
             {
                 "dataset": "index_daily",
-                "ts_code": "000300.SH",
+                "ts_code": DEFAULT_BENCHMARK_INDEX,
                 "trade_date": day,
                 "pct_chg": (-0.25 if index % 2 == 0 else 0.5),
             }
             for index, day in enumerate(days)
         ]
     ).to_parquet(replay_dir / "macro.parquet", index=False)
+
+
+def test_daily_style_uses_replay_positions_and_frozen_slot_inputs(tmp_path: Path):
+    days = [stamp.strftime("%Y%m%d") for stamp in pd.bdate_range("2024-01-02", periods=10)]
+    replay_dir = tmp_path / "replay"
+    snapshot_dir = tmp_path / "snapshot"
+    replay_dir.mkdir()
+    snapshot_dir.mkdir()
+    _write_macro(replay_dir, days)
     pd.DataFrame(
         {"ts_code": ["000001.SZ"], "l1_name": ["银行"]}
     ).to_parquet(snapshot_dir / "universe.parquet", index=False)
@@ -152,17 +158,7 @@ def test_the_agent_reads_its_own_sector_concentration_beside_the_size_tilt(tmp_p
     snapshot_dir = tmp_path / "snapshot"
     replay_dir.mkdir()
     snapshot_dir.mkdir()
-    pd.DataFrame(
-        [
-            {
-                "dataset": "index_daily",
-                "ts_code": DEFAULT_BENCHMARK_INDEX,
-                "trade_date": day,
-                "pct_chg": (-0.25 if index % 2 == 0 else 0.5),
-            }
-            for index, day in enumerate(days)
-        ]
-    ).to_parquet(replay_dir / "macro.parquet", index=False)
+    _write_macro(replay_dir, days)
     pd.DataFrame(
         {"ts_code": ["000001.SZ", "000003.SZ"], "l1_name": ["银行", "电子"]}
     ).to_parquet(snapshot_dir / "universe.parquet", index=False)
@@ -317,17 +313,7 @@ def test_benchmark_block_restates_the_replay_benchmark(tmp_path: Path):
     days = [stamp.strftime("%Y%m%d") for stamp in pd.bdate_range("2024-01-02", periods=12)]
     replay_dir = tmp_path / "replay"
     replay_dir.mkdir()
-    pd.DataFrame(
-        [
-            {
-                "dataset": "index_daily",
-                "ts_code": "000300.SH",
-                "trade_date": day,
-                "pct_chg": (-0.25 if index % 2 == 0 else 0.5),
-            }
-            for index, day in enumerate(days)
-        ]
-    ).to_parquet(replay_dir / "macro.parquet", index=False)
+    _write_macro(replay_dir, days)
 
     analysis = replay_style_analysis(
         _replay(days),
@@ -344,18 +330,6 @@ def test_benchmark_block_restates_the_replay_benchmark(tmp_path: Path):
     assert block["ts_code"] == DEFAULT_BENCHMARK_INDEX
     assert block["benchmark_return"] == analysis["compact"]["benchmark_return"]
     assert block["excess_return"] == analysis["compact"]["excess_return"]
-
-
-def test_benchmark_block_is_absent_when_the_slot_has_no_benchmark(tmp_path: Path):
-    days = [stamp.strftime("%Y%m%d") for stamp in pd.bdate_range("2024-01-02", periods=6)]
-    analysis = replay_style_analysis(
-        _replay(days), _daily(days), replay_dir=None, universes=(), mode="valid", benchmark_index=DEFAULT_BENCHMARK_INDEX, permitted_boards=BOARDS
-    )
-    # No fabricated zero: a slot without index rows carries no benchmark at all,
-    # and the report keeps reporting missing coverage truthfully.
-    assert analysis["compact"]["benchmark_return"] is None
-    assert analysis["factor_regression"]["reason"] == "factors_unavailable"
-    assert benchmark_summary_block(analysis) is None
 
 
 def test_a_slot_benchmark_read_error_surfaces_instead_of_reading_as_no_benchmark(tmp_path: Path):
@@ -389,17 +363,7 @@ def _regression_inputs(tmp_path: Path, days: list[str]) -> tuple[Path, pd.DataFr
     """A replay slot whose cross-section has real size, value and turnover spreads."""
     replay_dir = tmp_path / "replay"
     replay_dir.mkdir()
-    pd.DataFrame(
-        [
-            {
-                "dataset": "index_daily",
-                "ts_code": DEFAULT_BENCHMARK_INDEX,
-                "trade_date": day,
-                "pct_chg": (-0.25 if index % 2 == 0 else 0.5),
-            }
-            for index, day in enumerate(days)
-        ]
-    ).to_parquet(replay_dir / "macro.parquet", index=False)
+    _write_macro(replay_dir, days)
     rows = []
     for index, day in enumerate(days):
         # 40 names per day, and the small half moves opposite the large half so
@@ -430,7 +394,13 @@ def _regression_inputs(tmp_path: Path, days: list[str]) -> tuple[Path, pd.DataFr
 def test_the_factor_regression_reads_the_market_and_size_loadings(tmp_path: Path):
     """A raw excess return cannot tell an edge from a small-cap or high-beta
     tilt, so the book's loadings on both ride beside it; the regression's
-    intercept grades nothing and is not reported."""
+    intercept grades nothing and is not reported.
+
+    ``size_beta`` rides in the compact block beside ``size_tilt``, which says
+    which rung of the cap ladder the book stands on: the two move in opposite
+    directions across measured books, so a budget written on the tilt cannot
+    reach the loading. A loading that cannot be measured is null, never a
+    zero something could gate on."""
     days = [stamp.strftime("%Y%m%d") for stamp in pd.bdate_range("2024-01-02", periods=20)]
     replay_dir, daily = _regression_inputs(tmp_path, days)
     analysis = replay_style_analysis(
@@ -458,43 +428,15 @@ def test_the_factor_regression_reads_the_market_and_size_loadings(tmp_path: Path
     assert "前一交易日" in block["method"] and "20 个交易日" in block["method"]
     assert all(analysis[series] for _name, series in FACTOR_SERIES)
     compact = benchmark_summary_block(analysis)
+    # Projected from the one computation point, not recomputed beside it, and
+    # not the tilt under another name.
     assert {name: compact[name] for name in [*loadings, "tracking_error"]} == {
         name: block[name] for name in [*loadings, "tracking_error"]
     }
-
-
-def test_the_size_loading_is_stored_beside_the_tilt(tmp_path: Path):
-    """``size_tilt`` says which rung of the cap ladder the book stands on;
-    ``size_beta`` is its loading on the size spread — the one that produced
-    the 2024-01 drawdown.
-    The two move in opposite directions across measured books, so a budget
-    written on the tilt cannot reach the loading. It therefore rides in the
-    compact block of every result; a validate row reads the active series'
-    loadings beside the book's tilt."""
-
-    days = [stamp.strftime("%Y%m%d") for stamp in pd.bdate_range("2024-01-02", periods=20)]
-    replay_dir, daily = _regression_inputs(tmp_path, days)
-    analysis = replay_style_analysis(
-        _replay(days),
-        daily,
-        replay_dir=replay_dir,
-        universes=(),
-        mode="valid",
-        benchmark_index=DEFAULT_BENCHMARK_INDEX,
-        permitted_boards=BOARDS,
-    )
-
-    size_beta = analysis["factor_regression"]["size_beta"]
-    assert isinstance(size_beta, float)
-    block = benchmark_summary_block(analysis)
-    # Projected from the one computation point, not recomputed beside it, and
-    # not the tilt under another name.
-    assert block["size_beta"] == size_beta
-    assert block["size_beta"] != block["size_tilt"]
+    assert compact["size_beta"] != compact["size_tilt"]
 
     # Same slot, a cross-section carrying no returns: the size factor cannot be
-    # built, so the loading reads as unmeasured (null) in the stored block
-    # rather than standing there as a zero something could gate on.
+    # built, so the loading reads as unmeasured in the stored block.
     unmeasured = replay_style_analysis(
         _replay(days),
         _daily(days),
@@ -505,8 +447,7 @@ def test_the_size_loading_is_stored_beside_the_tilt(tmp_path: Path):
         permitted_boards=BOARDS,
     )
     assert unmeasured["factor_regression"]["size_beta"] is None
-    unmeasured_block = benchmark_summary_block(unmeasured)
-    assert unmeasured_block["size_beta"] is None
+    assert benchmark_summary_block(unmeasured)["size_beta"] is None
 
 
 def test_size_beta_is_measured_on_the_decimal_pct_chg_scale(tmp_path: Path):

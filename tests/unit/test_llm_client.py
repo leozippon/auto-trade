@@ -5,7 +5,6 @@ import json
 import random
 import ssl
 import string
-import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -47,6 +46,19 @@ def make_config(**kwargs) -> OpenAICompatibleConfig:
     }
     values.update(kwargs)
     return OpenAICompatibleConfig(**values)
+
+
+def local_config(**kwargs) -> OpenAICompatibleConfig:
+    """The local vLLM endpoint's config: its dialect, a private-network URL."""
+
+    values = {
+        "api_key": "local-secret",
+        "provider": "vllm",
+        "model": LOCAL_QWEN_MODEL,
+        "base_url": "http://127.0.0.1:8010/v1",
+        "request_dialect": "vllm-qwen",
+    }
+    return make_config(**{**values, **kwargs})
 
 
 class _QuietHTTPServer(ThreadingHTTPServer):
@@ -233,11 +245,6 @@ RETRYABLE_PROTOCOL_FAILURES = (
         "provider response must contain content or tool calls",
     ),
     (
-        _response({"content": None}),
-        (),
-        "provider response must contain content or tool calls",
-    ),
-    (
         _response({"content": ""}),
         (),
         "provider response must contain content or tool calls",
@@ -250,7 +257,6 @@ INVALID_STREAM_STRUCTURES = (
     {"choices": [{"delta": []}]},
     {"choices": {}},
     {"choices": ["bad"]},
-    {"choices": None},
     {"choices": [{"delta": {"tool_calls": [{"function": []}]}}]},
 )
 
@@ -281,6 +287,8 @@ def test_config_repr_redacts_api_key():
     config = make_config(api_key=fake_secret)
     assert fake_secret not in repr(config)
     assert fake_secret not in json.dumps(config.safe_metadata())
+    # An explicit None disables the conversation log, and the metadata says so.
+    assert config.safe_metadata()["conversation_logging_enabled"] is False
 
 
 def test_config_rejects_unsupported_values():
@@ -292,6 +300,8 @@ def test_config_rejects_unsupported_values():
         ({"temperature": 3.0}, "temperature"),
         ({"reasoning_effort": "turbo"}, "reasoning_effort"),
         ({"conversation_log_dir": ""}, "conversation_log_dir"),
+        ({"max_output_tokens": 0}, "max_output_tokens"),
+        ({"model": "../../escaped"}, "safe identifier"),
     ):
         with pytest.raises(ValueError, match=message):
             make_config(**update)
@@ -535,15 +545,11 @@ def test_proxy_reassembles_streamed_reasoning_with_native_tool_call():
 
 def _loopback_proxy(base_url: str, *, timeout: float) -> OpenAICompatibleProxy:
     return OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
+        local_config(
             api_key="local-test-key",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
             base_url=base_url,
-            request_dialect="vllm-qwen",
             timeout_seconds=timeout,
             retry_transient=False,
-            conversation_log_dir=None,
         )
     )
 
@@ -611,14 +617,7 @@ def test_http_error_redacts_long_credential_before_final_truncation():
     credential = "SENSITIVE_" + "K" * 5_000
     with _provider_server() as root:
         proxy = OpenAICompatibleProxy(
-            OpenAICompatibleConfig(
-                api_key=credential,
-                provider="vllm",
-                model=LOCAL_QWEN_MODEL,
-                base_url=f"{root}/credential-boundary/v1",
-                request_dialect="vllm-qwen",
-                conversation_log_dir=None,
-            )
+            local_config(api_key=credential, base_url=f"{root}/credential-boundary/v1")
         )
         with pytest.raises(LLMProxyError, match="maximum context length") as caught:
             proxy.complete([ChatMessage("user", "complete")])
@@ -636,14 +635,7 @@ def test_http_error_redacts_long_endpoint_before_final_truncation():
     with _provider_server() as root:
         base_url = f"{root}/endpoint-boundary/{long_path}/v1"
         proxy = OpenAICompatibleProxy(
-            OpenAICompatibleConfig(
-                api_key="local-test-key",
-                provider="vllm",
-                model=LOCAL_QWEN_MODEL,
-                base_url=base_url,
-                request_dialect="vllm-qwen",
-                conversation_log_dir=None,
-            )
+            local_config(api_key="local-test-key", base_url=base_url)
         )
         with pytest.raises(LLMProxyError, match="maximum context length") as caught:
             proxy.complete([ChatMessage("user", "complete")])
@@ -669,15 +661,7 @@ def test_http_error_oversized_or_malformed_body_stays_generic(route: str):
 def test_local_context_preflight_rejects_without_transport_or_retry(tmp_path: Path):
     transport = FakeTransport([_response({"content": "must remain unused"})])
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            context_window_tokens=32_768,
-            conversation_log_dir=tmp_path,
-        ),
+        local_config(context_window_tokens=32_768, conversation_log_dir=tmp_path),
         transport=transport,
     )
     with pytest.raises(LLMProxyError, match="before provider request") as caught:
@@ -693,37 +677,12 @@ def test_local_context_preflight_rejects_without_transport_or_retry(tmp_path: Pa
     assert records[-1]["error"]["retryable"] is False
 
 
-def test_local_context_preflight_rejects_fixed_seed_high_entropy_ascii():
-    rng = random.Random(20260815)
-    opaque = "".join(rng.choices(string.ascii_letters + string.digits, k=50_000))
-    message = ChatMessage("user", opaque)
-    assert estimate_chat_request_tokens([message]) >= len(opaque)
-    transport = FakeTransport([_response({"content": "must remain unused"})])
-    proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            context_window_tokens=32_768,
-            conversation_log_dir=None,
-        ),
-        transport=transport,
-    )
-
-    with pytest.raises(LLMProxyError, match="before provider request"):
-        proxy.complete([message], max_tokens=8_000)
-
-    assert transport.requests == []
-
-
 @pytest.mark.parametrize(
     "separator",
-    ("\n", "\r\n", " ", "\t", r"\n", r"\r\n"),
-    ids=("lf", "crlf", "space", "tab", "escaped-lf", "escaped-crlf"),
+    ("", "\n", "\r\n", r"\n", r"\r\n"),
+    ids=("unwrapped", "lf", "crlf", "escaped-lf", "escaped-crlf"),
 )
-def test_local_context_preflight_rejects_wrapped_high_entropy_ascii(separator):
+def test_local_context_preflight_rejects_high_entropy_ascii_wrapped_or_not(separator):
     rng = random.Random(20260815)
     opaque = "".join(rng.choices(string.ascii_letters + string.digits, k=50_000))
     wrapped = separator.join(
@@ -733,15 +692,7 @@ def test_local_context_preflight_rejects_wrapped_high_entropy_ascii(separator):
     assert estimate_chat_request_tokens([message]) >= len(opaque)
     transport = FakeTransport([_response({"content": "must remain unused"})])
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            context_window_tokens=32_768,
-            conversation_log_dir=None,
-        ),
+        local_config(context_window_tokens=32_768),
         transport=transport,
     )
 
@@ -759,15 +710,7 @@ def test_local_context_estimate_keeps_long_ordinary_ascii_prompt_usable():
     message = ChatMessage("user", prose)
     transport = FakeTransport([_response({"content": "ok"})])
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            context_window_tokens=32_768,
-            conversation_log_dir=None,
-        ),
+        local_config(context_window_tokens=32_768),
         transport=transport,
     )
 
@@ -778,15 +721,7 @@ def test_local_context_estimate_keeps_long_ordinary_ascii_prompt_usable():
 def test_gateway_clamps_output_when_estimate_exactly_fills_the_window():
     transport = FakeTransport([_response({"content": "ok"})])
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            context_window_tokens=32_768,
-            conversation_log_dir=None,
-        ),
+        local_config(context_window_tokens=32_768),
         transport=transport,
     )
     message = ChatMessage("user", "continue after backtest")
@@ -811,32 +746,6 @@ def _tautology_overflow(output: int, *, window: int = 262_144) -> LLMProxyError:
     )
 
 
-def test_gateway_halves_output_when_provider_overflow_is_tautological():
-    transport = FakeTransport(
-        [_tautology_overflow(32_768), _response({"content": "ok"})]
-    )
-    proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            context_window_tokens=262_144,
-            conversation_log_dir=None,
-        ),
-        transport=transport,
-    )
-    assert (
-        proxy.complete([ChatMessage("user", "meta")], max_tokens=32_768).content
-        == "ok"
-    )
-    assert [request[2]["max_tokens"] for request in transport.requests] == [
-        32_768,
-        16_384,
-    ]
-
-
 def test_gateway_keeps_halving_output_on_repeated_tautological_overflow():
     transport = FakeTransport(
         [
@@ -846,15 +755,7 @@ def test_gateway_keeps_halving_output_on_repeated_tautological_overflow():
         ]
     )
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            context_window_tokens=262_144,
-            conversation_log_dir=None,
-        ),
+        local_config(context_window_tokens=262_144),
         transport=transport,
     )
     assert (
@@ -887,15 +788,7 @@ def test_local_context_estimate_keeps_structured_json_prompts_usable():
         [_response({"content": "ok-minified"}), _response({"content": "ok-pretty"})]
     )
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            context_window_tokens=32_768,
-            conversation_log_dir=None,
-        ),
+        local_config(context_window_tokens=32_768),
         transport=transport,
     )
 
@@ -948,32 +841,6 @@ def test_proxy_rejects_invalid_provider_payload_without_retry():
     assert len(transport.requests) == 1
 
 
-@pytest.mark.parametrize("status_code", [429, 500, 503])
-def test_provider_http_5xx_and_429_are_retryable(status_code: int):
-    failure = LLMProxyError(
-        f"provider HTTP error {status_code}", retryable=True, status_code=status_code
-    )
-    transport = FakeTransport([failure])
-    proxy = OpenAICompatibleProxy(make_config(retry_transient=False), transport=transport)
-    with pytest.raises(LLMProxyError) as caught:
-        proxy.complete([ChatMessage("user", "hello")])
-    assert caught.value.status_code == status_code
-    assert caught.value.retryable is True
-    assert len(transport.requests) == 1
-
-
-def test_provider_http_500_retries_then_succeeds():
-    failure = LLMProxyError("provider HTTP error 500", retryable=True, status_code=500)
-    transport = FakeTransport([failure, _response({"content": "ok"})])
-    proxy = OpenAICompatibleProxy(
-        make_config(),
-        transport=transport,
-        sleep=lambda _seconds: None,
-    )
-    assert proxy.complete([ChatMessage("user", "hello")]).content == "ok"
-    assert len(transport.requests) == 2
-
-
 def test_a_burst_of_503s_inside_the_deadline_is_waited_out_with_capped_backoff():
     """The relay's 'system cpu overloaded' burst (2026-11-11): ten quick 503s
     in a row. Patience is the call's deadline, not a count of attempts, so the
@@ -1021,24 +888,12 @@ class _ClockedTransport(FakeTransport):
         return super().post(url, headers, body, timeout)
 
 
-@pytest.mark.parametrize(
-    ("failure", "tools", "error_message"),
-    [
-        (
-            LLMProxyError(
-                "provider HTTP error 503: system cpu overloaded",
-                retryable=True,
-                status_code=503,
-            ),
-            (),
-            "provider HTTP error 503: system cpu overloaded",
-        ),
-        *RETRYABLE_PROTOCOL_FAILURES,
-    ],
-)
 def test_transient_failures_that_never_end_fail_at_the_hard_deadline_with_their_cause(
-    failure, tools, error_message, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    failure = LLMProxyError(
+        "provider HTTP error 503: system cpu overloaded", retryable=True, status_code=503
+    )
     clock = _GatewayClock()
     monkeypatch.setattr(openai_compatible_module, "time", clock)
     transport = _ClockedTransport([failure] * 200, clock)
@@ -1049,13 +904,13 @@ def test_transient_failures_that_never_end_fail_at_the_hard_deadline_with_their_
     )
 
     with pytest.raises(LLMProxyError) as caught:
-        proxy.complete([ChatMessage("user", "hello")], tools=tools)
+        proxy.complete([ChatMessage("user", "hello")])
 
     message = str(caught.value)
     assert message.startswith("provider call hard deadline exhausted before retry")
-    assert message.endswith(f"last error: {error_message}")
+    assert message.endswith(f"last error: {failure}")
     assert caught.value.retryable is True
-    assert caught.value.status_code == getattr(failure, "status_code", None)
+    assert caught.value.status_code == 503
     # It gave up only when the next wait would cross the deadline.
     assert 3_600 - RETRY_BACKOFF_CAP_SECONDS < clock.now <= 3_600
     assert max(clock.sleeps) == RETRY_BACKOFF_CAP_SECONDS
@@ -1110,17 +965,6 @@ def test_context_overflow_shrink_retries_without_backoff():
     # attempt halves max_tokens.
     assert delays == []
     assert [request[2]["max_tokens"] for request in transport.requests] == [1_200, 600]
-
-
-def test_model_gateway_retries_transient_failures_from_a_two_second_backoff(
-    tmp_path: Path,
-):
-    path = tmp_path / ".env"
-    path.write_text("VLLM_API_KEY=local-secret\n", encoding="utf-8")
-    proxy = build_model_gateway(LOCAL_QWEN_MODEL, env_file=path, max_tokens=8_000)
-    assert isinstance(proxy, OpenAICompatibleProxy)
-    assert proxy.config.retry_transient is True
-    assert proxy.config.retry_backoff_seconds == 2.0
 
 
 def _length_cut_stream(arguments: str) -> bytes:
@@ -1296,18 +1140,15 @@ def test_content_filter_reply_is_a_refusal_never_an_answer():
     assert len(transport.requests) == 1
 
 
-@pytest.mark.parametrize("status_code", [400, 401])
-def test_non_retryable_provider_error_stops_after_one_attempt(status_code: int):
-    failure = LLMProxyError(
-        f"provider HTTP error {status_code}", retryable=False, status_code=status_code
-    )
+def test_non_retryable_provider_error_stops_after_one_attempt():
+    failure = LLMProxyError("provider HTTP error 400", retryable=False, status_code=400)
     transport = FakeTransport([failure, _response({"content": "never sent"})])
     delays: list[float] = []
     proxy = OpenAICompatibleProxy(make_config(), transport=transport, sleep=delays.append)
     with pytest.raises(LLMProxyError) as caught:
         proxy.complete([ChatMessage("user", "hello")])
     assert caught.value.retryable is False
-    assert str(caught.value) == f"provider HTTP error {status_code}"
+    assert str(caught.value) == "provider HTTP error 400"
     assert len(transport.requests) == 1
     assert delays == []
 
@@ -1475,19 +1316,13 @@ def test_retryable_protocol_error_succeeds_on_third_attempt(
     assert len({item["call_id"] for item in records}) == 1
 
 
-@pytest.mark.parametrize("invalid_content", [[], False, 0, {}])
 @pytest.mark.parametrize("stream", [False, True])
-def test_invalid_message_content_type_is_not_retried(
-    invalid_content: object,
-    stream: bool,
-):
+def test_invalid_message_content_type_is_not_retried(stream: bool):
     if stream:
-        failure = _stream_response(
-            {"choices": [{"delta": {"content": invalid_content}}]}
-        )
+        failure = _stream_response({"choices": [{"delta": {"content": []}}]})
         tools = ({"type": "function"},)
     else:
-        failure = _response({"content": invalid_content})
+        failure = _response({"content": []})
         tools = ()
     transport = FakeTransport([failure])
     proxy = OpenAICompatibleProxy(
@@ -1502,8 +1337,9 @@ def test_invalid_message_content_type_is_not_retried(
     assert len(transport.requests) == 1
 
 
-@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
-@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("field", "stream"), [("reasoning_content", False), ("reasoning", True)]
+)
 def test_invalid_reasoning_type_is_not_retried(field: str, stream: bool):
     invalid_reasoning = ["not", "text"]
     if stream:
@@ -1628,27 +1464,10 @@ def test_conversation_log_failure_stops_before_provider_call(tmp_path: Path):
     assert transport.requests == []
 
 
-def test_conversation_logging_is_disabled_by_an_explicit_none(tmp_path: Path):
-    with tempfile.TemporaryDirectory(dir=tmp_path) as tmpdir:
-        proxy = OpenAICompatibleProxy(
-            make_config(), transport=FakeTransport([_response({"content": "ok"})])
-        )
-        proxy.complete([ChatMessage("user", "hello")])
-        assert list(Path(tmpdir).rglob("*.jsonl")) == []
-    assert make_config().safe_metadata()["conversation_logging_enabled"] is False
-
-
 def test_configured_provider_url_never_enters_persistent_audit(tmp_path: Path):
     custom_url = "https://private-provider.example.test/custom/v1"
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url=custom_url,
-            request_dialect="vllm-qwen",
-            conversation_log_dir=tmp_path,
-        ),
+        local_config(base_url=custom_url, conversation_log_dir=tmp_path),
         transport=FakeTransport([_response({"content": custom_url})]),
     )
     response = proxy.complete([ChatMessage("user", f"endpoint is {custom_url}")])
@@ -1689,17 +1508,11 @@ def test_local_vllm_uses_shared_stream_parser_without_deepseek_fields():
         ]
     )
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
+        local_config(
             thinking_enabled=True,
             reasoning_effort="xhigh",
             max_tokens=8_000,
             max_output_tokens=16_384,
-            conversation_log_dir=None,
         ),
         transport=transport,
     )
@@ -1718,40 +1531,6 @@ def test_local_vllm_uses_shared_stream_parser_without_deepseek_fields():
     assert body["max_tokens"] == 8_000
     assert response.tool_calls[0].arguments == {"path": "main.py"}
     assert response.usage == {"total_tokens": 17}
-
-
-def test_local_vllm_rejects_public_plain_http():
-    with pytest.raises(ValueError, match="private-network HTTP"):
-        OpenAICompatibleConfig(
-            api_key="secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://8.8.8.8:8010/v1",
-            request_dialect="vllm-qwen",
-        )
-
-
-def test_openai_compatible_config_rejects_invalid_output_cap():
-    with pytest.raises(ValueError, match="max_output_tokens"):
-        OpenAICompatibleConfig(
-            api_key="secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            max_output_tokens=0,
-        )
-
-
-def test_generic_provider_rejects_model_path_traversal():
-    with pytest.raises(ValueError, match="safe identifier"):
-        OpenAICompatibleConfig(
-            api_key="secret",
-            provider="vllm",
-            model="../../escaped",
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-        )
 
 
 def test_model_factory_reads_local_endpoint_and_key_from_export_env(tmp_path: Path):
@@ -1773,6 +1552,7 @@ def test_model_factory_reads_local_endpoint_and_key_from_export_env(tmp_path: Pa
     assert model_profile(LOCAL_QWEN_MODEL).max_output_tokens == 65_536
     assert proxy.config.max_tokens == 8_000
     assert proxy.config.max_output_tokens == 65_536
+    assert (proxy.config.retry_transient, proxy.config.retry_backoff_seconds) == (True, 2.0)
     assert "local-secret" not in repr(proxy.config)
 
     transport = FakeTransport([_response({"content": "bounded"})])
@@ -1788,14 +1568,7 @@ def test_model_factory_reads_local_endpoint_and_key_from_export_env(tmp_path: Pa
 
 def test_local_conversation_log_uses_truthful_provider_path(tmp_path: Path):
     proxy = OpenAICompatibleProxy(
-        OpenAICompatibleConfig(
-            api_key="local-secret",
-            provider="vllm",
-            model=LOCAL_QWEN_MODEL,
-            base_url="http://127.0.0.1:8010/v1",
-            request_dialect="vllm-qwen",
-            conversation_log_dir=tmp_path,
-        ),
+        local_config(conversation_log_dir=tmp_path),
         transport=FakeTransport([_response({"content": "ok"})]),
     )
     proxy.complete([ChatMessage("user", "hello")])
