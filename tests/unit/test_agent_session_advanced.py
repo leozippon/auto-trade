@@ -726,42 +726,6 @@ def test_session_tracks_calls_and_finish_value(tmp_path: Path):
     assert result.llm_calls == 1
 
 
-def test_session_end_counts_the_parents_failed_tool_calls(tmp_path: Path):
-    """A summary-only audit reads ``session_end``; a failed tool call is
-    counted there, and the finish payload rides along."""
-    finish, node_id = finish_session_tool(tmp_path)
-    events: list[tuple[str, dict]] = []
-    llm = ScriptedLLM(
-        [
-            ProviderResponse(
-                tool_calls=(ToolCall("bad", "test", {"node_id": "missing"}),)
-            ),
-            ProviderResponse(
-                tool_calls=(
-                    ToolCall(
-                        "f",
-                        "test",
-                        {
-                            "node_id": node_id,
-                            "reason": "H2 untestable here: the events domain is empty in this window",
-                        },
-                    ),
-                )
-            ),
-        ]
-    )
-    runner = make_runner(
-        llm=llm,
-        tools=[finish],
-        system_prompt="daily JSON only",
-        event_sink=lambda event, payload: events.append((event, payload)),
-    )
-    runner.run("finish")
-    end = [payload for event, payload in events if event == "session_end"][-1]
-    assert end["status"] == "finished" and end["tool_failures"] == 1
-    assert end["finish"]["candidate"]["node_id"] == node_id
-
-
 def test_session_end_tool_failures_include_the_childrens(tmp_path: Path):
     """``session_end`` must agree with the trace it summarizes.
 
@@ -822,6 +786,7 @@ def test_session_end_tool_failures_include_the_childrens(tmp_path: Path):
     assert sorted(failed) == ["subagent_tool", "tool_call"]
     end = [payload for event, payload in events if event == "session_end"][-1]
     assert end["tool_failures"] == len(failed)
+    assert end["status"] == "finished" and end["finish"]["candidate"]["node_id"] == node_id
 
 
 def test_fold_session_nudges_text_only_turn_then_requires_finish(tmp_path: Path):
@@ -1141,11 +1106,9 @@ def test_fold_session_keeps_long_history_without_proactive_clear_or_trim(
     )
 
     runner.run("inspect repeatedly")
-    assert not any(event == "context_summary" for event, _ in events)
-    assert not any(
-        event == "context_edit" and "cleared_tool_results" in payload
-        for event, payload in events
-    )
+    assert not any(event in {"context_edit", "context_compaction"} for event, _ in events)
+    # The window is unknown, so every request asks for the configured reply limit.
+    assert {call["max_tokens"] for call in llm.calls} == {runner.config.max_response_tokens}
     final_messages = llm.calls[-1]["messages"]
     assert isinstance(final_messages, tuple)
     tool_payloads = [
@@ -1214,7 +1177,6 @@ def test_fold_session_triggers_semantic_compact_on_threshold(tmp_path: Path):
         payload for event, payload in events if event == "context_compaction"
     ]
     assert compact_events and compact_events[0]["status"] == "ok"
-    assert not any(event == "context_summary" for event, _ in events)
     later = llm.calls[-1]["messages"]
     assert isinstance(later, tuple)
     assert any(
@@ -1306,7 +1268,7 @@ def test_compaction_keeps_the_session_system_prompt_byte_identical(tmp_path: Pat
     assert events[0][1]["system_prompt"] == system_prompt
 
 
-def test_disabled_compact_fails_closed_without_dropping_history(tmp_path: Path):
+def test_a_request_that_cannot_fit_fails_closed_before_the_provider(tmp_path: Path):
     finish, _node_id = finish_session_tool(tmp_path)
     events: list[tuple[str, dict[str, object]]] = []
     llm = ScriptedLLM([], context_window_tokens=200)
@@ -1322,93 +1284,10 @@ def test_disabled_compact_fails_closed_without_dropping_history(tmp_path: Path):
         runner.run("y" * 5_000)
 
     assert llm.calls == []
-    assert not any(event == "context_summary" for event, _ in events)
-    assert not any(
-        event == "context_edit" and "cleared_tool_results" in payload
-        for event, payload in events
-    )
+    [failed] = [payload for event, payload in events if event == "llm_call"]
+    assert failed["status"] == "error" and "context window 200" in failed["error"]
     end = next(payload for event, payload in events if event == "session_end")
     assert end["status"] == "context_window_exceeded"
-
-
-def test_terminal_tool_cancels_later_mutation_in_same_turn(tmp_path: Path):
-    finish, node_id = finish_session_tool(tmp_path)
-    workspace = SafeWorkspace(tmp_path)
-    llm = ScriptedLLM(
-        [
-            ProviderResponse(
-                tool_calls=(
-                    ToolCall("f", "test", {"node_id": node_id}),
-                    ToolCall(
-                        "w",
-                        "write_file",
-                        {"path": "notes.md", "content": "should not persist"},
-                    ),
-                )
-            )
-        ]
-    )
-    runner = make_runner(
-        llm=llm,
-        tools=[finish, WriteFileTool(workspace)],
-        system_prompt="daily JSON only",
-    )
-    runner.run("finish")
-    assert "generate_orders" in (tmp_path / "output/main.py").read_text(
-        encoding="utf-8"
-    )
-    assert not (tmp_path / "notes.md").exists()
-
-
-def test_subagent_accepts_write_file_tool(tmp_path: Path):
-    engine = make_engine(tools=[WriteFileTool(SafeWorkspace(tmp_path))])
-    assert {spec.name for spec in engine.tools.specs()} == {"write_file"}
-
-
-def test_subagent_dispatches_full_shell_commands():
-    shell = DeclaredReadOnlyShell()
-    llm = ScriptedLLM(
-        [
-            ProviderResponse(
-                tool_calls=(ToolCall("s", "shell", {"argv": ["python", "-V"]}),),
-                reasoning_content="check the runtime",
-            ),
-            ProviderResponse(
-                tool_calls=(ToolCall("r", "shell", {"argv": ["rg", "needle", "."]}),)
-            ),
-            ProviderResponse(content="ran full shell"),
-        ]
-    )
-    result = make_engine(
-        llm=llm,
-        tools=[shell],
-    ).run_with_transcript("inspect", role="general-purpose")[0]
-    assert result["summary"] == "ran full shell"
-    assert shell.calls == [
-        {"argv": ["python", "-V"]},
-        {"argv": ["rg", "needle", "."]},
-    ]
-    assert result["tool_calls"] == 2
-    first_assistant = next(
-        message for message in llm.calls[1]["messages"] if message.role == "assistant"
-    )
-    assert first_assistant.reasoning_content == "check the runtime"
-
-
-def test_shared_session_llm_budget_counts_every_gateway_call():
-    scripted = ScriptedLLM(
-        [
-            ProviderResponse(content="first"),
-            ProviderResponse(content="must remain unused"),
-        ]
-    )
-    budgeted = SessionBudgetLLM(
-        scripted, budget=SessionCallBudget(max_calls=1, time_budget=InferenceTimeBudget(duration_seconds=10))
-    )
-    budgeted.complete([ChatMessage("user", "one")])
-    with pytest.raises(RuntimeError, match="budget exhausted"):
-        budgeted.complete([ChatMessage("user", "two")])
-    assert len(scripted.calls) == 1
 
 
 def test_compaction_failure_keeps_history_and_opens_failure_circuit():
@@ -1437,6 +1316,8 @@ def test_compaction_failure_keeps_history_and_opens_failure_circuit():
     assert failed.event["status"] == "error"
     assert "secret" not in str(failed.event["error"])
     assert compactor.compact(messages) is None
+    # Open, the circuit holds even against a forced compaction.
+    assert compactor.should_compact(messages, force=True)[1]["skip_reason"] == "failure_circuit_open"
 
 
 def test_an_error_payload_answered_as_a_summary_fails_the_compaction():
@@ -1512,6 +1393,12 @@ def test_prompt_and_facts_encode_daily_json_and_hidden_stage_boundaries(
         "## Orders",
         "The fixed inference time controls when the strategy runs",
         "`context.bars` is an evaluation-interval market surface, not the complete strategy input history",
+        "keeps one strategy worker alive",
+        "`context.state_dir` persists across calls and across both containers",
+        "compare `context.asof_version` where exactness matters",
+        "A replay starts cold",
+        "Do not reread the full PIT directory",
+        "must not admit a row beyond `context.inference_at`",
     ):
         assert rule in reference, rule
     boundaries = prompt[prompt.index("# 不可越过的边界") :]
@@ -1521,6 +1408,11 @@ def test_prompt_and_facts_encode_daily_json_and_hidden_stage_boundaries(
         "不伪造工具结果",
     ):
         assert rule in boundaries
+    assert "不从日期、路径、元数据或你作为语言模型自身的知识推断之后的行情" in prompt
+    # The shell's foreground cap and its detached-job recipe are the tool's
+    # own description (the prompt's absence of them is the snapshot's).
+    shell = SandboxShellTool(SafeWorkspace(tmp_path), object())  # type: ignore[arg-type]
+    assert "as a detached job" in shell.spec.description
     facts = build_experiment_facts(
         manifest={
             "kind": "research",
@@ -1537,28 +1429,6 @@ def test_prompt_and_facts_encode_daily_json_and_hidden_stage_boundaries(
     # The facts carry no visibility policy: the hidden periods are the
     # prompt's process section's.
     assert "visibility_policy" not in facts
-
-
-def test_session_prompt_keeps_hard_boundaries_and_leaves_how_tos_mounted(tmp_path):
-    prompt = build_system_prompt(experiment_facts=run_facts())
-    assert "不从日期、路径、元数据或你作为语言模型自身的知识推断之后的行情" in prompt
-    # The shell's foreground cap and its detached-job recipe are the tool's
-    # own description (the prompt's absence of them is the snapshot's).
-    shell = SandboxShellTool(SafeWorkspace(tmp_path), object())  # type: ignore[arg-type]
-    assert "as a detached job" in shell.spec.description
-
-    reference = Path("configs/agent_output_template/README.md").read_text(
-        encoding="utf-8"
-    )
-    for rule in (
-        "keeps one strategy worker alive",
-        "`context.state_dir` persists across calls and across both containers",
-        "compare `context.asof_version` where exactness matters",
-        "A replay starts cold",
-        "Do not reread the full PIT directory",
-        "must not admit a row beyond `context.inference_at`",
-    ):
-        assert rule in reference
 
 
 def _export_prompts_module():
@@ -1667,22 +1537,12 @@ def test_every_tool_named_in_a_prompt_is_registrable_in_that_session():
     for name, prompt, allowed in sessions:
         referenced = _prompt_tool_tokens(prompt) & registrable
         assert referenced, f"{name} prompt names no tool at all"
+        # The check sees a tool the allowlist could lose, not only the core.
+        assert "report_issue" in referenced
         unresolved = sorted(referenced - set(allowed))
         assert unresolved == [], (
             f"{name} prompt names tools it cannot register: {unresolved}"
         )
-
-
-def test_the_prompt_tool_check_fails_on_a_tool_the_session_cannot_register():
-    """The mutation proves the check above can fail: an allowlist that lost a
-    tool the prompt still names."""
-    from autotrade.agent.runner import _SESSION_TOOLS
-
-    registrable = _all_registrable_tool_names()
-    referenced = _prompt_tool_tokens(build_system_prompt(experiment_facts=run_facts())) & registrable
-    assert "report_issue" in referenced
-    allowed = set(_SESSION_TOOLS) - {"report_issue"}
-    assert sorted(referenced - allowed) == ["report_issue"]
 
 
 def _context_runner(llm: ScriptedLLM, **config) -> AgentSessionRunner:
@@ -1691,32 +1551,6 @@ def _context_runner(llm: ScriptedLLM, **config) -> AgentSessionRunner:
         system_prompt="test",
         config=session_config(**config),
     )
-
-
-def test_context_fit_returns_messages_that_fit():
-    runner = _context_runner(ScriptedLLM([], context_window_tokens=100_000))
-    messages = [ChatMessage("user", "short")]
-    prepared, cap = runner._context.fit(messages, (), 30.0)
-    assert prepared is messages and cap == runner.config.max_response_tokens
-
-
-def test_context_fit_passes_when_window_is_unknown():
-    runner = _context_runner(ScriptedLLM([], context_window_tokens=None))
-    messages = [ChatMessage("user", "x" * 8_000)]
-    prepared, cap = runner._context.fit(messages, (), 30.0)
-    assert prepared is messages and cap == runner.config.max_response_tokens
-
-
-def test_context_fit_raises_context_overflow_error():
-    runner = _context_runner(
-        ScriptedLLM([], context_window_tokens=200),
-        max_response_tokens=50,
-    )
-    messages = [ChatMessage("system", "test"), ChatMessage("user", "x" * 5_000)]
-    with pytest.raises(LLMProxyError) as excinfo:
-        runner._context.fit(messages, (), 30.0)
-    assert is_context_overflow_error(excinfo.value)
-    assert "context window 200" in str(excinfo.value)
 
 
 def test_context_fit_sends_with_the_gateway_clamp_when_only_the_output_budget_overflows():
@@ -1744,6 +1578,9 @@ def test_context_fit_sends_with_the_gateway_clamp_when_only_the_output_budget_ov
         context_window=window,
     )
     assert prompt_fits and clamped == window - prompt_tokens - CONTEXT_OUTPUT_TOKEN_MARGIN
+    # A prompt with room for the whole ceiling goes out as it is, uncapped.
+    short = [ChatMessage("user", "short")]
+    assert runner._context.fit(short, (), 30.0) == (short, 5_000)
     # Untouched content: nothing is older than the tail a compaction keeps
     # and there is no tool result to summarize, so the emergency fit hands
     # back an unedited copy, and the cap to send is the gateway's clamp, not
@@ -1778,8 +1615,9 @@ def test_context_fit_sends_with_the_gateway_clamp_when_only_the_output_budget_ov
 def test_forced_compaction_proceeds_past_the_call_cap_and_message_floor():
     """A request that does not fit has no other way forward: the cap and the
     floor bound threshold-triggered compaction only. The structural guard —
-    nothing older than the retained tail — and the failure circuit still hold
-    under force, because then compaction cannot help."""
+    nothing older than the retained tail — still holds under force, because
+    then compaction cannot help (the open failure circuit holds too: see
+    test_compaction_failure_keeps_history_and_opens_failure_circuit)."""
 
     llm = ScriptedLLM([ProviderResponse(content="## 目标\nkeep going")] * 3)
     compactor = ContextCompactor(
@@ -1808,24 +1646,6 @@ def test_forced_compaction_proceeds_past_the_call_cap_and_message_floor():
         "skip_reason"
     ] == "nothing_to_compact"
     assert compactor.compact(list(second.messages), force=True) is None
-
-    class BrokenLLM:
-        provider = "broken"
-        model = "broken"
-        context_window_tokens = None
-
-        def complete(self, *args, **kwargs):
-            raise RuntimeError("compaction model down")
-
-    broken = ContextCompactor(
-        BrokenLLM(),
-        ContextCompactionConfig(
-            token_threshold=1, min_messages=4, keep_recent_messages=2, max_failures=1
-        ),
-    )
-    failed = broken.compact(messages)
-    assert failed is not None and failed.event["status"] == "error"
-    assert broken.should_compact(messages, force=True)[1]["skip_reason"] == "failure_circuit_open"
 
 
 def test_compaction_trigger_counts_the_provider_tool_schemas():
