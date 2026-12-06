@@ -261,6 +261,10 @@ INVALID_STREAM_STRUCTURES = (
     {"choices": {}},
     {"choices": ["bad"]},
     {"choices": [{"delta": {"tool_calls": [{"function": []}]}}]},
+    # A streamed tool call whose id, name or arguments is not a string.
+    {"choices": [{"delta": {"tool_calls": [{"id": 7}]}}]},
+    {"choices": [{"delta": {"tool_calls": [{"function": {"name": ["read_file"]}}]}}]},
+    {"choices": [{"delta": {"tool_calls": [{"function": {"arguments": {"path": "main.py"}}}]}}]},
 )
 
 INVALID_COMPLETE_TOOL_CALLS = (
