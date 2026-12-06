@@ -289,7 +289,7 @@ def test_non_interrupt_after_llm_waits_for_tool_pairing(tmp_path: Path) -> None:
     tool_then_user = [
         message.role for message in llm.calls[1]["messages"] if message.role in {"tool", "user"}
     ]
-    assert tool_then_user[-2:] == ["tool", "user"] or "tool" in tool_then_user
+    assert tool_then_user[-2:] == ["tool", "user"]
     user_events = [payload for event, payload in events if event == "user_message"]
     assert user_events[0]["safe_point"] == INBOX_SAFE_AFTER_TOOLS_BEFORE_LLM
     assert user_events[0]["interrupt"] is False
