@@ -376,6 +376,10 @@ def test_modification_check_refuses_a_fit_the_environment_could_not_call(tmp_pat
 def test_both_workers_bind_the_state_directory_read_write_and_are_otherwise_twins(
     tmp_path: Path,
 ):
+    """Training happens in the fit worker, so it is the inference container
+    under another name: the same state and models binds and the same GPU
+    devices -- one ``gpu_count=1`` evaluation occupies one card."""
+
     path = tmp_path / "main.py"
     path.write_text(FIT_STRATEGY, encoding="utf-8")
     state = tmp_path / "state"
@@ -390,17 +394,21 @@ def test_both_workers_bind_the_state_directory_read_write_and_are_otherwise_twin
         bars=(),
         account=AccountSnapshot(cash=1.0, positions={}),
     )
+    config = SandboxConfig(spec=SandboxSpec(gpu=(3,), gpu_count=1))
     with (
         patch.object(DockerStrategyExecutor, "_start"),
         patch.object(DockerStrategyExecutor, "_roundtrip"),
     ):
         orders_worker = DockerStrategyExecutor(
-            path, SandboxConfig(), models_dir=models, state_dir=state
+            path, config, models_dir=models, state_dir=state
         )
         orders_worker.fit(context)
     fit_worker = orders_worker._fit_worker
     assert fit_worker is not None
-    mounts = [arg for arg in orders_worker.docker_command() if arg.startswith("type=bind")]
+    assert fit_worker.gpu_indices == orders_worker.gpu_indices == [3]
+    command = orders_worker.docker_command()
+    assert command[command.index("--gpus") + 1] == '"device=3"'
+    mounts = [arg for arg in command if arg.startswith("type=bind")]
     assert f"type=bind,src={models.resolve()},dst=/strategy-data/models,readonly" in mounts
     assert f"type=bind,src={state.resolve()},dst={CONTAINER_STATE_DIR}" in mounts
     # The fit worker is the same container under another name.
@@ -420,37 +428,6 @@ def test_both_workers_bind_the_state_directory_read_write_and_are_otherwise_twin
     assert record["state_dir"] == CONTAINER_STATE_DIR
     assert record["models_dir"] == "/strategy-data/models"
     orders_worker.close()
-
-
-def test_fit_worker_shares_the_inference_container_gpu_devices(tmp_path: Path):
-    """Training happens in the fit worker, so the experiment's GPU request has
-    to reach that container, and reach the SAME devices: one `gpu_count=1`
-    evaluation occupies one card."""
-
-    path = tmp_path / "main.py"
-    path.write_text(FIT_STRATEGY, encoding="utf-8")
-    state = tmp_path / "state"
-    state.mkdir()
-    config = SandboxConfig(spec=SandboxSpec(gpu=(3,), gpu_count=1, gpu_name_filter="L20"))
-    context = StrategyContext(
-        inference_at=datetime(2024, 3, 28, 8, 30, tzinfo=CN_TZ),
-        bars=(),
-        account=AccountSnapshot(cash=1.0, positions={}),
-    )
-    with (
-        patch.object(DockerStrategyExecutor, "_start"),
-        patch.object(DockerStrategyExecutor, "_roundtrip") as roundtrip,
-    ):
-        executor = DockerStrategyExecutor(path, config, state_dir=state)
-        executor.fit(context)
-    roundtrip.assert_called_once()
-    fit_worker = executor._fit_worker
-    assert fit_worker is not None
-    assert fit_worker.gpu_indices == executor.gpu_indices == [3]
-    command = fit_worker.docker_command()
-    assert command[command.index("--gpus") + 1] == '"device=3"'
-    assert f"type=bind,src={state.resolve()},dst={CONTAINER_STATE_DIR}" in command
-    executor.close()
 
 
 def test_worker_answers_fit_with_fitted_and_writes_state(tmp_path: Path):
