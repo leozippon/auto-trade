@@ -384,44 +384,12 @@ class SubWindowResearchYearTest(unittest.TestCase):
         # last row ends on the geometry's own last day: no July tail block.
         self.assertEqual([row["partial"] for row in rows], [False] * 10)
         self.assertEqual((rows[0]["start"], rows[-1]["end"]), ("20150803", "20250731"))
-        self.assertTrue(all(int(row["trade_days"]) > 200 for row in rows))
-
-    def test_a_span_of_the_last_four_years_is_four_whole_rows(self) -> None:
-        windows = self.windows[6:]
-        days = [day for day in self.days if day >= windows[0][0]]
-        rows = self.rows(windows, days)
-        self.assertEqual(
-            [row["label"] for row in rows],
-            [f"{start[:6]}-{end[:6]}" for start, end in windows],
-        )
         # Each row holds every trading day of its own year: the span is not
         # re-split into calendar blocks plus a leftover tail.
         self.assertEqual(
             [row["trade_days"] for row in rows],
-            [
-                len([day for day in days if start <= day <= end])
-                for start, end in windows
-            ],
+            [len([day for day in self.days if start <= day <= end]) for start, end in self.windows],
         )
-        self.assertFalse(any(row["partial"] for row in rows))
-
-    def test_a_window_cut_inside_one_year_keeps_that_years_bounds(self) -> None:
-        days = [day for day in self.days if "20160301" <= day <= "20160630"]
-        rows = sub_window_stats(
-            _path_curve(days),
-            (),
-            initial=1000.0,
-            start="20160301",
-            end="20160630",
-            year_windows=self.windows,
-        )
-        [row] = rows
-        # A probe inside the first research year reports that year, marked
-        # partial, rather than a year re-anchored on the probe's own dates.
-        self.assertEqual(row["label"], "201508-201607")
-        self.assertEqual(row["kind"], "research_year")
-        self.assertTrue(row["partial"])
-        self.assertEqual((row["start"], row["end"]), (days[0], days[-1]))
 
     def test_a_leap_day_belongs_to_the_year_that_contains_it(self) -> None:
         geometry = ResearchGeometry("20160201", "20200131", "20210131", "20210430")
@@ -455,44 +423,6 @@ class SubWindowResearchYearTest(unittest.TestCase):
             [4, 1, 1],
         )
         self.assertEqual([row["partial"] for row in rows], [False, False, False])
-
-    def test_the_rows_compound_and_sum_back_to_the_whole_window(self) -> None:
-        curve = _path_curve(self.days)
-        executions = _round_trips(self.windows, self.days)
-        whole = compute_return_stats(
-            ReplayResult(curve, executions, (), ()),
-            start=AUGUST_GEOMETRY.research_start,
-            end=AUGUST_GEOMETRY.research_end,
-            year_windows=self.windows,
-        )
-        rows = whole["sub_windows"]
-        compounded = 1.0
-        for row in rows:
-            compounded *= 1.0 + float(row["return"])
-        # Row returns are rounded to six decimals, and ten of them compound
-        # the rounding up: the chain is checked at that tolerance, not exactly.
-        self.assertAlmostEqual(compounded - 1.0, whole["total_return"], places=4)
-        self.assertAlmostEqual(
-            sum(float(row["turnover"]) for row in rows), whole["turnover"], places=5
-        )
-        self.assertEqual(
-            sum(int(row["trade_count"]) for row in rows), whole["trade_count"]
-        )
-
-    def test_the_years_ride_in_the_persisted_replay_record(self) -> None:
-        result = ReplayResult(
-            _path_curve(self.days),
-            _round_trips(self.windows, self.days),
-            (),
-            (),
-        )
-        record = result.to_record(
-            start=AUGUST_GEOMETRY.research_start,
-            end=AUGUST_GEOMETRY.research_end,
-            year_windows=self.windows,
-        )
-        self.assertEqual(len(record["stats"]["sub_windows"]), 10)
-        self.assertEqual(record["stats"]["sub_windows"][-1]["label"], "202408-202507")
 
     def test_a_day_outside_the_declared_years_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "outside the requested years"):

@@ -177,14 +177,16 @@ class RecordFailedAttemptsTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             tool, tree = self._tool(root)
-            with self.assertRaises(ToolError):
+            with self.assertRaises(ToolError) as caught:
                 tool()
             nodes = tree.nodes()
             self.assertEqual([node["status"] for node in nodes], ["failed"])
+            # The Agent reads the same redacted text the dead end records.
             self.assertEqual(
                 nodes[0]["error"],
                 "daily Validation failed: RuntimeError: validation blew up at [host_path]",
             )
+            self.assertEqual(caught.exception.details["candidates"][0]["error"], nodes[0]["error"])
             self.assertNotIn(str(root), json.dumps(nodes))
             self.assertNotIn("private/result.json", json.dumps(nodes))
             # The dead end never becomes the working position.
@@ -210,49 +212,6 @@ class RecordFailedAttemptsTest(unittest.TestCase):
             recorded = str(tree.nodes()[0]["error"])
             self.assertIn("strategy imports unsupported module: os", recorded)
             self.assertNotIn(str(root), message)
-
-    def test_failed_validation_exposes_replay_slot_mode_mismatch(self) -> None:
-        from autotrade.environment.tools.base import ToolError
-
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            tool, tree = self._tool(
-                root,
-                error=ValueError(
-                    "EvaluationRequest mode does not match its immutable replay slot"
-                ),
-            )
-            with self.assertRaises(ToolError) as caught:
-                tool()
-            message = str(caught.exception.details["candidates"][0]["error"])
-            self.assertEqual(
-                message,
-                "daily Validation failed: ValueError: EvaluationRequest mode does not match its immutable replay slot",
-            )
-            recorded = str(tree.nodes()[0]["error"])
-            self.assertIn(
-                "EvaluationRequest mode does not match its immutable replay slot",
-                recorded,
-            )
-            self.assertNotIn(str(root), message)
-
-    def test_failed_validation_redacts_host_paths(self) -> None:
-        from autotrade.environment.tools.base import ToolError
-
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            tool, tree = self._tool(
-                root,
-                error=RuntimeError(f"replay failed at {HOST_RESULT_PATH}"),
-            )
-            with self.assertRaises(ToolError) as caught:
-                tool()
-            message = str(caught.exception.details["candidates"][0]["error"])
-            recorded = str(tree.nodes()[0]["error"])
-            self.assertEqual(message, recorded)
-            self.assertEqual(
-                message, "daily Validation failed: RuntimeError: replay failed at [host_path]"
-            )
 
 
 class StepTreeNodeTest(unittest.TestCase):

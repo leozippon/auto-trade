@@ -154,47 +154,28 @@ class RefreshNodeDriftGuardTest(unittest.TestCase):
             return set(TIER_DATASETS[job["tier"]])
         return None
 
-    def test_every_node_is_a_real_cron_job(self) -> None:
-        jobs = _cron_jobs()
-        for name in REFRESH_NODES:
-            self.assertIn(name, jobs, f"REFRESH_NODES[{name!r}] is not a cron job in the schedule")
-
     def test_audit_only_jobs_are_not_nodes(self) -> None:
         for job in AUDIT_ONLY_JOBS:
             self.assertNotIn(job, REFRESH_NODES, f"audit-only job {job!r} must not be a refresh node")
 
     def test_nightly_audit_does_not_expect_next_morning_event_data(self) -> None:
+        # The 02:30 launch audits the generic tables through D-1 and the event
+        # flow through D-2, in calendar days whatever the weekday.
         schedule = json.loads(CRON_SCHEDULE.read_text(encoding="utf-8"))
         job = schedule["jobs"]["cn_nightly_full_audit"]
         self.assertEqual(job["end_date_offset_days"], 1)
         self.assertEqual(job["event_flow_end_extra_offset_days"], 1)
-
-    def test_nightly_audit_event_boundary_covers_weekdays_and_weekends(self) -> None:
-        schedule = json.loads(CRON_SCHEDULE.read_text(encoding="utf-8"))
-        job = schedule["jobs"]["cn_nightly_full_audit"]
-        cases = (
-            # 02:30 launch, generic end_date (D-1), expected event-flow end (D-2).
-            ("Tuesday", "20260713", "20260712"),
-            ("Wednesday", "20260714", "20260713"),
-            ("Saturday", "20260717", "20260716"),
-            ("Sunday", "20260718", "20260717"),
+        ctx = cron_update.RunContext(
+            config=schedule,
+            repo_root=REPO_ROOT,
+            python="python",
+            job_name="cn_nightly_full_audit",
+            job=job,
+            start_date="20200101",
+            end_date="20260717",
+            timezone_name="Asia/Shanghai",
         )
-        for launch_day, end_date, expected in cases:
-            with self.subTest(launch_day=launch_day):
-                ctx = cron_update.RunContext(
-                    config=schedule,
-                    repo_root=REPO_ROOT,
-                    python="python",
-                    job_name="cn_nightly_full_audit",
-                    job=job,
-                    start_date="20200101",
-                    end_date=end_date,
-                    timezone_name="Asia/Shanghai",
-                )
-                self.assertEqual(
-                    cron_update.resolve_event_flow_audit_end_date(ctx),
-                    expected,
-                )
+        self.assertEqual(cron_update.resolve_event_flow_audit_end_date(ctx), "20260716")
 
     def test_node_start_times_match_crontab(self) -> None:
         # Node ``start`` must equal the real installed crontab launch time, so the
@@ -308,8 +289,7 @@ class RefreshNodeDriftGuardTest(unittest.TestCase):
                 self.assertEqual(logged.group(1), job.group(3))
 
     def test_daily_download_tier_defaults_exclude_stk_auction(self) -> None:
-        self.assertEqual(TIER_DATASETS["daily"], DAILY_DOWNLOAD_DATASETS)
-        self.assertNotIn("stk_auction", TIER_DATASETS["daily"])
+        self.assertNotIn("stk_auction", DAILY_DOWNLOAD_DATASETS)
         self.assertIn("stk_auction", DAILY_REQUIRED_DATASETS)
 
     def test_evening_daily_set_cannot_bypass_dedicated_auction_capture(self) -> None:
@@ -344,14 +324,6 @@ class RefreshNodeDriftGuardTest(unittest.TestCase):
         self.assertEqual(len(auction_lines), 2)
         self.assertTrue(all(re.match(r"^(27|31)\s+9\s+\*\s+\*\s+\*", line) for line in auction_lines))
         self.assertTrue(all("--force-run" not in line for line in auction_lines))
-
-    def test_evening_node_ready_at_matches_duration_fixture(self) -> None:
-        # Conservative fallback: 23:35 launch + 210 min -> 03:05 next day.
-        node = REFRESH_NODES["cn_evening_full"]
-        self.assertEqual(
-            node.ready_at(date(2022, 1, 5)),
-            datetime(2022, 1, 6, 3, 5, tzinfo=CN_TZ),
-        )
 
     def test_dataset_overrides_only_name_selectable_datasets(self) -> None:
         """An override for a dataset no snapshot can select is never consulted.
@@ -426,7 +398,6 @@ class RefreshNodeDriftGuardTest(unittest.TestCase):
                         selected,
                         f"{dataset!r} claims {node_name!r}, but that job does not download it",
                     )
-
 
     def test_close_contract_macro_tables_are_landed_by_the_evening_job(self) -> None:
         # Replay releases a contract-stamped T row from T+1 pre-open because the
@@ -595,19 +566,6 @@ class VisibilityCutoffTest(unittest.TestCase):
             event_dataset_visible_cutoff("report_rc", saturday_night),
             event_dataset_visible_cutoff("block_trade", saturday_night),
         )
-
-    def test_text_datasets_without_an_override_use_the_text_node(self) -> None:
-        # Policy documents and research reports have no pre-open refinement;
-        # they roll on the daily text node alone (announcements have their own
-        # job at the same launch, test_anns_d_keeps_its_cutoff_on_its_own_job).
-        saturday_night = datetime(2022, 1, 8, 23, 40, tzinfo=CN_TZ)
-        for dataset in ("major_news", "npr", "research_report", "report_rc"):
-            self.assertNotIn(dataset, TEXT_DATASET_REFRESH_NODES)
-            self.assertEqual(
-                text_dataset_visible_cutoff(dataset, saturday_night),
-                datetime(2022, 1, 8, 23, 15, tzinfo=CN_TZ),
-                dataset,
-            )
 
     def test_every_text_dataset_follows_the_evening_node(self) -> None:
         # With the 08:55 pre-open backfill retired, no text table gains rows

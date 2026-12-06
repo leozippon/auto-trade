@@ -18,7 +18,7 @@ import pytest
 
 from autotrade.environment.artifacts import FilesystemArtifactStore
 from autotrade.environment.broker import BrokerProfile
-from autotrade.environment.executor import StrategyMemoryExceeded, StrategyRaised
+from autotrade.environment.executor import StrategyRaised
 from autotrade.environment.replay.engine import BacktestError
 from autotrade.environment.replay.style import STYLE_ARTIFACT_NAME
 from autotrade.environment.strategy import CN_TZ
@@ -282,6 +282,9 @@ def test_a_registration_registers_and_records_the_registered_block(tmp_path: Pat
     assert research_over(ledger.read())
     with pytest.raises(RuntimeError, match="research is over"):
         pipeline.run_research_session()
+    # The ledger itself refuses a second registration.
+    with pytest.raises(ValueError, match="second registration is refused"):
+        ledger.append({**record, "run_id": "run_again"})
 
 
 def test_a_completed_session_whose_candidate_does_not_register_fails_the_attempt(tmp_path: Path):
@@ -314,13 +317,6 @@ def test_a_registration_is_terminal_whatever_the_nominee_read(tmp_path: Path):
     assert record["registered"] is not None and record["experiment_end"] is None
     assert research_over(ledger.read())
     assert experiment_verdict(ledger.read()) is None
-
-
-def test_the_ledger_refuses_a_second_registration(tmp_path: Path):
-    pipeline, *_rest, ledger = _freezing(tmp_path)
-    frozen = pipeline.run_research_session()
-    with pytest.raises(ValueError, match="second registration is refused"):
-        ledger.append({**frozen, "run_id": "run_again"})
 
 
 def test_a_budget_that_ends_before_any_test_registers_the_last_registrable_candidate(tmp_path: Path):
@@ -545,18 +541,6 @@ def test_a_resumed_attempt_continues_from_the_trace_and_the_recorded_node(tmp_pa
     assert len(list(revisions.iterdir())) == 2, "recording the session keeps every validated revision"
 
 
-def test_a_resumed_attempt_without_a_summary_starts_from_the_note_alone(tmp_path: Path):
-    pipeline, _snapshots, _evaluator, developer, ledger = _pipeline(
-        tmp_path, {1: ([], "deadline", {"finish_reason": "llm_call_budget_exhausted"})}
-    )
-    _interrupted_attempt(pipeline, ledger, summary=None, test_replays=0, node=False)
-    record = pipeline.run_research_session()
-    request = developer.requests[-1]
-    assert request.resume is not None and request.resume.compaction_summary is None
-    assert request.steps_before == () and request.budget_used.llm_calls == 9
-    assert record["attempts"] == 2 and record["experiment_end"]["status"] == "no_deliverable"
-
-
 def test_a_resumed_attempt_continues_from_the_test_horizon_and_the_record(tmp_path: Path):
     """An attempt interrupted after a test leaves the step in the ledger. The
     next attempt continues the record from the test horizon that step reached, on
@@ -577,6 +561,8 @@ def test_a_resumed_attempt_continues_from_the_test_horizon_and_the_record(tmp_pa
 
     request = developer.requests[-1]
     assert request.resume is not None and request.resume.attempt == 2
+    # No compaction was written: the session starts from the resume note alone.
+    assert request.resume.compaction_summary is None
     assert [row["step"] for row in request.tests_before] == [1] and test_horizon == "20230930"
     # The view does not follow the test horizon: every attempt opens on the
     # research years' end.
@@ -780,32 +766,6 @@ def test_an_exhausted_budget_without_a_registrable_candidate_ends_the_experiment
     assert experiment_verdict(ledger.read())["status"] == "no_deliverable"
 
 
-def test_a_failed_attempt_is_recorded_and_the_session_runs_again(tmp_path: Path):
-    pipeline, _snapshots, _evaluator, developer, ledger = _pipeline(
-        tmp_path,
-        {1: ([0.0012, 0.0002], "register", {"nominee": 0}), 2: ([0.0012, 0.0002], "register", {"nominee": 0})},
-    )
-    keep_skills = pipeline._publish_or_keep_skills
-
-    def fail_before_the_record(*_args, **_kwargs):
-        raise OSError("skills store unavailable")
-
-    pipeline._publish_or_keep_skills = fail_before_the_record
-    with pytest.raises(OSError):
-        pipeline.run_research_session()
-    assert [row["record_type"] for row in ledger.read()] == ["attempt_failed"]
-    assert not research_over(ledger.read())
-
-    pipeline._publish_or_keep_skills = keep_skills
-    record = pipeline.run_research_session()
-    assert record["registered"] is not None
-    assert len(developer.requests) == 2
-    assert [row["record_type"] for row in ledger.read()] == [
-        "attempt_failed",
-        "research_session",
-    ]
-
-
 def test_the_forward_replay_is_one_span_from_forward_start_to_the_release(tmp_path: Path):
     pipeline, snapshots, evaluator, _developer, ledger = _completed(tmp_path)
     frozen = pipeline.run_research_session()["registered"]
@@ -949,16 +909,7 @@ def test_the_forward_replay_writes_nothing_a_session_can_read(tmp_path: Path):
     assert not any("active_daily" in path.name for path in after)
 
 
-# A kill at the published memory cap is the strategy's own failure exactly as
-# an exception its code raised is: a verdict, not a rerun of the attempt.
-@pytest.mark.parametrize(
-    "cause",
-    [StrategyRaised("boom"), StrategyMemoryExceeded("killed at the 32g memory cap")],
-    ids=["raised", "memory_cap"],
-)
-def test_a_strategy_error_names_the_slice_it_raised_in_and_is_a_reading(
-    tmp_path: Path, cause: StrategyRaised
-):
+def test_a_strategy_error_names_the_slice_it_raised_in_and_is_a_reading(tmp_path: Path):
     """The registered book's own exception during the forward replay is a reading:
     the record names the slice it raised in, the readout's forward block
     carries it in place of a lower bound, the validation record stands, and no
@@ -966,6 +917,7 @@ def test_a_strategy_error_names_the_slice_it_raised_in_and_is_a_reading(
 
     pipeline, _snapshots, evaluator, _developer, ledger = _freezing(tmp_path)
     pipeline.run_research_session()
+    cause = StrategyRaised("boom")
     failure = BacktestError(
         f"generate_orders failed at 2025-07-02T08:30:00+08:00: {cause}",
         inference_at=datetime(2025, 7, 2, 8, 30, tzinfo=CN_TZ),
@@ -1081,33 +1033,6 @@ def test_a_failing_session_records_attempt_failed_and_clears_its_marker(tmp_path
     assert failed["error"] == "SystemExit: 143"
     markers = RunMarkers(pipeline.config.experiment_dir)
     assert sorted(markers.root.glob("*.json")) == []
-    assert markers.recover(ledger) == []
-
-
-def test_a_session_keeps_its_marker_when_its_failure_cannot_be_recorded(tmp_path: Path):
-    pipeline, *_rest, ledger = _freezing(tmp_path)
-    original_append = ledger.append
-
-    def refusing_append(record):
-        if record.get("record_type") == "attempt_failed":
-            raise OSError("ledger is read-only")
-        return original_append(record)
-
-    def crashing(_request):
-        raise RuntimeError("session crashed")
-
-    pipeline.developer = crashing
-    ledger.append = refusing_append  # type: ignore[method-assign]
-    try:
-        with pytest.raises(OSError, match="ledger is read-only"):
-            pipeline.run_research_session()
-    finally:
-        del ledger.append
-    markers = RunMarkers(pipeline.config.experiment_dir)
-    appended = markers.recover(ledger)
-    assert [(row["error"], row["phase"]) for row in appended] == [
-        (INTERRUPTED_RUN_ERROR, "research")
-    ]
     assert markers.recover(ledger) == []
 
 

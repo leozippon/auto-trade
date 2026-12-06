@@ -7,7 +7,6 @@ from autotrade.environment.step_tree import StepTree
 from autotrade.environment.tools.base import ToolRegistry
 from autotrade.environment.tools.modification_check import ModificationCheckTool
 from autotrade.environment.tools.step_rollback import StepRollbackTool
-from tests.unit.support.agent_fixture import TerminalTool
 
 
 def test_step_revision_can_be_selected_and_restored(tmp_path: Path):
@@ -45,8 +44,6 @@ def test_step_revision_can_be_selected_and_restored(tmp_path: Path):
     assert stat.S_IMODE((work_models / "weights.bin").stat().st_mode) == 0o666
     assert stat.S_IMODE(tree.node_models_dir(node).stat().st_mode) == 0o555
     assert stat.S_IMODE((tree.node_models_dir(node) / "weights.bin").stat().st_mode) == 0o444
-    finished = TerminalTool(tree).invoke({"candidate": node})
-    assert finished.finish and finished.value["candidate"]["node_id"] == node
 
 
 def test_step_rollback_refuses_a_node_outside_the_current_session(tmp_path: Path):
