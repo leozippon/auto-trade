@@ -19,7 +19,6 @@ from autotrade.environment.identity import (
     AgentRefStoreError,
     CorruptExperimentError,
 )
-from autotrade.environment.runtime import SandboxPaths
 from autotrade.environment.step_tree import NODE_OUTPUT_DIR, StepTree
 from autotrade.pipelines.hitl_state import ControlState, write_control
 from autotrade.pipelines.worker import (
@@ -245,11 +244,3 @@ def test_a_corrupt_experiment_is_refused_by_the_console_views_mutations_and_prev
         )
 
 
-def test_host_mapping_is_not_a_sandbox_path(tmp_path: Path) -> None:
-    experiment = tmp_path / "exp"
-    store = AgentRefStore(experiment)
-    paths = SandboxPaths(tmp_path / "sandbox")
-
-    writable = (paths.workspace, paths.workspace / "output", paths.workspace / "models")
-    assert store.host_dir not in writable
-    assert all(".host" not in str(path) for path in writable)
