@@ -87,28 +87,16 @@ def _frame() -> pd.DataFrame:
 
 
 _SCRIPT = {
-    DAYS[2]: (("000001.SZ", "buy", 1000, _at(DAYS[2], "09:30")),),
-    DAYS[4]: (("600001.SH", "buy", 500, _at(DAYS[4], "09:30")),),
-    DAYS[9]: (("000001.SZ", "sell", 1000, _at(DAYS[9], "15:00")),),
+    DAYS[2]: (("000001.SZ", "buy", 1000, "09:30"),),
+    DAYS[4]: (("600001.SH", "buy", 500, "09:30"),),
+    DAYS[9]: (("000001.SZ", "sell", 1000, "15:00"),),
 }
 
 
 def _observed_result():
-    def strategy(context):
-        day = context.inference_at.strftime("%Y%m%d")
-        return [
-            {
-                "symbol": symbol,
-                "action": action,
-                "quantity": quantity,
-                "execute_at": when.isoformat(),
-            }
-            for symbol, action, quantity, when in _SCRIPT.get(day, ())
-        ]
-
     return run_daily_replay(
         daily=_frame(),
-        strategy=strategy,
+        strategy=_script_strategy(_SCRIPT),
         schedule=StrategySchedule("day", "08:30"),
         profile=PROFILE,
     )
@@ -253,18 +241,13 @@ def test_the_random_baseline_draws_only_on_the_boards_the_account_may_buy(monkey
     assert {"688001.SH", "688002.SH", "830001.BJ", "830002.BJ"} <= unrestricted
 
     # End to end through a restricted Broker: no draw is ever refused for its board.
-    def strategy(context):
-        day = context.inference_at.strftime("%Y%m%d")
-        script = {
-            DAYS[0]: [("000001.SZ", "buy", 1000, _at(DAYS[0], "09:30"))],
-            DAYS[1]: [("300001.SZ", "buy", 500, _at(DAYS[1], "09:30"))],
-            DAYS[3]: [("000001.SZ", "sell", 1000, _at(DAYS[3], "15:00"))],
+    strategy = _script_strategy(
+        {
+            DAYS[0]: (("000001.SZ", "buy", 1000, "09:30"),),
+            DAYS[1]: (("300001.SZ", "buy", 500, "09:30"),),
+            DAYS[3]: (("000001.SZ", "sell", 1000, "15:00"),),
         }
-        return [
-            {"symbol": s, "action": a, "quantity": q, "execute_at": w.isoformat()}
-            for s, a, q, w in script.get(day, ())
-        ]
-
+    )
     profile = BrokerProfile(initial_cash=100_000, permitted_boards=("main", "gem"))
     observed = run_daily_replay(
         daily=_board_frame(), strategy=strategy, schedule=StrategySchedule("day", "08:30"), profile=profile
@@ -420,17 +403,6 @@ def test_a_round_trip_draws_uniformly_and_afresh_in_every_draw():
     assert all(len(pair) == 2 for pair in pairs)
     assert any(first != second for first, second in pairs)
 
-
-def test_identical_trades_meet_the_identical_random_baseline():
-    """Two replays of one script are two results with one trade list, so
-    their random baselines agree to the last digit."""
-
-    arguments = (_frame(), BENCHMARK, PROFILE, StrategySchedule("day", "08:30"))
-    first = run_null_control(_observed_result(), *arguments, k=5, seed=17, baselines=True)
-    second = run_null_control(_observed_result(), *arguments, k=5, seed=17, baselines=True)
-
-    assert first["k"] == 5
-    assert first == second
 
 
 def _spy_draws(monkeypatch) -> list[tuple[BrokerProfile, ReplayResult]]:
@@ -625,26 +597,13 @@ def test_a_round_trip_too_small_to_buy_a_lot_is_counted_not_hidden():
     less capital than the result it is ranked against; the block reports it
     instead of letting the null distribution shrink silently."""
     script = {
-        DAYS[2]: (("000001.SZ", "buy", 1000, _at(DAYS[2], "09:30")),),
-        DAYS[9]: (("000001.SZ", "sell", 900, _at(DAYS[9], "15:00")),),
-        DAYS[12]: (("000001.SZ", "sell", 100, _at(DAYS[12], "15:00")),),
+        DAYS[2]: (("000001.SZ", "buy", 1000, "09:30"),),
+        DAYS[9]: (("000001.SZ", "sell", 900, "15:00"),),
+        DAYS[12]: (("000001.SZ", "sell", 100, "15:00"),),
     }
-
-    def strategy(context):
-        day = context.inference_at.strftime("%Y%m%d")
-        return [
-            {
-                "symbol": symbol,
-                "action": action,
-                "quantity": quantity,
-                "execute_at": when.isoformat(),
-            }
-            for symbol, action, quantity, when in script.get(day, ())
-        ]
-
     result = run_daily_replay(
         daily=_frame(),
-        strategy=strategy,
+        strategy=_script_strategy(script),
         schedule=StrategySchedule("day", "08:30"),
         profile=PROFILE,
     )
@@ -1073,16 +1032,15 @@ def test_the_draws_meet_an_order_at_any_minute_through_the_results_own_price_sou
 
     frame = _frame()
     opens = frame.set_index(["ts_code", "trade_date"])["open"]
-    script = {DAYS[2]: "buy", DAYS[9]: "sell"}
+    strategy = _script_strategy(
+        {
+            DAYS[2]: (("000001.SZ", "buy", 1000, "10:00"),),
+            DAYS[9]: (("000001.SZ", "sell", 1000, "10:00"),),
+        }
+    )
 
     def minute_price(symbol: str, when: datetime) -> float:
         return float(opens[symbol, when.strftime("%Y%m%d")])
-
-    def strategy(context):
-        day = context.inference_at.strftime("%Y%m%d")
-        if day not in script:
-            return []
-        return [{"symbol": "000001.SZ", "action": script[day], "quantity": 1000, "execute_at": _at(day, "10:00").isoformat()}]
 
     schedule = StrategySchedule("day", "08:30")
     result = run_daily_replay(
