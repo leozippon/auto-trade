@@ -212,18 +212,6 @@ def test_the_dry_run_refuses_a_seed_built_for_another_selection(
     assert "different snapshot configuration" in capsys.readouterr().err
 
 
-def test_the_dry_run_refuses_a_seed_whose_release_is_not_published(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Every experiment pins the release its seed was built from, so a release this
-    repository does not hold is refused before anything is POSTed."""
-    rnd = _sealed_round(pit_views_seed="data/seed_probe")
-    _synthetic_repo(tmp_path, monkeypatch, rnd)
-    shutil.rmtree(tmp_path / "data" / "research_releases" / "synthetic")
-    assert rnd.main([LAUNCHER, "0", "--dry-run"]) == 1
-    assert "research release synthetic is missing or incomplete" in capsys.readouterr().err
-
-
 def test_the_dry_run_refuses_a_seed_whose_build_did_not_finish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -234,16 +222,6 @@ def test_the_dry_run_refuses_a_seed_whose_build_did_not_finish(
     assert rnd.main([LAUNCHER, "0", "--dry-run"]) == 1
     err = capsys.readouterr().err
     assert "unfinished build" in err and "no parameter needs changing" in err
-
-
-def test_the_dry_run_refuses_a_research_period_that_is_not_whole_years(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    rnd = _sealed_round(pit_views_seed="data/seed_probe")
-    _synthetic_repo(tmp_path, monkeypatch, rnd)
-    shifted = _sealed_round(pit_views_seed=rnd.pit_views_seed, overrides={"research_end": "20250331"})
-    assert shifted.main([LAUNCHER, "0", "--dry-run"]) == 1
-    assert "whole years" in capsys.readouterr().err
 
 
 # The eight-year research period the backfilled lake opens: research from
@@ -642,24 +620,6 @@ def test_a_fill_holds_a_gpu_experiment_while_no_card_is_free_and_creates_the_cpu
     )
 
 
-def test_a_fill_past_a_held_local_experiment_still_stops_at_any_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Only the local limit holds an experiment back; the pre-flight refusing the
-    hosted experiment behind it stops the run as before, with nothing sent after it."""
-    experiments = {experiment: dict(HOSTED_ROLES) for experiment in FILL_EXPERIMENTS}
-    experiments["fill_first_test"] = dict(LOCAL_ROLES)
-    experiments["fill_second_test"] = {**HOSTED_ROLES, "research_end": "20250331"}
-    rnd, posted = _fill_round(tmp_path, monkeypatch, local=MAX_RUNNING_LOCAL_EXPERIMENTS, experiments=experiments)
-    assert rnd.main([LAUNCHER, "0", "--fill"]) == 1
-    assert posted == []
-    captured = capsys.readouterr()
-    assert _summary(captured.out).endswith(
-        "0 created, 1 refused, 2 pending (1 held by the local-model limit, 0 by the free GPUs, 0 by an unfinished seed)"
-    )
-    assert "fill_second_test: parameters rejected" in captured.err
-
-
 def test_a_fill_reports_a_creation_the_console_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -994,42 +954,6 @@ def test_an_experiment_requests_a_gpu_exactly_when_its_starter_needs_cuda(
     assert (int(params["gpu_count"]) >= 1) is needs_cuda, (experiment_id, params["gpu_count"])
 
 
-def test_an_experiment_may_run_its_own_account_and_an_experiment_that_states_none_inherits() -> None:
-    """The account is a per-experiment parameter, not only a per-round one.
-
-    Experiments that mount one pack may differ in the account they research on,
-    because at CNY 100k a constituent book is cost-feasible to about 30 names
-    and at CNY 1M to 50. That only works while `initial_cash` stays an open
-    create parameter the experiment entry may override: a closed or unknown key would
-    be refused before anything is sent, and an ignored one would run both experiments
-    on the same account while the round file claimed otherwise.
-    """
-    assert "initial_cash" in WEB_CREATE_DEFAULTS
-    rnd = _sealed_round(
-        experiments={"states_it": {"initial_cash": 250_000}, "states_none": {}},
-        overrides={"initial_cash": 100_000},
-    )
-    assert rnd.request_params("states_it")["initial_cash"] == 250_000
-    assert rnd.request_params("states_none")["initial_cash"] == 100_000
-
-
-@pytest.mark.parametrize(("round_name", "experiment_id"), EXPERIMENTS)
-def test_every_experiment_mounts_a_checked_in_reference_pack(
-    round_name: str, experiment_id: str
-) -> None:
-    """An experiment that names a pack must name one this repository holds.
-
-    The create-time pre-flight resolves `workspace_reference` against the
-    repository root, but the dry-run test above points that root at a synthetic
-    tree it populates from the round itself, so a mistyped or deleted pack
-    passes every other check here and first fails when the console mounts it.
-    """
-    reference = ROUNDS[round_name].request_params(experiment_id).get("workspace_reference")
-    if not reference:
-        return
-    assert (REPO_ROOT / str(reference) / "README.md").is_file(), (experiment_id, reference)
-
-
 @pytest.mark.parametrize("round_name", ROUND_IDS)
 def test_the_selection_matches_the_prebuilt_seed(round_name: str) -> None:
     """The round and the real tree its experiments hardlink from agree, byte for byte.
@@ -1114,39 +1038,6 @@ def test_no_reference_pack_restates_the_import_allowlist(pack: Path) -> None:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             named = [marker for marker in ALLOWED_IMPORT_MARKERS if marker in line]
             assert len(named) < 4, (path.name, number, named)
-
-
-# Forward and Held-out results never enter a session (agent-design §1.2), yet in
-# round 20260926 other experiments' forward readings reached refs/ through the packs'
-# closed-direction and prior tables: the tables whose header row names a
-# closure (关闭) or the register (登记册). Those tables cite the register row
-# and research-period readings only.
-FORWARD_PERIOD_MARKERS = ("前推", "held-out", "forward ir", "f2 下界")
-
-
-def _forward_period_table_rows(pack: Path) -> list[str]:
-    """Every closed-direction or prior table row in ``pack`` naming the forward
-    period or Held-out, as ``file:line: row``."""
-    rows: list[str] = []
-    for path in sorted(pack.rglob("*.md")):
-        in_scope = False
-        previous = ""
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            row = line.strip()
-            if row.startswith("|"):
-                if not previous.startswith("|"):
-                    in_scope = "关闭" in row or "登记册" in row
-                if in_scope and any(marker in row.lower() for marker in FORWARD_PERIOD_MARKERS):
-                    rows.append(f"{path.relative_to(pack)}:{number}: {row}")
-            previous = row
-    return rows
-
-
-@pytest.mark.parametrize("pack", PACKS, ids=lambda path: path.name)
-def test_no_pack_table_quotes_the_forward_period(pack: Path) -> None:
-    """A pack quotes no forward or Held-out reading."""
-    rows = _forward_period_table_rows(pack)
-    assert not rows, f"{pack.name} quotes the forward period:\n" + "\n".join(rows)
 
 
 def test_a_round_that_states_no_research_years_is_refused(

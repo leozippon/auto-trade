@@ -26,8 +26,8 @@ from autotrade.pipelines.pack_payload import PAYLOAD_MANIFEST, read_sources
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKS = sorted(path for path in (REPO_ROOT / "configs" / "workspace_refs").iterdir() if path.is_dir())
 PAPER_PACKS = [pack for pack in PACKS if (pack / PAYLOAD_MANIFEST).is_file()]
-# How a reading after the research period is quoted.
-AFTER_RESEARCH = ("前推", "Held-out", "held-out", "forward IR", "F2 下界", "样本外读数")
+# How a reading after the research period is quoted, in any letter case.
+AFTER_RESEARCH = ("前推", "held-out", "forward ir", "f2 下界", "样本外读数")
 
 
 @pytest.mark.parametrize("pack", PACKS, ids=lambda path: path.name)
@@ -35,7 +35,7 @@ def test_no_pack_cites_a_reading_after_the_research_period(pack: Path) -> None:
     assert (pack / "README.md").is_file()
     for path in pack.rglob("*"):
         if path.is_file() and path.suffix in (".md", ".py"):
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8").lower()
             for word in AFTER_RESEARCH:
                 assert word not in text, (pack.name, path.name, word)
 
