@@ -4,8 +4,8 @@ Every fixture is synthesized in a tempfile repo root under
 ``data/trading/paper/`` exactly as the Paper engine writes it — the book panels
 read a book the real engine ran over synthetic bars. Invariants under test: each
 panel's figures are the ones the book's own code defines, whitelist projection,
-structured degradation (never 500), the environment whitelist, and non-finite
-numbers degrading to null instead of exploding at the serializer.
+structured degradation (never 500), the book whitelist, and non-finite numbers
+degrading to null instead of exploding at the serializer.
 """
 
 from __future__ import annotations
@@ -1019,11 +1019,15 @@ def test_a_stale_snapshot_is_served_and_flagged_against_the_exported_threshold(t
     assert summary["state"] == "stale"
 
 
-def test_a_fresh_snapshot_is_ok(tmp_path: Path):
+def test_a_fresh_snapshot_is_ok_on_the_panel_and_the_status(tmp_path: Path):
     _write_snapshot(tmp_path, age_seconds=1.0)
     payload = trading.snapshot_payload(tmp_path, BOOK)
     assert payload["state"] == "ok"
     assert payload["age_seconds"] < trading.STALE_SNAPSHOT_ALERT_SECONDS
+    status = trading.book_status(tmp_path, BOOK)
+    assert (status["book_id"], status["state"]) == (BOOK, "ok")
+    assert status["generated_at"].endswith("Z")
+    assert status["stale_threshold_seconds"] == trading.STALE_SNAPSHOT_ALERT_SECONDS
 
 
 def test_a_missing_or_unparseable_generated_at_is_unreadable_not_a_crash(tmp_path: Path):
@@ -1147,14 +1151,6 @@ def test_the_status_says_whether_the_session_ahead_has_its_order_sheet(tmp_path:
     assert trading.book_status(tmp_path, "fresh")["today"] == {
         "trade_date": None, "decided_at": None, "ready": False,
     }
-
-
-def test_the_status_and_health_carry_the_status_ladder(tmp_path: Path):
-    _write_snapshot(tmp_path, age_seconds=1.0)
-    status = trading.book_status(tmp_path, BOOK)
-    assert (status["book_id"], status["state"]) == (BOOK, "ok")
-    assert status["generated_at"].endswith("Z")
-    assert status["stale_threshold_seconds"] == trading.STALE_SNAPSHOT_ALERT_SECONDS
 
 
 # ---- the client renders the states the server emits -------------------------
