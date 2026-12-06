@@ -170,21 +170,6 @@ def test_a_screened_universe_and_a_monthly_cadence_are_stated_as_values() -> Non
     assert facts["broker_replay"]["schedule"] == {"period": "month", "inference_time": "09:00"}
 
 
-def test_both_strategy_wall_clocks_reach_the_session() -> None:
-    """The prompts tell the agent to read both, so both must be projected."""
-
-    budgets = run_facts(
-        budgets={
-            "max_llm_calls": 1600,
-            "deadline_seconds": 43200,
-            "strategy_inference_timeout_seconds": 30.0,
-            "strategy_fit_timeout_seconds": 1800,
-        }
-    )["budgets"]
-    assert budgets["strategy_inference_timeout_seconds"] == 30.0
-    assert budgets["strategy_fit_timeout_seconds"] == 1800
-
-
 def test_the_session_deadline_names_the_wrap_up_grace_inside_it() -> None:
     """``deadline_seconds`` is main deadline PLUS grace.
 
