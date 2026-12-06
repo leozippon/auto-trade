@@ -1456,6 +1456,79 @@ def test_a_span_the_host_cannot_replay_ends_the_experiment_environment_blocked(
     assert row["research_outcome"] == "environment_blocked"
 
 
+def test_no_container_mount_reaches_the_experiments_host_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The experiment's ``.host`` directory (the ref map behind every opaque
+    id, the step sidecars, the run markers) is the host's alone: neither the
+    session container nor any strategy container of a validation, forward or
+    Held-out replay binds it or a directory above it. The real worker renders
+    every container's command; only starting the containers is skipped."""
+
+    from unittest.mock import patch
+
+    from autotrade.environment import contract_fingerprint
+    from autotrade.environment.contract_fingerprint import ImageContract
+    from autotrade.environment.executor import (
+        IMPORTED_RUNTIME_FINGERPRINT,
+        DockerStrategyExecutor,
+    )
+    from autotrade.environment.sandbox import DockerSandbox
+    from autotrade.pipelines import research_session
+
+    session_commands: list[list[str]] = []
+    strategy_commands: list[list[str]] = []
+
+    class UnstartedSandbox(DockerSandbox):
+        def start(self) -> str:
+            session_commands.append(self.docker_command())
+            self._started = True
+            return self.container
+
+        def stop(self) -> None:
+            self._started = False
+
+    def unstarted_strategy_container(path, sandbox, **directories):
+        with patch.object(DockerStrategyExecutor, "_start"):
+            container = DockerStrategyExecutor(path, sandbox, **directories)
+        strategy_commands.append(container.docker_command())
+        container.close()
+        return pit_backend.TrustedStrategyExecutor.from_path(
+            path, state_dir=directories["state_dir"], models_dir=directories["models_dir"]
+        )
+
+    monkeypatch.setattr(research_session, "DockerSandbox", UnstartedSandbox)
+    monkeypatch.setattr(pit_backend, "DockerStrategyExecutor", unstarted_strategy_container)
+    monkeypatch.setattr(
+        contract_fingerprint,
+        "read_image_contract",
+        lambda image, **_kwargs: ImageContract(IMPORTED_RUNTIME_FINGERPRINT, ""),
+    )
+    repo, experiment = make_experiment(
+        tmp_path, max_llm_calls=1, execution_mode="sandbox", gpu_count=0
+    )
+    options = load_worker_options(experiment, repo_root=repo)
+    pipeline = worker.build_experiment_pipeline(
+        options,
+        ledger=ExperimentLedger(options.experiment.ledger_path),
+        store=FilesystemArtifactStore(options.experiment_dir / "artifacts" / "strategy"),
+        llm=one_validation_llm(),
+    ).pipeline
+    pipeline.run_research_session()
+    pipeline.run_forward()
+
+    host = (experiment / ".host").resolve()
+    assert (host / "agent-refs.json").is_file()
+    assert len(session_commands) == 1 and strategy_commands
+    for command in (*session_commands, *strategy_commands):
+        assert not {"-v", "--volume"} & set(command)
+        mounts = [command[index + 1] for index, flag in enumerate(command) if flag == "--mount"]
+        assert mounts
+        for mount in mounts:
+            source = Path(re.search(r"(?:^|,)src=([^,]+)", mount).group(1)).resolve()
+            assert not source.is_relative_to(host) and not host.is_relative_to(source), mount
+
+
 def test_a_readme_edit_stops_a_new_session_and_not_one_already_seeded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
