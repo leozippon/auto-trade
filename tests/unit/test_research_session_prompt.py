@@ -39,7 +39,7 @@ FIGURE = re.compile(r"\d+\.\d+|\d\s*%")
 # The row blocks the host builds; a path the contract names under them must
 # exist on a real row, so a renamed field cannot leave the contract pointing
 # at nothing (``raw_readings.last_two_years.return`` did).
-ROW_BLOCKS = ("active", "book", "concentration")
+ROW_BLOCKS = ("active", "book", "concentration", "versus_control")
 
 
 def _contract_texts() -> dict[str, str]:
@@ -68,7 +68,10 @@ def test_the_contract_quotes_no_forward_figure_and_names_only_real_row_fields() 
 
     with tempfile.TemporaryDirectory() as tmp:
         session = _Session(Path(tmp))
-        row = session.validate_one("a", _strategy("1"))
+        session.candidate("a", _strategy("1"))
+        session.candidate("plain", _strategy("2"))
+        # Beside a control leg, so the row carries every block the contract names.
+        row = session.call("a", "plain", controls=("plain",)).value["candidates"][0]
     named = {
         path
         for text in texts.values()

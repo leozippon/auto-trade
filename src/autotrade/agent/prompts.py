@@ -96,9 +96,16 @@ SESSION_BUDGET_ORIENTATION_BULLET = (
     "不必为省时间简化方法，复杂度由研究需要决定。"
 )
 
+# The passage carries two facts a session acted without: the random baseline
+# copies the book's own trades, so the graded series does not show how a
+# strategy trades, and ``versus_control`` against a control leg is the reading
+# that does. Sessions that inferred the first from the baseline's definition
+# closed their execution-clock, volatility-scaling and hysteresis lines as
+# unreadable, and no stored revision ever sent a ``close``, ``intraday`` or
+# limit order.
 SESSION_READINGS_SECTION = """\
 # 读数
-宿主读的是验证记录：各步条目按日拼成的主动序列（策略扣除全部成本后的日收益减去随机选股对照组合的日收益），对市场、规模、价值、低换手四条因子腿做 OLS 后的残差信息比率，门槛是 z(1−α)/√年数，区间越短门槛越高；残差信息比率达到门槛、且同一区间的主动超额（`excess`，主动序列的年化均值）为正，读数才达标（`significant`）；定义见运行事实 `acceptance_rules`。`validate` 与 `test` 报告的统计量、门槛和是否达标都是读数，不是判决。\
+宿主读的是验证记录：各步条目按日拼成的主动序列（策略扣除全部成本后的日收益减去随机选股对照组合的日收益），对市场、规模、价值、低换手四条因子腿做 OLS 后的残差信息比率，门槛是 z(1−α)/√年数，区间越短门槛越高；残差信息比率达到门槛、且同一区间的主动超额（`excess`，主动序列的年化均值）为正，读数才达标（`significant`）；定义见运行事实 `acceptance_rules`。这个对照组合照抄策略自己的成交、只换股票，所以主动序列读的是选股，怎样交易（何时进出、`session` 与限价、仓位与现金）不在其中。怎样交易要读 `versus_control`：候选相对同一批 `validate` 里一条对照腿（`control: true`，同一信号、最简单的交易方式）的读数。`validate` 与 `test` 报告的统计量、门槛和是否达标都是读数，不是判决。\
 """
 
 SESSION_BOUNDARIES_SECTION = """\

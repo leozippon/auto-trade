@@ -1,4 +1,4 @@
-# 验证读数里名字看不出的口径：两种回撤、换手、对照组合与噪声
+# 验证读数里名字看不出的口径：两种回撤、换手、对照组合、对照腿与噪声
 
 `validate` 与 `test` 返回的字段含义在工具描述里，哪条登记条件读哪个字段在运行事实 `acceptance_rules.registration` 里；拿读数比较、外推或预估登记之前，先认清下面几处名字说不出来的口径。
 
@@ -12,13 +12,19 @@
 
 ## 已揭开各步与最近两年
 
-`revealed` 与 `recent` 是什么，见 `validate` 的描述。拿它们和研究年全段比时：`revealed.active.threshold` 是那几步长度的门槛，远高于研究年的；`revealed.book.turnover` 折年时除以那几步的年数。
+`revealed` 与 `recent` 是什么，见 `validate` 的描述。拿它们和研究年全段比时：`revealed.active.threshold` 与 `revealed.versus_control.threshold` 是那几步长度的门槛，远高于研究年的；`revealed.book.turnover` 折年时除以那几步的年数。
 
 ## 主动、账户与对照组合
 
 主动读数赢了对照组合，账户却可能没赢基准：对照组合本身扣费后也会亏（`book.baseline_return`），赢一个亏钱的对照组合不等于账户赚钱。`active.excess` 是主动序列逐日差的年化均值，`book.excess_vs_baseline` 是两条复利收益之差，两者同号居多，但不是同一个数。
 
 `active.market_beta` 为负说明账户持有的名字比随机副本更低 β：指数大涨的年份主动序列落后于对照组合，大跌的年份领先；`active.turnover_beta` 为正说明账户偏向近 20 个交易日平均换手率低的名字（低换手腿是前一交易日这一均值最低三成减最高三成）；残差统计量不算这四条腿能解释的部分，所以账户输给对照组合（`active.excess` 为负）时残差信息比率也可能过门槛，这样的读数不达标（`significant` 为 false）。设了跟踪约束的实验，登记比的是策略自身收益的市场载荷与跟踪误差（`result_ref` 记录里的 `stats.benchmark.market_beta` 与 `stats.benchmark.tracking_error`，见 `acceptance_rules.registration.tracking_mandate`），不是主动序列的。
+
+## 对照腿与 `versus_control`
+
+`versus_control` 读的是候选与对照腿两本账之间的全部差别：对照腿的信号与候选不同时，选股也混在里面。固定的现金比例只进 `versus_control.beta`（低于 1），不留残差，`versus_control.excess` 却随对照腿的盈亏变号（对照腿赚钱的区间为负，亏钱的区间为正）；省下的成本与更好的成交价留在残差里，择时赚到了才留下。候选的成交与对照腿完全相同时两条日收益相等，没有残差可读：块里只有为 0 的 `excess` 与 `unmeasured`。
+
+这个读数只在同一批里算，验证记录与登记都不读它。以后每一批要它，都把对照腿原样再交一次：`same_bytes_as` 会指出它与之前的节点相同，这在对照腿上是预期的，代价是这一批的一个候选位与一场回放，调用仍只计一次。
 
 ## 与策略无关的读数噪声
 
