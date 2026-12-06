@@ -281,20 +281,8 @@ class BatchValidateSpanTest(unittest.TestCase):
 
 class RegistrationTest(unittest.TestCase):
     """``test`` reads the Pipeline's own registration over the session's Steps
-    (its refusal is pinned in test_experiment_validation); here, what registers."""
-
-    def test_a_sub_span_node_does_not_register_and_a_lone_full_span_one_does(self) -> None:
-        with TemporaryDirectory() as tmp:
-            session = _Session(Path(tmp))
-            year = _node_id(session.validate_one("year", _strategy("1"), span="Y2"))
-            registration = session.backtest.registration(year)
-            self.assertFalse(registration["passed"])
-            self.assertIn("registration_needs_full_span_validation", registration["reasons"])
-            # One full-span validation is enough: no count of validations, no
-            # score and no other node's reading stands between it and a test.
-            full = _node_id(session.validate_one("full", _strategy("22")))
-            registration = session.backtest.registration(full)
-            self.assertEqual((registration["passed"], registration["reasons"]), (True, []))
+    (what registers and its refusals are pinned in test_experiment_validation);
+    here, the refusal of a node another session validated."""
 
     def test_another_sessions_node_is_refused_as_candidate_and_as_seed_replicate(self) -> None:
         """``test`` resolves any node id of the tree, another session's
