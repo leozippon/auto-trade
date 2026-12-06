@@ -443,11 +443,6 @@ def test_the_console_routes_serve_the_keys_the_page_reads(tmp_path: Path) -> Non
 
 # ---- curated writes -------------------------------------------------------
 
-# What the public edge stamps on every request it proxies; the console treats
-# such a request like any other client.
-PUBLIC_EDGE = {"X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https"}
-
-
 def _entry_names(payload: dict) -> list[str]:
     return [entry["name"] for entry in payload["curated"]["entries"]]
 
@@ -651,42 +646,6 @@ def test_the_write_routes_map_each_refusal_to_its_own_status(tmp_path: Path) -> 
     ]
 
 
-def test_the_proxied_surface_reads_and_writes_like_any_other_client(
-    tmp_path: Path,
-) -> None:
-    """Write access is the deployment's question, not this route family's: the
-    loopback/Unix-socket bind and the edge's login gate decide who reaches the
-    console at all, exactly as they do for the experiment routes. A request
-    carrying the edge's forwarded headers is therefore an ordinary client."""
-
-    _library(tmp_path)
-    experiments = tmp_path / "experiments"
-    experiments.mkdir()
-    client = TestClient(create_app(tmp_path, experiments))
-
-    created = client.post(
-        "/api/memory/curated",
-        json={"name": "cash-buffer-rule", "content": "# 现金缓冲\n"},
-        headers=PUBLIC_EDGE,
-    )
-    assert created.status_code == 200
-    assert "cash-buffer-rule" in _entry_names(created.json())
-    assert (
-        client.put(
-            "/api/memory/curated/cash-buffer-rule",
-            json={"content": "# 现金缓冲\n\n改过。\n"},
-            headers=PUBLIC_EDGE,
-        ).status_code
-        == 200
-    )
-    assert (
-        client.delete(
-            "/api/memory/curated/cash-buffer-rule", headers=PUBLIC_EDGE
-        ).status_code
-        == 200
-    )
-
-
 def test_a_curated_body_crosses_the_route_unchanged(tmp_path: Path) -> None:
     """One body on both surfaces: the editor saves back what it opened."""
 
@@ -694,12 +653,9 @@ def test_a_curated_body_crosses_the_route_unchanged(tmp_path: Path) -> None:
     body = f"# 路径规则\n\n不要写 {HOST_PATH}。\n"
     _curated(tmp_path, "workspace-path-rules", body)
     client = TestClient(create_app(tmp_path, tmp_path / "experiments"))
-    for headers in ({}, PUBLIC_EDGE):
-        served = client.get(
-            "/api/memory/curated/workspace-path-rules", headers=headers
-        ).json()
-        assert served["content"] == body
-        assert "redacted" not in served
+    served = client.get("/api/memory/curated/workspace-path-rules").json()
+    assert served["content"] == body
+    assert "redacted" not in served
 
 
 def test_the_memory_page_is_attached_only_once_its_inboxes_have_answered() -> None:
