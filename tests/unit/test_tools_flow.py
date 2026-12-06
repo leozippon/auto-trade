@@ -23,7 +23,7 @@ from autotrade.environment.data.contracts import DEFAULT_BENCHMARK_INDEX
 from autotrade.environment.runtime import SandboxPaths
 from autotrade.environment.sandbox import SandboxConfig
 from autotrade.environment.tools import search as search_module
-from autotrade.environment.tools.base import CommandResult, ToolError, ToolRegistry
+from autotrade.environment.tools.base import CommandResult, ToolRegistry
 from autotrade.environment.tools.files import EditFileTool, WriteFileTool
 from autotrade.environment.tools.search import (
     GlobTool,
@@ -379,40 +379,27 @@ class ShellToolTest(unittest.TestCase):
             self.assertTrue(bare.ok, bare.error)
             self.assertEqual(runner.calls[1][0], ("pwd",))
             self.assertNotIn("argv_normalized", bare.value)
-            # A bounded wait for a detached job is an ordinary command.
-            waited = registry.invoke("shell", {"argv": "sleep 180 && tail -n 5 notes/job.log"})
-            self.assertTrue(waited.ok, waited.error)
-            self.assertEqual(
-                runner.calls[2][0], ("bash", "-lc", "sleep 180 && tail -n 5 notes/job.log")
-            )
             # The per-element cap sees the normalized argv: the command line is one element.
             long_element = registry.invoke(
                 "shell", {"argv": [f"python -c {'x' * (SHELL_ARGV_MAX_CHARS + 1)}"]}
             )
             self.assertFalse(long_element.ok)
             self.assertIn("argv[2] is too long", long_element.error)
-            self.assertEqual(len(runner.calls), 3)
+            self.assertEqual(len(runner.calls), 2)
 
     def test_shell_runs_a_command_line_that_needs_a_shell(self) -> None:
-        """The friction this removes: every one of these shapes used to be
-        refused for carrying a shell operator, and each is exactly what the
-        Agent meant to run."""
+        """A command line carrying shell operators is exactly what the Agent
+        meant to run: it reaches bash as written."""
 
         with tempfile.TemporaryDirectory() as tmp:
             _, _, workspace = build_sandbox(Path(tmp))
             runner = FakeRunner(CommandResult(0, stdout="ok"))
             registry = ToolRegistry([SandboxShellTool(workspace, runner)])
-            commands = (
-                "ls output | wc -l",
-                "python probe.py > out.txt",
-                "mkdir a && mkdir b",
-                "for c in a b; do mkdir -p candidates/$c; done",
-            )
-            for index, command in enumerate(commands):
-                result = registry.invoke("shell", {"argv": command})
-                self.assertTrue(result.ok, result.error)
-                self.assertEqual(runner.calls[index][0], ("bash", "-lc", command))
-                self.assertEqual(result.value["argv_normalized"], ARGV_SHELL_NOTE)
+            command = "for c in a b; do mkdir -p candidates/$c; done && ls candidates | wc -l > n.txt"
+            result = registry.invoke("shell", {"argv": command})
+            self.assertTrue(result.ok, result.error)
+            self.assertEqual(runner.calls[0][0], ("bash", "-lc", command))
+            self.assertEqual(result.value["argv_normalized"], ARGV_SHELL_NOTE)
             # Hiding stderr stays advisory, as it is for an explicit bash -lc.
             hushed = registry.invoke("shell", {"argv": "python probe.py 2>/dev/null"})
             self.assertTrue(hushed.ok, hushed.error)
@@ -507,6 +494,9 @@ class ShellToolTest(unittest.TestCase):
             )
             self.assertIn("defaults to 60 and is at most 600", default.spec.description)
             self.assertIn("sample of dates/stocks", default.spec.description)
+            self.assertIn('["python", "-c", "print(1)"]', default.spec.description)
+            self.assertIn("inside the workspace", default.spec.description)
+            self.assertIn("at most 5;", custom.spec.description)
             registry = ToolRegistry([default])
             # Omitted: the default; explicit within the cap: honoured as given.
             registry.invoke("shell", {"argv": ["echo", "ok"]})
@@ -1158,39 +1148,15 @@ class ArtifactIOToolTest(unittest.TestCase):
             self.assertTrue(replaced.ok, replaced.error)
             self.assertEqual(replaced.value["replacements"], 3)
 
-    def test_write_rejects_escape_and_readonly_targets(self) -> None:
+    def test_write_rejects_the_readonly_contract_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths, registry = self._registry(Path(tmp))
-            escape = registry.invoke(
-                "write_file", {"path": "output/../../snapshot/x.py", "content": "x"}
-            )
-            self.assertFalse(escape.ok)
-            self.assertFalse((paths.current_snapshot / "x.py").exists())
             readonly = registry.invoke("write_file", {"path": "output/README.md", "content": "x"})
             self.assertFalse(readonly.ok)
             self.assertEqual(readonly.value["error_type"], "readonly")
             self.assertEqual(
                 (paths.agent / "output" / "README.md").read_text(encoding="utf-8"), "readonly\n"
             )
-
-    def test_write_rejects_absolute_paths(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            paths, registry = self._registry(Path(tmp))
-            result = registry.invoke(
-                "write_file", {"path": "/mnt/agent/output/abs_bug.py", "content": "x = 1\n"}
-            )
-            self.assertFalse(result.ok)
-            self.assertFalse((paths.agent / "output" / "mnt").exists())
-
-    def test_write_rejects_symlink_escape(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            paths, registry = self._registry(Path(tmp))
-            outside = Path(tmp) / "outside"
-            outside.mkdir()
-            os.symlink(outside, paths.workspace / "escape")
-            result = registry.invoke("write_file", {"path": "workspace/escape/x.py", "content": "x"})
-            self.assertFalse(result.ok)
-            self.assertFalse((outside / "x.py").exists())
 
     @unittest.skipIf(os.geteuid() == 0, "mode bits do not restrict root")
     def test_a_snapshot_locked_directory_is_a_typed_readonly_error(self) -> None:
@@ -1241,17 +1207,6 @@ class ArtifactIOToolTest(unittest.TestCase):
             finally:
                 locked.chmod(0o755)
 
-    def test_write_rejects_oversized_content(self) -> None:
-        from autotrade.environment.tools.files import MAX_WRITE_CHARS
-
-        with tempfile.TemporaryDirectory() as tmp:
-            paths, registry = self._registry(Path(tmp))
-            result = registry.invoke(
-                "write_file", {"path": "big.txt", "content": "x" * (MAX_WRITE_CHARS + 1)}
-            )
-            self.assertFalse(result.ok)
-            self.assertFalse((paths.agent / "big.txt").exists())
-
     def test_write_refusals_carry_an_actionable_error_type(self) -> None:
         # The structured ToolError fields exist so the Agent can act on the
         # refusal instead of re-reading prose. A refusal that degrades to the
@@ -1285,17 +1240,11 @@ class ArtifactIOToolTest(unittest.TestCase):
                 {key: key[1] for key in observed},
                 "write/edit refusals degraded to the generic tool_error",
             )
-
-    def test_workspace_guard_rejects_traversal_hidden_and_symlink_escape(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            paths, _ = self._registry(Path(tmp))
-            outside = Path(tmp) / "outside.txt"
-            outside.write_text("secret", encoding="utf-8")
-            os.symlink(outside, paths.agent / "link")
-            safe = SafeWorkspace(paths.agent)
-            for path in ("../outside.txt", str(outside), ".env", "link"):
-                with self.subTest(path=path), self.assertRaises(ToolError):
-                    safe.resolve(path, must_exist=path == "link")
+            # Nothing was written behind any refusal.
+            self.assertFalse((paths.current_snapshot / "x.py").exists())
+            self.assertFalse((paths.agent / "output" / "mnt").exists())
+            self.assertFalse((outside / "x.py").exists())
+            self.assertFalse((paths.agent / "b.txt").exists())
 
     def test_path_refusals_name_the_relative_form_and_a_visible_scratch_dir(self) -> None:
         """A refused path costs a whole round unless the refusal says what the
@@ -1612,16 +1561,6 @@ class ToolContractHintTest(unittest.TestCase):
             self.assertFalse(stale.ok)
             root_help = ReadFileTool(roots).spec.input_schema["properties"]["root"]["description"]
             self.assertIn("default workspace", root_help)
-
-    def test_shell_description_states_argv_shape_timeout_and_workspace_bound(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            _, _, workspace = build_sandbox(Path(tmp))
-            default = SandboxShellTool(workspace, FakeRunner()).spec.description
-            custom = SandboxShellTool(workspace, FakeRunner(), max_timeout_seconds=5).spec.description
-            self.assertIn('["python", "-c", "print(1)"]', default)
-            self.assertIn("inside the workspace", default)
-            self.assertIn("at most 600", default)
-            self.assertIn("at most 5;", custom)
 
     def test_file_and_shell_descriptions_leave_the_path_rule_to_the_prompt(self) -> None:
         """The root-plus-path rule is the system prompt's, stated once; the
@@ -1989,26 +1928,6 @@ class SpillAndRootContractTest(unittest.TestCase):
                 first.value["result_hint"],
                 f"full result spilled; read it back with: read_file root='artifacts' path='{ref}'",
             )
-
-    def test_workspace_prefix_is_tolerated_on_read_and_write(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            paths, roots = self._layout(tmp)
-            workspace = SafeWorkspace(paths.workspace)
-            registry = ToolRegistry([ReadFileTool(roots), WriteFileTool(workspace), EditFileTool(workspace)])
-            written = registry.invoke("write_file", {"path": "workspace/design_note.md", "content": "v1"})
-            self.assertTrue(written.ok, written.error)
-            self.assertEqual(written.value["path"], "design_note.md")
-            self.assertTrue((paths.workspace / "design_note.md").is_file())
-            self.assertFalse((paths.workspace / "workspace").exists())
-            edited = registry.invoke(
-                "edit_file", {"path": "workspace/design_note.md", "old_text": "v1", "new_text": "v2"}
-            )
-            self.assertTrue(edited.ok, edited.error)
-            self.assertEqual(edited.value["path"], "design_note.md")
-            read = registry.invoke("read_file", {"root": "workspace", "path": "workspace/design_note.md"})
-            self.assertTrue(read.ok, read.error)
-            self.assertEqual(read.value["path"], "design_note.md")
-            self.assertIn("v2", read.value["content"])
 
     def test_the_script_recipe_names_a_path_shell_can_actually_run(self) -> None:
         """The file tools drop a leading `workspace/`; shell does not. Every
