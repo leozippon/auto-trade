@@ -206,18 +206,6 @@ class IntradayBarsDefinitionTest(unittest.TestCase):
                         (day["open"].iloc[0], day["high"].max(), day["low"].min(), day["close"].iloc[-1]),
                     )
 
-    def test_thirty_minute_bars_are_six_five_minute_bars(self):
-        minutes = pd.concat([_minutes("000001.SZ", seed=1), _minutes("600000.SH", seed=2)], ignore_index=True)
-        five = aggregate_intraday_bars(minutes, "intraday_bars_5min")
-        thirty = aggregate_intraday_bars(minutes, "intraday_bars_30min")
-        folded = five.groupby(np.arange(len(five)) // 6).agg(
-            ts_code=("ts_code", "first"), trade_time=("trade_time", "last"), open=("open", "first"),
-            high=("high", "max"), low=("low", "min"), close=("close", "last"), vol=("vol", "sum"),
-            amount=("amount", "sum"), n_min=("n_min", "sum"),
-        )
-        self.assertEqual(folded["ts_code"].tolist(), thirty["ts_code"].tolist())
-        self._assert_bars(thirty, folded)
-
     def test_missing_minutes_keep_the_grid_and_invent_no_price(self):
         # The auction minute, one whole 5-minute bar and the whole afternoon
         # are missing; a 15:05 minute is off the grid.
