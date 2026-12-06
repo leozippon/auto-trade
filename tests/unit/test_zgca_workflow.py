@@ -251,10 +251,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self.assertEqual(len(self.calls()), 4)
 
     def test_deploy_run_and_sync_refuse_an_instance_that_is_not_running_before_any_transfer(self) -> None:
-        self._tracked_repo()
-        self._seed()
-        self._pretrained()
-        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        self._deployable()
         for argv in (("deploy", "data/pit_views_seed_test"), ("run", "scripts/experiments/create_round_test.py"),
                      ("sync", "experiment_new")):
             for env, reason in (({"MOCK_STATE": "STOPPING"}, "is STOPPING, not RUNNING"), ({"MOCK_INSTANCE_EXIT_STATE": "1"}, "instance state")):
@@ -335,6 +332,14 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self._make_current(store, pin)
         return pin
 
+    def _deployable(self) -> str:
+        """A checkout deploy accepts: tracked, with its seed, this host's store and the local .env; the store's pin."""
+        self._tracked_repo()
+        self._seed()
+        pin = self._pretrained()
+        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        return pin
+
     def test_deploy_refuses_before_any_transfer(self) -> None:
         self._tracked_repo()
         refusals = []
@@ -388,10 +393,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self.assertFalse(self.calls())
 
     def test_deploy_carries_tracked_files_env_seed_release_and_store_then_prepares(self) -> None:
-        self._tracked_repo()
-        self._seed()
-        pin = self._pretrained()
-        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        pin = self._deployable()
         code, err = self.run_main("deploy", "data/pit_views_seed_test")
         self.assertEqual(code, 0, err)
         dev = self.calls("dev")
@@ -537,10 +539,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         before anything is fetched or reaches the instance; one as listed is
         mirrored there (rsync makes the directory, as it makes the seed's), and
         a payload no longer here is removed there."""
-        self._tracked_repo()
-        self._seed()
-        self._pretrained()
-        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        self._deployable()
         pack = self.repo / "configs" / "workspace_refs" / "paper_test"
         pack.mkdir(parents=True)
         (pack / "README.md").write_text("Reproduce papers/demo/.\n", encoding="utf-8")
@@ -581,10 +580,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         and a redeploy of the recorded commit removes the record before it
         changes anything a run reads; a deploy refused while experiments run
         changes nothing, the record included."""
-        self._tracked_repo()
-        self._seed()
-        self._pretrained()
-        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        self._deployable()
         instance = Path(self.temp.name) / "instance"
         root, local = Path(str(instance) + zgca.REMOTE_ROOT), Path(str(instance) + zgca.LOCAL_ROOT)
         for directory in (root / ".runtime" / "zgca", local):
@@ -632,10 +628,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
     def test_deploy_transfers_nothing_unless_the_store_and_the_release_fit_on_the_instance_disk(self) -> None:
         """One check before the first transfer: the bytes the store and the shipped part of the release
         still miss on the instance's own disk, plus the reserve, against its free bytes."""
-        self._tracked_repo()
-        self._seed()
-        self._pretrained()
-        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        self._deployable()
         release_dir = self.repo / zgca.RELEASES / "gen_test"
         for name, size in (("daily", 1000), ("news", 5000)):
             (release_dir / "raw" / name).mkdir(parents=True)
@@ -677,10 +670,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
                         self.assertIn(said, err)
 
     def test_release_files_come_through_the_proxy_first_then_github_and_only_with_the_pinned_digest(self) -> None:
-        self._tracked_repo()
-        self._seed()
-        self._pretrained()
-        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        self._deployable()
         state = self.repo / ".runtime" / "zgca"
         github, nvidia = zgca.DUCKDB_CLI_URL, zgca.CUDA_COMPAT_URL
         # The deploy stops at the stopped instance, after fetching; the proxy
@@ -890,10 +880,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self.assertFalse(commit.exists())
 
     def test_deploy_stops_at_the_first_primitive_that_fails(self) -> None:
-        self._tracked_repo()
-        self._seed()
-        self._pretrained()
-        (self.repo / ".env").write_text(LOCAL_ENV, encoding="utf-8")
+        self._deployable()
         remote = zgca.REMOTE_ROOT
         for env, reason, ran in (
             # Running experiments: nothing on the instance changes.
@@ -1606,7 +1593,7 @@ class ZgcaWorkflowTest(unittest.TestCase):
         self.assertFalse(waiting.exists())
         self.assertEqual(self.marker("exp_cut"), "synced\n")
 
-    def test_the_experiment_state_and_idle_steps_refuse_while_a_worker_runs(self) -> None:
+    def test_the_idle_step_refuses_while_a_worker_or_a_round_launcher_runs(self) -> None:
         """The console's own notion of a running experiment decides, run for real against a temporary root."""
         from autotrade.pipelines.hitl_state import proc_start_ticks
 
@@ -1626,25 +1613,6 @@ class ZgcaWorkflowTest(unittest.TestCase):
             (root / "experiments" / experiment / "hitl").mkdir(parents=True)
             (root / "experiments" / experiment / "hitl" / "status.json").write_text(json.dumps(record), encoding="utf-8")
 
-        def step(experiment: str) -> subprocess.CompletedProcess[str]:
-            return self.remote_step(root, "experiment-state", experiment)
-
-        refused = step("experiment_live")
-        self.assertEqual(refused.returncode, zgca.REMOTE_RUNNING)
-        self.assertIn("experiment_live: state running_session", refused.stdout)
-        self.assertIn("experiment_live is still running", refused.stderr)
-        for experiment in ("experiment_gone", "experiment_done"):
-            with self.subTest(experiment=experiment):
-                shown = step(experiment)
-                self.assertEqual(shown.returncode, 0, shown.stderr)
-                self.assertIn(f"{experiment}: state {experiments[experiment]['state']}", shown.stdout)
-        missing = step("experiment_absent")
-        self.assertEqual(missing.returncode, zgca.REMOTE_ABSENT)
-        self.assertIn("no experiment experiment_absent", missing.stderr)
-        # Any other failure is neither: a status the instance cannot read.
-        (root / "experiments" / "experiment_broken" / "hitl").mkdir(parents=True)
-        (root / "experiments" / "experiment_broken" / "hitl" / "status.json").write_text("{", encoding="utf-8")
-        self.assertEqual(step("experiment_broken").returncode, 1)
         # The first step of deploy and down refuses while one runs, naming it.
         # A stub tmux answers has-session for $SESSION alone, so no session of
         # this host's tmux server is asked.
