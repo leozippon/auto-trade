@@ -1,0 +1,74 @@
+[
+  {
+    "slug": "deep-momentum-networks",
+    "title": "Enhancing Time Series Momentum Strategies Using Deep Neural Networks",
+    "venue": "Journal of Financial Data Science, Fall 2019",
+    "paper_url": "https://arxiv.org/pdf/1904.04912v3",
+    "repo": null,
+    "commit": null,
+    "licence": "LicenseRef-arXiv-nonexclusive-distrib-1.0",
+    "data_end": "2015-12-31",
+    "strip": []
+  },
+  {
+    "slug": "no-transaction-band",
+    "title": "No-Transaction Band Network: A Neural Network Architecture for Efficient Deep Hedging",
+    "venue": "Journal of Financial Data Science 5(2), 2023",
+    "paper_url": "https://arxiv.org/pdf/2103.01775v1",
+    "arxiv": "2103.01775v1",
+    "repo": "https://github.com/pfnet-research/NoTransactionBandNetwork",
+    "commit": "c061a1a673a82d63278ba6a3a4bf869a615a6c48",
+    "licence": "MIT",
+    "data_end": null,
+    "strip": [
+      "fig"
+    ]
+  },
+  {
+    "slug": "garleanu-pedersen",
+    "title": "Dynamic Trading with Predictable Returns and Transaction Costs",
+    "venue": "Journal of Finance 68(6), 2013 (NBER Working Paper 15205, 2009)",
+    "paper_url": "https://www.nber.org/system/files/working_papers/w15205/w15205.pdf",
+    "repo": null,
+    "commit": null,
+    "licence": "none stated",
+    "data_end": "2010-12-31",
+    "strip": []
+  },
+  {
+    "slug": "markowitz-at-seventy",
+    "title": "Markowitz Portfolio Construction at Seventy",
+    "venue": "Journal of Portfolio Management 50(8), 2024",
+    "paper_url": "https://arxiv.org/pdf/2401.05080v1",
+    "arxiv": "2401.05080v1",
+    "repo": "https://github.com/cvxgrp/markowitz-reference",
+    "commit": "db09a5c9e36c5002e616517f1884a22756c2db20",
+    "licence": "Apache-2.0",
+    "data_end": "2023-09-22",
+    "strip": [
+      ".github",
+      "data",
+      "experiments/tuning_results"
+    ]
+  },
+  {
+    "slug": "qlib",
+    "title": "Qlib: An AI-oriented Quantitative Investment Platform",
+    "venue": "arXiv 2020 (preprint)",
+    "paper_url": "https://arxiv.org/pdf/2009.11189v1",
+    "repo": "https://github.com/microsoft/qlib",
+    "commit": "54355232463878d2eebb91fe0ee5fa7fa1f5976c",
+    "licence": "MIT",
+    "data_end": null,
+    "strip": [
+      ".*",
+      "[A-KM-Z]*",
+      "[a-pr-z]*",
+      "qlib/[!cs]*",
+      "qlib/cli",
+      "qlib/config.py",
+      "qlib/constant.py",
+      "qlib/contrib/[!s]*"
+    ]
+  }
+]
