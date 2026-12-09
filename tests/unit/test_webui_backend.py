@@ -162,13 +162,14 @@ def test_local_webui_health_schema_and_brand(tmp_path: Path):
         "compact_max_calls",
     ]
     assert fields["model"]["choices"] == list(MODEL_CHOICES)
-    # The whole catalogue: the local Qwen and the relay's gpt-6 ids and
-    # DeepSeek-V4.1-Flash.
+    # The whole catalogue: the local Qwen and the relay's gpt-6 ids,
+    # DeepSeek-V4.1-Flash and kimi-k3.1-pro.
     assert MODEL_CHOICES == (
         "qwen-3.8-27b-fp8",
         "gpt-6-astra",
         "gpt-6.1-sol",
         "DeepSeek-V4.1-Flash",
+        "kimi-k3.1-pro",
     )
     # The main conversation defaults to the relay's gpt-6-astra, the
     # sub-agents and compaction to its DeepSeek-V4.1-Flash.

@@ -267,6 +267,7 @@ def test_catalog_registers_every_relay_id_with_its_dialect_and_window():
         MODEL,
         "gpt-6.1-sol",
         RELAY_DEEPSEEK_MODEL,
+        "kimi-k3.1-pro",
     )
     # The sourced limits and the relay's list prices (see the module's
     # profile comment): the window a derived compaction threshold relies on
@@ -274,7 +275,10 @@ def test_catalog_registers_every_relay_id_with_its_dialect_and_window():
     limits_and_prices = {
         "gpt-6.1-sol": (1_000_000, 128_000, TokenPrices(2.0, 0.1, 10.0, 2.5, GPT_LONG_CONTEXT_TIER)),
         RELAY_DEEPSEEK_MODEL: (1_000_000, 384_000, TokenPrices(0.2975, 0.0059, 1.1901, 0.2975)),
+        "kimi-k3.1-pro": (1_000_000, 131_072, TokenPrices(1.9382, 0.1938, 10.1387, 1.9382)),
     }
+    # Kimi speaks DeepSeek's chat contract (thinking switch, low/high/max).
+    assert model_profile("kimi-k3.1-pro").request_dialect == "deepseek"
     for model, expected in limits_and_prices.items():
         profile = model_profile(model)
         assert (profile.context_window_tokens, profile.max_output_tokens, profile.prices) == expected
