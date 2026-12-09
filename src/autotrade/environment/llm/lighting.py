@@ -1,9 +1,9 @@
 """LightingTheWord (New API relay) gateway.
 
 The relay serves its gpt-6 family over ``/v1/responses`` — that family refuses
-function tools on Chat Completions — and DeepSeek-V4.1-Flash over
-``/v1/chat/completions``, with a primary credential and an alternate one: an
-experiment's ``llm_key`` chooses which its calls start on, and the other is
+function tools on Chat Completions — and DeepSeek-V4.1-Flash and kimi-k3.1-pro
+over ``/v1/chat/completions``, with a primary credential and an alternate one:
+an experiment's ``llm_key`` chooses which its calls start on, and the other is
 the fallback.
 """
 
@@ -59,26 +59,37 @@ DEEPSEEK_FLASH_MODEL = "DeepSeek-V4.1-Flash"
 #   output for deepseek-flash
 #   (https://api-docs.deepseek.com/zh-cn/quick_start/pricing, read
 #   2026-11-07); the decimal reading is the safe one.
+# - kimi-k3.1-pro: Moonshot lists a 1M window shared by prompt and output and
+#   a max_completion_tokens of 131,072 by default, settable to 1,048,576
+#   (https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart, read
+#   2026-12-09); the relay's upstream refuses a prompt above 1,048,576 tokens
+#   (probed 2026-12-09). The window is the decimal reading; the ceiling is
+#   the host's choice, Moonshot's default, since the model's own maximum
+#   would leave no window for a prompt.
 # Prices are USD per million uncached prompt / cached prompt / completion /
 # cache-write tokens from the relay's public
 # ``GET https://lightingtheword.com/api/pricing``: as of 2026-10-14, with
-# gpt-6-astra's cache write as of 2026-10-26 and the other ids' as of
-# 2026-11-07. A dated snapshot refreshed by hand by comparing the prices
-# themselves: ``pricing_version`` does not track price edits (a42d372c
-# throughout, while DeepSeek-V4.1-Flash moved from 0.2957 / 1.1829 to
-# 0.2975 / 1.1901 by 2026-11-07).
+# gpt-6-astra's cache write as of 2026-10-26, kimi-k3.1-pro's prices as of
+# 2026-12-09 and the other ids' as of 2026-11-07. A dated snapshot refreshed
+# by hand by comparing the prices themselves: ``pricing_version`` does not
+# track price edits (a42d372c throughout, while DeepSeek-V4.1-Flash moved
+# from 0.2957 / 1.1829 to 0.2975 / 1.1901 by 2026-11-07).
 # The gpt-6 ids bill a request by its length: the short-context tier listed
 # here up to 272,000 prompt tokens, a longer request whole at the
 # long-context tier (GPT_LONG_CONTEXT_TIER), which the spend cap charges too.
-# DeepSeek-V4.1-Flash bills one tier at any length and is listed at its
-# weekday-peak rate (off-peak bills half).
+# DeepSeek-V4.1-Flash and kimi-k3.1-pro bill one tier at any length; Flash
+# is listed at its weekday-peak rate (off-peak bills half).
 # Cache writes: the gpt-6 ids' at the relay's own (1.25 times the uncached
-# prompt); DeepSeek-V4.1-Flash reports none, so its write price stays at the
-# uncached prompt.
+# prompt); the two chat ids report none, and the relay bills kimi-k3.1-pro's
+# at its uncached prompt price, so both write prices stay at the uncached
+# prompt.
 # Prompt caching (relay audit 2026-11-07, ~7k-token prompts, each with an
 # identical repeat and a shared-prefix call): the gpt-6 ids read 98-100% of
 # the prompt from cache on every repeat, DeepSeek-V4.1-Flash 87-98% with an
-# occasional cold miss (the relay spreads it over two upstreams).
+# occasional cold miss (the relay spreads it over two upstreams). On
+# 2026-12-09 (21k- to 55k-token prompts, fifteen calls after a first)
+# kimi-k3.1-pro read 98.6-99.9% of the prompt from cache on twelve and
+# nothing on three.
 # The relay's ``billing_expr`` for its gpt-6 ids: ``len <= 272000`` bills the
 # short-context tier, a longer prompt bills the whole request at twice every
 # prompt price (uncached, cached and cache write) and 1.5 times the
@@ -107,6 +118,15 @@ MODEL_PROFILES: tuple[tuple[str, str, int, int, TokenPrices], ...] = (
         1_000_000,
         384_000,
         TokenPrices(0.2975, 0.0059, 1.1901, 0.2975),
+    ),
+    # Kimi's chat contract is DeepSeek's: the same thinking switch, the same
+    # low/high/max effort tiers, and reasoning_content returned and sent back.
+    (
+        "kimi-k3.1-pro",
+        DEEPSEEK_DIALECT,
+        1_000_000,
+        131_072,
+        TokenPrices(1.9382, 0.1938, 10.1387, 1.9382),
     ),
 )
 MODEL_CHOICES = tuple(profile[0] for profile in MODEL_PROFILES)
@@ -140,7 +160,7 @@ def is_credential_failure(error: LLMProxyError) -> bool:
 class LightingProxy(OpenAICompatibleProxy):
     """The relay's own dialect and credential fallback.
 
-    Its DeepSeek id uses the shared Chat Completions dialect; only the gpt-6
+    Its chat ids use the shared Chat Completions dialect; only the gpt-6
     family replaces the request payload and the response parser with the
     responses contract.
     """
