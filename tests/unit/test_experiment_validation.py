@@ -43,7 +43,9 @@ from autotrade.pipelines.verdict import versus_control
 from tests.unit.support.pipeline_fixture import CannedBackend
 from tests.unit.support.validate_session_fixture import _Session, _strategy
 
-DATE = re.compile(r"(?<![\d.])(20\d{6})(?!\d)")
+DATE = re.compile(
+    r"(?<![0-9a-fA-F.])(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?![0-9a-fA-F])"
+)
 
 
 def _seeded(seed: int) -> str:
