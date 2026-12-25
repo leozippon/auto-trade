@@ -41,7 +41,9 @@ not wholly before the replay.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from collections.abc import Callable, Collection, Mapping, Sequence
+from datetime import datetime, time
 from pathlib import Path
 
 import numpy as np
@@ -49,8 +51,8 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from autotrade.common.records import write_json_atomic
-from autotrade.common.time import utc_now
-from autotrade.environment.broker_core import board_of
+from autotrade.common.time import CN_TZ, utc_now
+from autotrade.environment.broker_core import BOARDS, board_of
 from autotrade.environment.data.contracts import benchmark_index_label
 
 from .market import date_text
@@ -221,6 +223,388 @@ def slot_membership(
         )
         for date, group in frame.groupby("trade_date"):
             result[date_text(date)] = frozenset(group["con_code"].astype(str))
+    return result
+
+
+def slot_constituent_weights(
+    slots: Sequence[Path], *, benchmark_index: str
+) -> dict[str, dict[str, float]] | None:
+    """Benchmark constituent weights by cross-section date over ``slots``,
+    falling back to equal weights (``1.0``) when ``index_weight`` carries no
+    positive numeric ``weight`` column. Returns ``None`` when ``index_weight``
+    is not mounted on any slot."""
+
+    required = ["dataset", "index_code", "trade_date", "con_code"]
+    result: dict[str, dict[str, float]] | None = None
+    for slot in slots:
+        path = Path(slot) / "macro.parquet"
+        if not path.is_file():
+            continue
+        names = set(pq.read_schema(path).names)
+        if not set(required).issubset(names):
+            continue
+        result = {} if result is None else result
+        has_weight = "weight" in names
+        columns = [*required, "weight"] if has_weight else list(required)
+        frame = pd.read_parquet(
+            path,
+            columns=columns,
+            filters=[
+                ("dataset", "==", "index_weight"),
+                ("index_code", "==", benchmark_index),
+            ],
+        )
+        for date, group in frame.groupby("trade_date"):
+            codes = group["con_code"].astype(str).tolist()
+            if has_weight:
+                raw_w = pd.to_numeric(group["weight"], errors="coerce").to_numpy(dtype=float)
+                valid_w = np.isfinite(raw_w) & (raw_w > 0)
+                weights = (
+                    {code: float(w) for code, w, ok in zip(codes, raw_w, valid_w) if ok}
+                    if valid_w.any()
+                    else {code: 1.0 for code in codes}
+                )
+            else:
+                weights = {code: 1.0 for code in codes}
+            if weights:
+                result[date_text(date)] = weights
+    return result
+
+
+def _daily_return_series(frame: pd.DataFrame) -> np.ndarray | None:
+    """Decimal daily returns of ``frame`` rows: ``pct_chg`` when present,
+    otherwise ``close / pre_close - 1``."""
+
+    if "pct_chg" in frame.columns:
+        return pd.to_numeric(frame["pct_chg"], errors="coerce").to_numpy(dtype=float)
+    if {"close", "pre_close"}.issubset(frame.columns):
+        close = pd.to_numeric(frame["close"], errors="coerce").to_numpy(dtype=float)
+        pre_close = pd.to_numeric(frame["pre_close"], errors="coerce").to_numpy(dtype=float)
+        valid = np.isfinite(close) & (close > 0) & np.isfinite(pre_close) & (pre_close > 0)
+        out = np.full(len(frame), np.nan, dtype=float)
+        out[valid] = close[valid] / pre_close[valid] - 1.0
+        return out
+    return None
+
+
+def _board_benchmark_daily(
+    replay_daily: pd.DataFrame,
+    strategy_dates: Sequence[str],
+    benchmark: Mapping[str, float],
+    constituent_weights: Mapping[str, Mapping[str, float]] | None,
+    permitted_boards: Collection[str] | None,
+) -> dict[str, float]:
+    """Board-eligible benchmark index daily returns when ``permitted_boards``
+    excludes boards (e.g. ``star``/``bj``) and ``index_weight`` is mounted.
+
+    Uses strictly prior-day PIT constituent cross-sections (``section_date < date``),
+    renormalizing constituent weights across permitted-board members. On days
+    where the PIT cross-section holds no excluded-board constituents, uses the
+    official benchmark return directly."""
+
+    if (
+        permitted_boards is None
+        or set(permitted_boards) >= set(BOARDS)
+        or not constituent_weights
+    ):
+        return {}
+    symbol_col = _symbol_column(replay_daily)
+    returns_arr = _daily_return_series(replay_daily)
+    if symbol_col not in replay_daily.columns or "trade_date" not in replay_daily.columns or returns_arr is None:
+        return {}
+
+    permitted = set(permitted_boards)
+    section_dates = sorted(constituent_weights)
+    raw_dates = replay_daily["trade_date"]
+    d_map = {val: date_text(val) for val in raw_dates.unique()}
+    norm_dates = raw_dates.map(d_map).to_numpy()
+    norm_syms = replay_daily[symbol_col].astype(str).str.strip().to_numpy()
+    by_day: dict[str, dict[str, float]] = {}
+    wanted = set(strategy_dates)
+    for day, sym, ret in zip(norm_dates, norm_syms, returns_arr):
+        if day in wanted and math.isfinite(float(ret)):
+            by_day.setdefault(str(day), {})[str(sym)] = float(ret)
+
+    result: dict[str, float] = {}
+    for day in strategy_dates:
+        pos = bisect_left(section_dates, day)
+        if pos == 0:
+            if day in benchmark:
+                result[day] = float(benchmark[day])
+            continue
+        weights = constituent_weights[section_dates[pos - 1]]
+        has_excluded = any(board_of(code) not in permitted for code in weights)
+        if not has_excluded:
+            if day in benchmark:
+                result[day] = float(benchmark[day])
+            continue
+        day_rets = by_day.get(day, {})
+        w_sum = 0.0
+        wr_sum = 0.0
+        has_permitted_member = False
+        for code, w in weights.items():
+            if board_of(code) not in permitted:
+                continue
+            has_permitted_member = True
+            r = day_rets.get(code)
+            if r is not None:
+                w_sum += w
+                wr_sum += w * r
+        if w_sum > 0:
+            result[day] = wr_sum / w_sum
+        elif not has_permitted_member:
+            result[day] = 0.0
+        elif day in benchmark:
+            result[day] = float(benchmark[day])
+    return result
+
+
+def _monotone_book_to_price(pb: np.ndarray) -> np.ndarray:
+    """Monotone book-to-price rank score: ``1 / pb`` where ``pb > 0``, and
+    ``-1 + 1 / (1 - pb)`` in ``(-1, 0]`` where ``pb <= 0`` so negative-book
+    stocks remain sortable in the lowest-value bucket."""
+
+    out = np.full(pb.shape, np.nan, dtype=float)
+    finite = np.isfinite(pb)
+    pos = finite & (pb > 0)
+    non_pos = finite & (pb <= 0)
+    out[pos] = 1.0 / pb[pos]
+    out[non_pos] = -1.0 + 1.0 / (1.0 - pb[non_pos])
+    return out
+
+
+def _dgtw_benchmark_daily(
+    replay_daily: pd.DataFrame,
+    warmup: pd.DataFrame | None,
+    curve: Sequence[Mapping[str, object]],
+    executions: Sequence[Mapping[str, object]],
+    permitted_boards: Collection[str] | None,
+) -> dict[str, float]:
+    """Long-Only Characteristic-Matched Benchmark (DGTW) daily returns.
+
+    Forms nested conditional equal-weight cells (``size x book-to-price x 20d turnover``)
+    across ``permitted_boards`` using strictly prior-day PIT characteristics, and
+    matches each day's effective long-only book holdings at pre-return reference
+    weights over previous-close equity (cash earning ``0.0``)."""
+
+    if permitted_boards is None or not curve:
+        return {}
+    if not any(isinstance(row.get("positions"), Mapping) for row in curve):
+        return {}
+    symbol_col = _symbol_column(replay_daily)
+    required = {symbol_col, "trade_date", "circ_mv", "pb", "turnover_rate"}
+    if not required.issubset(replay_daily.columns) or _daily_return_series(replay_daily) is None:
+        return {}
+
+    first = min(date_text(val) for val in replay_daily["trade_date"].unique())
+    frame = replay_daily
+    if warmup is not None and not warmup.empty:
+        frame = pd.concat([warmup, replay_daily], ignore_index=True)
+    codes = frame[symbol_col].astype(str).str.strip()
+    boards = codes.map({code: board_of(code) for code in codes.unique()})
+    frame = frame[boards.isin(set(permitted_boards)).to_numpy()].copy()
+    if frame.empty:
+        return {}
+
+    returns_arr = _daily_return_series(frame)
+    if returns_arr is None:
+        return {}
+    raw_dates = frame["trade_date"]
+    d_map = {val: date_text(val) for val in raw_dates.unique()}
+    norm_dates = raw_dates.map(d_map)
+    norm_syms = frame[symbol_col].astype(str).str.strip()
+
+    d_codes, d_uniques = pd.factorize(norm_dates, sort=True)
+    s_codes, s_uniques = pd.factorize(norm_syms, sort=True)
+    t_len, n_len = len(d_uniques), len(s_uniques)
+    if t_len == 0 or n_len == 0:
+        return {}
+
+    dates_list = [str(d) for d in d_uniques.tolist()]
+    date_to_t = {d: i for i, d in enumerate(dates_list)}
+    sym_to_s = {str(s): i for i, s in enumerate(s_uniques.tolist())}
+
+    ret_mat = np.full((t_len, n_len), np.nan, dtype=float)
+    ret_mat[d_codes, s_codes] = returns_arr
+
+    close_mat = np.full((t_len, n_len), np.nan, dtype=float)
+    if "close" in frame.columns:
+        c_raw = pd.to_numeric(frame["close"], errors="coerce").to_numpy(dtype=float)
+        close_mat[d_codes, s_codes] = np.where(np.isfinite(c_raw) & (c_raw > 0), c_raw, np.nan)
+    ffill_close = pd.DataFrame(close_mat).ffill().to_numpy(dtype=float)
+
+    pre_mat = np.full((t_len, n_len), np.nan, dtype=float)
+    if "pre_close" in frame.columns:
+        p_raw = pd.to_numeric(frame["pre_close"], errors="coerce").to_numpy(dtype=float)
+        pre_mat[d_codes, s_codes] = np.where(np.isfinite(p_raw) & (p_raw > 0), p_raw, np.nan)
+
+    cap_raw = pd.to_numeric(frame["circ_mv"], errors="coerce").to_numpy(dtype=float)
+    cap_mat = np.full((t_len, n_len), np.nan, dtype=float)
+    cap_mat[d_codes, s_codes] = np.where(np.isfinite(cap_raw) & (cap_raw > 0), cap_raw, np.nan)
+
+    pb_raw = pd.to_numeric(frame["pb"], errors="coerce").to_numpy(dtype=float)
+    bm_mat = np.full((t_len, n_len), np.nan, dtype=float)
+    bm_mat[d_codes, s_codes] = _monotone_book_to_price(pb_raw)
+
+    turn_raw = pd.to_numeric(frame["turnover_rate"], errors="coerce").to_numpy(dtype=float)
+    turn_mat = np.full((t_len, n_len), np.nan, dtype=float)
+    turn_mat[d_codes, s_codes] = np.where(np.isfinite(turn_raw) & (turn_raw >= 0), turn_raw, np.nan)
+    turn_mean = pd.DataFrame(turn_mat).rolling(_TURNOVER_DAYS, min_periods=1).mean().to_numpy(dtype=float)
+
+    # Strictly prior-day PIT characteristics: forward-fill through trading day t-1, shift by 1.
+    ff_cap = pd.DataFrame(cap_mat).ffill().to_numpy(dtype=float)
+    ff_bm = pd.DataFrame(bm_mat).ffill().to_numpy(dtype=float)
+    ff_turn = pd.DataFrame(turn_mean).ffill().to_numpy(dtype=float)
+
+    prior_cap = np.full((t_len, n_len), np.nan, dtype=float)
+    prior_bm = np.full((t_len, n_len), np.nan, dtype=float)
+    prior_turn = np.full((t_len, n_len), np.nan, dtype=float)
+    if t_len > 1:
+        prior_cap[1:] = ff_cap[:-1]
+        prior_bm[1:] = ff_bm[:-1]
+        prior_turn[1:] = ff_turn[:-1]
+
+    noon = time(12, 0)
+    morning_fills: dict[str, list[tuple[str, str, float, float]]] = {}
+    for rec in executions:
+        if rec.get("status") != "filled":
+            continue
+        matched_raw = rec.get("matched_at")
+        if not matched_raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(matched_raw)).astimezone(CN_TZ)
+        except ValueError:
+            continue
+        if dt.timetz().replace(tzinfo=None) < noon:
+            day_key = dt.strftime("%Y%m%d")
+            morning_fills.setdefault(day_key, []).append(
+                (
+                    str(rec["symbol"]).strip(),
+                    str(rec["action"]),
+                    float(rec["quantity"]),
+                    float(rec["price"]),
+                )
+            )
+
+    def ref_price(t_idx: int, s_idx: int) -> float:
+        px = pre_mat[t_idx, s_idx]
+        if math.isfinite(px) and px > 0:
+            return float(px)
+        if t_idx > 0:
+            prev_c = ffill_close[t_idx - 1, s_idx]
+            if math.isfinite(prev_c) and prev_c > 0:
+                return float(prev_c)
+        cur_c = ffill_close[t_idx, s_idx]
+        return float(cur_c) if math.isfinite(cur_c) and cur_c > 0 else 0.0
+
+    result: dict[str, float] = {}
+    for k, row in enumerate(curve):
+        raw_day = row.get("trade_date")
+        if raw_day is None:
+            continue
+        day = date_text(raw_day)
+        if day < first:
+            continue
+        t = date_to_t.get(day)
+        if t is None:
+            continue
+        valid_chars = (
+            np.isfinite(prior_cap[t]) & np.isfinite(prior_bm[t]) & np.isfinite(prior_turn[t])
+        )
+        valid_ret = np.isfinite(ret_mat[t])
+        valid = np.flatnonzero(valid_chars & valid_ret)
+        if len(valid) == 0:
+            continue
+
+        prev_eq = (
+            float(curve[0].get("initial_equity") or 0.0)
+            if k == 0
+            else float(curve[k - 1].get("equity") or 0.0)
+        )
+        if not math.isfinite(prev_eq) or prev_eq <= 0:
+            continue
+
+        # Partition all characteristic-valid stocks into nested g x g x g conditional cells;
+        # compute each cell's equal-weight return over members with a finite return on day t.
+        char_members = np.flatnonzero(valid_chars)
+        g = 3 if len(valid) >= 27 else (2 if len(valid) >= 8 else 1)
+        universe_mean = float(np.mean(ret_mat[t, valid]))
+        sym_bench_ret = np.full(n_len, universe_mean, dtype=float)
+        if g == 1:
+            sym_bench_ret[char_members] = universe_mean
+        else:
+            by_cap = char_members[np.argsort(prior_cap[t, char_members], kind="stable")]
+            for cap_slice in np.array_split(by_cap, g):
+                if len(cap_slice) == 0:
+                    continue
+                by_bm = cap_slice[np.argsort(prior_bm[t, cap_slice], kind="stable")]
+                for bm_slice in np.array_split(by_bm, g):
+                    if len(bm_slice) == 0:
+                        continue
+                    by_turn = bm_slice[np.argsort(prior_turn[t, bm_slice], kind="stable")]
+                    for cell in np.array_split(by_turn, g):
+                        if len(cell) == 0:
+                            continue
+                        cell_rets = ret_mat[t, cell]
+                        finite_cell = cell_rets[np.isfinite(cell_rets)]
+                        c_mean = float(np.mean(finite_cell)) if len(finite_cell) else universe_mean
+                        sym_bench_ret[cell] = c_mean
+
+        pos_values: dict[int, float] = {}
+        if not executions:
+            raw_pos = row.get("positions")
+            if isinstance(raw_pos, Mapping):
+                for code, raw_q in raw_pos.items():
+                    s_idx = sym_to_s.get(str(code).strip())
+                    if s_idx is None:
+                        continue
+                    try:
+                        qty = float(raw_q)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(qty) and qty > 0:
+                        px = ref_price(t, s_idx)
+                        if px > 0:
+                            pos_values[s_idx] = pos_values.get(s_idx, 0.0) + qty * px
+        else:
+            prev_pos = {} if k == 0 else (curve[k - 1].get("positions") or {})
+            held_qty: dict[str, float] = {}
+            if isinstance(prev_pos, Mapping):
+                for code, raw_q in prev_pos.items():
+                    try:
+                        qty = float(raw_q)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(qty) and qty > 0:
+                        held_qty[str(code).strip()] = qty
+            buy_notional: dict[str, float] = {}
+            for code, action, qty, px in morning_fills.get(day, ()):
+                if action == "sell":
+                    held_qty[code] = max(0.0, held_qty.get(code, 0.0) - qty)
+                elif action == "buy" and qty > 0 and px > 0:
+                    buy_notional[code] = buy_notional.get(code, 0.0) + qty * px
+            for code, qty in held_qty.items():
+                if qty <= 0:
+                    continue
+                s_idx = sym_to_s.get(code)
+                if s_idx is not None:
+                    px = ref_price(t, s_idx)
+                    if px > 0:
+                        pos_values[s_idx] = pos_values.get(s_idx, 0.0) + qty * px
+            for code, notional in buy_notional.items():
+                s_idx = sym_to_s.get(code)
+                if s_idx is not None and notional > 0:
+                    pos_values[s_idx] = pos_values.get(s_idx, 0.0) + notional
+
+        if not pos_values:
+            result[day] = 0.0
+            continue
+        total_val = sum(pos_values.values())
+        denom = max(prev_eq, total_val)
+        result[day] = float(
+            sum((val / denom) * sym_bench_ret[s_idx] for s_idx, val in pos_values.items())
+        )
     return result
 
 
@@ -622,6 +1006,7 @@ def replay_style_analysis(
     benchmark_index: str,
     permitted_boards: Collection[str] | None,
     warmup: pd.DataFrame | None = None,
+    constituent_slots: Sequence[Path] | None = None,
 ) -> dict[str, object]:
     """Compute one result sidecar from the just-finished daily replay.
 
@@ -695,6 +1080,51 @@ def replay_style_analysis(
     excess_return = (
         round(total_return - benchmark_return, 6) if benchmark_return is not None else None
     )
+    strategy_dates = [date for date, _value in strategy]
+    if constituent_slots is not None:
+        weight_slots: list[Path] = [Path(slot) for slot in constituent_slots]
+    elif replay_dir is None:
+        weight_slots = []
+    elif isinstance(replay_dir, (str, Path)):
+        weight_slots = [Path(replay_dir)]
+    else:
+        weight_slots = [Path(slot) for slot in replay_dir]
+    constituent_weights = (
+        slot_constituent_weights(weight_slots, benchmark_index=benchmark_index)
+        if weight_slots
+        else None
+    )
+    board_bench = _board_benchmark_daily(
+        replay_daily, strategy_dates, benchmark, constituent_weights, permitted_boards
+    )
+    dgtw_bench = _dgtw_benchmark_daily(
+        replay_daily, warmup, replay.equity_curve, replay.executions, permitted_boards
+    )
+    extra_series: dict[str, object] = {}
+    extra_compact: dict[str, object] = {}
+    if board_bench:
+        board_pairs = [[date, board_bench[date]] for date in strategy_dates if date in board_bench]
+        if board_pairs:
+            board_ret = round(compounded_return(val for _d, val in board_pairs), 6)
+            extra_series["board_benchmark_daily"] = board_pairs
+            extra_compact["board_benchmark_return"] = board_ret
+            extra_compact["board_benchmark_excess"] = round(total_return - board_ret, 6)
+    if dgtw_bench:
+        dgtw_pairs = [[date, dgtw_bench[date]] for date in strategy_dates if date in dgtw_bench]
+        dgtw_diffs = [val - dgtw_bench[date] for date, val in strategy if date in dgtw_bench]
+        if len(dgtw_diffs) >= 2:
+            dgtw_stats = plain_statistics(dgtw_diffs)
+            extra_series["dgtw_benchmark_daily"] = dgtw_pairs
+            extra_compact["dgtw_excess_annualized"] = (
+                None
+                if dgtw_stats["plain_excess"] is None
+                else round(float(dgtw_stats["plain_excess"]), 4)
+            )
+            extra_compact["dgtw_ir"] = (
+                None
+                if dgtw_stats["information_ratio"] is None
+                else round(float(dgtw_stats["information_ratio"]), 4)
+            )
     tilts = style.get("tilts")
     return {
         "schema_version": STYLE_SCHEMA_VERSION,
@@ -707,10 +1137,12 @@ def replay_style_analysis(
             series: [[date, legs[series][date]] for date, _value in strategy if date in legs[series]]
             for _name, series in FACTOR_SERIES
         },
+        **extra_series,
         **baseline_blocks,
         "compact": {
             "benchmark_return": benchmark_return,
             "excess_return": excess_return,
+            **extra_compact,
             # The two figures a tracking mandate limits, the residual standard
             # deviation of the strategy's own factor regression and its
             # loading on the benchmark, beside its other loadings.
@@ -777,6 +1209,7 @@ __all__ = [
     "regression_method",
     "replay_style_analysis",
     "slot_benchmark",
+    "slot_constituent_weights",
     "slot_membership",
     "stored_factor_series",
     "warmup_bars",

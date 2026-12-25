@@ -1085,3 +1085,74 @@ def test_a_completed_record_equals_the_record_of_successive_tests() -> None:
         for step, entry in enumerate(entries, start=1):
             first, last = steps.window(step)
             assert step_entry(replay, analysis, start=first, end=last) == entry, step
+
+
+def test_unified_validate_queue_runs_fast_revealed_while_slow_research_is_still_running() -> None:
+    """Flattened single-wave async queue in ``ValidateTool``: once a test step
+    exists, a fast candidate whose ``research`` replay completes immediately
+    schedules and completes its ``revealed`` replay on the freed worker slot
+    WITHOUT waiting at a barrier for a slow sibling's ``research`` replay."""
+
+    import threading
+
+    with TemporaryDirectory() as tmp:
+        harness = _Harness(Path(tmp), max_concurrency=2, validates_per_step=6)
+        first_node = harness.node("seed_step", "1")
+        harness.test.invoke({"candidate": first_node})
+
+        slow_research_entered = threading.Event()
+        fast_revealed_finished = threading.Event()
+        base_evaluate = harness.evaluator.evaluate
+
+        def overlapping_evaluate(request, max_days=None, start_day=None, end_day=None):
+            source = (Path(request.revision.output_path) / "main.py").read_text(encoding="utf-8")
+            if "_ = 202" in source and end_day is None:
+                slow_research_entered.set()
+                # Block slow sibling's research replay until fast sibling's revealed replay finishes!
+                assert fast_revealed_finished.wait(timeout=5.0), (
+                    "two-wave barrier blocked fast candidate's revealed replay!"
+                )
+            if "_ = 101" in source and end_day is not None:
+                assert slow_research_entered.wait(timeout=5.0)
+                result = base_evaluate(request, max_days=max_days, start_day=start_day, end_day=end_day)
+                fast_revealed_finished.set()
+                return result
+            return base_evaluate(request, max_days=max_days, start_day=start_day, end_day=end_day)
+
+        harness.evaluator.evaluate = overlapping_evaluate
+        harness.session.candidate("fast", _strategy("101"))
+        harness.session.candidate("slow", _strategy("202"))
+        res = harness.session.call("fast", "slow")
+        assert res.ok
+        assert fast_revealed_finished.is_set()
+        assert all("by_step" in row["revealed"] for row in res.value["candidates"])
+
+
+def test_registration_rejects_nondeterministic_candidate_before_advancing_test_horizon() -> None:
+    """``SessionValidations.registration`` and ``TestTool`` reject a candidate
+    with ``registration_nondeterministic`` when repeat verification detects
+    nondeterminism (via backend ``verify_determinism`` or prior divergence)."""
+
+    with TemporaryDirectory() as tmp:
+        harness = _Harness(Path(tmp))
+        good = harness.node("good", "1")
+        flaky = harness.node("flaky", "2")
+
+        def verify_determinism(request, _recorded_ref):
+            source = (Path(request.revision.output_path) / "main.py").read_text(encoding="utf-8")
+            if "_ = 2" in source:
+                return False, "repeat probe diverged on day 1 (20210901)"
+            return True, ""
+
+        harness.evaluator.verify_determinism = verify_determinism  # type: ignore[attr-defined]
+        reg = harness.backtest.registration(flaky)
+        assert reg["passed"] is False
+        assert reg["reasons"] == ["registration_nondeterministic"]
+
+        with pytest.raises(ToolError) as refused:
+            harness.test.invoke({"candidate": flaky})
+        assert refused.value.error_type == "test_registration_refused"
+        assert "registration_nondeterministic" in str(refused.value)
+        assert harness.records() == []
+
+        assert harness.test.invoke({"candidate": good}).ok

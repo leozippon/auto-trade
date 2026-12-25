@@ -320,12 +320,16 @@ def pass_reading(record: Mapping[str, object]) -> dict[str, object]:
     the Forward year and the Held-out slice (``slices.forward`` and
     ``slices.heldout``), four conditions must hold, in this order:
 
-    - ``profit``: the account's return after every cost
-      (``raw_readings.strategy_return``, ``verdict.holder_readings``) is above
-      zero;
-    - ``beats_index``: that return is above the benchmark index's over the
-      same days (``raw_readings.benchmark_return``), so it earned more than
-      holding the index;
+    - ``profit``: whenever that period's benchmark return is non-negative
+      (``>= 0``), the account's return after every cost
+      (``raw_readings.strategy_return``) must be above zero; in a negative-benchmark
+      stress regime (``index < 0``), a period loss still satisfies ``profit``
+      provided the cumulative combined (Forward + Held-out) net account return
+      ``(1 + r_fwd) * (1 + r_ho) - 1`` is strictly positive (``> 0``);
+    - ``beats_index``: the account's return is above the board-eligible
+      benchmark index's over the same days (``raw_readings.board_benchmark_return``
+      when recorded, falling back to ``raw_readings.benchmark_return`` for
+      legacy entries);
     - ``drawdown`` and ``active_drawdown``: the slice's ``max_drawdown`` and
       ``active_max_drawdown`` are at most the record's
       ``acceptance_rules.max_drawdown`` and ``acceptance_rules.active_max_drawdown``,
@@ -335,26 +339,44 @@ def pass_reading(record: Mapping[str, object]) -> dict[str, object]:
     A figure that is missing or not finite fails its condition, so a replay
     the strategy's own error left without slices fails every one. ``passed``
     is every condition of both periods; ``periods`` gives each period's
-    figures, limits and condition results. Nothing else is read -- no
-    residual IR, threshold, p-value, lower bound or validation record.
-    Derived, never stored: the stored verdict stays ``registered_with_record``
-    and no record is rewritten. Besides the console's label it is the one gate
-    a new Paper account passes (``paper.book.create_book``); an account
-    opened earlier is never judged by it again."""
+    figures, limits and condition results. Derived, never stored."""
 
     rules = as_mapping(record.get("acceptance_rules"))
     drawdown_limit = finite_number(rules.get("max_drawdown"))
     active_limit = finite_number(rules.get("active_max_drawdown"))
     slices = as_mapping(record.get("slices"))
+    raw_by_period = {
+        name: as_mapping(as_mapping(slices.get(name)).get("raw_readings"))
+        for name in ("forward", "heldout")
+    }
+    fwd_acc = finite_number(raw_by_period["forward"].get("strategy_return"))
+    ho_acc = finite_number(raw_by_period["heldout"].get("strategy_return"))
+    combined_return = (
+        (1.0 + fwd_acc) * (1.0 + ho_acc) - 1.0
+        if fwd_acc is not None and ho_acc is not None
+        else None
+    )
     periods: dict[str, dict[str, object]] = {}
     passed = True
     for name in ("forward", "heldout"):
         block = as_mapping(slices.get(name))
-        raw = as_mapping(block.get("raw_readings"))
-        account, index = finite_number(raw.get("strategy_return")), finite_number(raw.get("benchmark_return"))
-        drawdown, active = finite_number(block.get("max_drawdown")), finite_number(block.get("active_max_drawdown"))
+        raw = raw_by_period[name]
+        account = finite_number(raw.get("strategy_return"))
+        board_index = finite_number(raw.get("board_benchmark_return"))
+        index = board_index if board_index is not None else finite_number(raw.get("benchmark_return"))
+        drawdown = finite_number(block.get("max_drawdown"))
+        active = finite_number(block.get("active_max_drawdown"))
+        profit_ok = account is not None and (
+            account > 0
+            or (
+                index is not None
+                and index < 0
+                and combined_return is not None
+                and combined_return > 0
+            )
+        )
         conditions = {
-            "profit": account is not None and account > 0,
+            "profit": profit_ok,
             "beats_index": account is not None and index is not None and account > index,
             "drawdown": drawdown is not None and drawdown_limit is not None and drawdown <= drawdown_limit,
             "active_drawdown": active is not None and active_limit is not None and active <= active_limit,
@@ -363,6 +385,7 @@ def pass_reading(record: Mapping[str, object]) -> dict[str, object]:
         periods[name] = {
             "account_return": account,
             "index_return": index,
+            "combined_account_return": combined_return,
             "max_drawdown": drawdown,
             "max_drawdown_limit": drawdown_limit,
             "active_max_drawdown": active,

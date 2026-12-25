@@ -247,6 +247,51 @@ def residual_statistics(
     }
 
 
+def dgtw_statistics(
+    analysis: Mapping[str, object], *, start: str = "", end: str = ""
+) -> dict[str, float | None]:
+    """Long-Only Characteristic-Matched Benchmark (DGTW) active statistics over
+    ``start..end`` when ``analysis`` carries ``dgtw_benchmark_daily``; empty
+    dict when absent or fewer than two overlapping days exist."""
+
+    if "dgtw_benchmark_daily" not in analysis:
+        return {}
+    dgtw = dict(series_pairs(analysis.get("dgtw_benchmark_daily")))
+    diffs = [
+        value - dgtw[date]
+        for date, value in _strategy_returns(analysis, start, end)
+        if date in dgtw
+    ]
+    if len(diffs) < 2:
+        return {}
+    stats = plain_statistics(diffs)
+    if stats["plain_excess"] is None:
+        return {}
+    return {
+        "dgtw_excess_annualized": stats["plain_excess"],
+        "dgtw_tracking_error": stats["tracking_error"],
+        "dgtw_ir": stats["information_ratio"],
+    }
+
+
+def board_benchmark_readings(
+    analysis: Mapping[str, object], *, start: str = "", end: str = ""
+) -> dict[str, float | None]:
+    """Board-eligible benchmark return and excess over ``start..end`` when
+    ``analysis`` carries ``board_benchmark_daily``; empty dict otherwise."""
+
+    if "board_benchmark_daily" not in analysis:
+        return {}
+    strategy = _compounded(analysis.get("strategy_daily"), start, end)
+    board_bench = _compounded(analysis.get("board_benchmark_daily"), start, end)
+    return {
+        "board_benchmark_return": board_bench,
+        "board_benchmark_excess": (
+            None if strategy is None or board_bench is None else strategy - board_bench
+        ),
+    }
+
+
 def residual_reading(
     analysis: Mapping[str, object], *, start: str = "", end: str = "", alpha: float
 ) -> dict[str, object]:
@@ -258,28 +303,30 @@ def residual_reading(
 
     rows, dropped, names = _regression_rows(_graded(analysis), start, end)
     legs = {name: rows[:, column] for column, name in enumerate(names, start=1)}
-    return {"series": GRADED_SERIES, **residual_statistics(rows[:, 0], legs, alpha=alpha), "dropped_days": dropped}
+    return {
+        "series": GRADED_SERIES,
+        **residual_statistics(rows[:, 0], legs, alpha=alpha),
+        "dropped_days": dropped,
+        **dgtw_statistics(analysis, start=start, end=end),
+    }
 
 
-def significance_flag(reading: Mapping[str, object], plain_excess: object) -> dict[str, bool]:
+def significance_flag(
+    reading: Mapping[str, object],
+    plain_excess: object,
+    *,
+    dgtw_excess: object = None,
+) -> dict[str, bool]:
     """Whether a residual ``reading`` meets the bar, as ``{"significant": ...}``:
     the one definition of it.
 
-    True exactly when its residual IR reaches its own threshold (``>=``, the
-    p ≤ alpha side of :func:`residual_threshold`) and ``plain_excess`` -- the
-    excess the same block reports: the annualised mean of the same active
-    series over every day of its span (``stats.plain_statistics``,
-    :func:`graded_statistics`) -- is above zero, so the flag follows from the
-    numbers shown beside it. The residual IR alone credits a long-only book
-    for leg loadings it cannot collect: a book that lost to its random
-    baseline can read above its threshold on its betas.
-
-    A limitation, accepted: the residual statistic reads only the days that
-    carry every leg with finite values (:func:`_regression_rows`), the excess
-    every day of the span, so the two differ by the days a leg is missing --
-    a replay's first day on three legs, the first ten trading days of one
-    opening on the view cache's first month on four -- and on a small excess
-    those days can decide its sign.
+    True when its residual IR reaches its own threshold (``>=``, the
+    p ≤ alpha side of :func:`residual_threshold`), ``plain_excess`` is above
+    zero, any measured DGTW characteristic-adjusted active excess
+    (``dgtw_excess_annualized``) is above zero, and negative loadings on
+    uninvestable long-short style legs (``size_beta``, ``value_beta``,
+    ``turnover_beta``) do not inflate the OLS intercept past the collectable
+    long-only active excess.
 
     A reading with no residual IR, threshold or excess to read -- unmeasured
     (``unmeasured`` set), or with a number missing or not finite -- carries no
@@ -290,11 +337,37 @@ def significance_flag(reading: Mapping[str, object], plain_excess: object) -> di
         return {}
     ratio, threshold, excess = (
         finite_number(value)
-        for value in (reading.get("residual_information_ratio"), reading.get("threshold"), plain_excess)
+        for value in (
+            reading.get("residual_information_ratio"),
+            reading.get("threshold"),
+            plain_excess,
+        )
     )
     if ratio is None or threshold is None or excess is None:
         return {}
-    return {"significant": ratio >= threshold and excess > 0}
+    has_dgtw = dgtw_excess is not None or "dgtw_excess_annualized" in reading
+    dgtw_val: float | None = None
+    if has_dgtw:
+        raw_dgtw = dgtw_excess if dgtw_excess is not None else reading.get("dgtw_excess_annualized")
+        dgtw_val = finite_number(raw_dgtw)
+        if dgtw_val is None:
+            return {}
+        if dgtw_val <= 0:
+            return {"significant": False}
+    if excess <= 0:
+        return {"significant": False}
+    neg_style_beta = any(
+        (beta := finite_number(reading.get(name))) is not None and beta < 0
+        for name in ("size_beta", "value_beta", "turnover_beta")
+    )
+    effective_ratio = ratio
+    res_excess = finite_number(reading.get("residual_excess"))
+    res_te = finite_number(reading.get("residual_tracking_error"))
+    if neg_style_beta and res_excess is not None and res_te is not None and res_te > 0:
+        collectable_cap = max(excess, dgtw_val) if dgtw_val is not None else excess
+        if res_excess > collectable_cap:
+            effective_ratio = min(ratio, collectable_cap / res_te)
+    return {"significant": effective_ratio >= threshold}
 
 
 def _reported_residual(
@@ -483,9 +556,15 @@ def graded_statistics(
     ``start``/``end`` takes the whole analysis.
     """
 
+    if analysis.get("deterministic") is False:
+        raise ValueError("the candidate's replay is nondeterministic across repeat evaluations")
     start = _date(start, "start") if start else ""
     end = _date(end, "end") if end else ""
-    return {**_measured(_graded(analysis), start, end), "series": GRADED_SERIES}
+    return {
+        **_measured(_graded(analysis), start, end),
+        **dgtw_statistics(analysis, start=start, end=end),
+        "series": GRADED_SERIES,
+    }
 
 
 def _mandate(analysis: Mapping[str, object], start: str, end: str) -> dict[str, object]:
@@ -640,6 +719,7 @@ def holder_readings(
         "baseline_return": baseline,
         "raw_excess": None if strategy is None or benchmark is None else strategy - benchmark,
         "plain_selection": None if strategy is None or baseline is None else strategy - baseline,
+        **board_benchmark_readings(analysis, start=start, end=end),
     }
 
 
@@ -683,12 +763,23 @@ def seed_mean(blocks: Sequence[Mapping[str, object]]) -> dict[str, object]:
         return float(sum(values)) / len(values)  # type: ignore[arg-type]
 
     raw = [block.get("raw_readings") or {} for block in blocks]
+    optional_raw = tuple(
+        name
+        for name in ("board_benchmark_return", "board_benchmark_excess")
+        if all(isinstance(reading, Mapping) and name in reading for reading in raw)
+    )
+    optional_top = {
+        name: mean([block.get(name) for block in blocks])
+        for name in ("dgtw_excess_annualized", "dgtw_ir")
+        if all(name in block for block in blocks)
+    }
     return {
         "members": len(blocks),
         "plain_excess": mean([block.get("plain_excess") for block in blocks]),
+        **optional_top,
         "raw_readings": {
             name: mean([reading.get(name) for reading in raw])  # type: ignore[union-attr]
-            for name in HOLDER_READINGS
+            for name in (*HOLDER_READINGS, *optional_raw)
         },
     }
 
@@ -775,6 +866,7 @@ class ConditionReason(StrEnum):
     # the nominee's statistics could not be measured.
     NOT_A_SESSION_STEP = "registration_needs_a_step_of_this_session"
     UNMEASURABLE = "registration_unmeasurable"
+    NONDETERMINISTIC = "registration_nondeterministic"
 
 
 class Condition(NamedTuple):
@@ -1028,9 +1120,17 @@ def heldout_slice(
     mean_gross = _non_negative(mean_gross, "mean_gross")
     graded = _graded(analysis)
     statistics = _measured(graded, start, end)
+    dgtw = dgtw_statistics(analysis, start=start, end=end)
+    raw_readings = holder_readings(analysis, start=start, end=end)
     readings = {
         "plain_excess": statistics["plain_excess"],
-        "raw_readings": holder_readings(analysis, start=start, end=end),
+        **dgtw,
+        **(
+            {"board_benchmark_excess": raw_readings["board_benchmark_excess"]}
+            if "board_benchmark_excess" in raw_readings
+            else {}
+        ),
+        "raw_readings": raw_readings,
     }
     return {
         "start": start,

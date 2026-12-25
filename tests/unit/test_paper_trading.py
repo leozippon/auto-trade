@@ -692,3 +692,66 @@ def test_a_decision_records_and_its_sheet_names_the_vintages_behind_it(tmp_path:
     assert decision["vintages"] == {"daily": "5f1e2d3c4b5a6978", "anns_d": "0a1b2c3d4e5f6071"}
     text = render_orders(_sheet_book(book), "20260105")
     assert "- 数据版本：anns_d 0a1b2c3d，daily 5f1e2d3c" in text
+
+
+FIT_MUTATING_STATE_STRATEGY = """import numpy as np
+
+REFIT_PERIOD = "month"
+
+
+def fit(context):
+    day = int(context.inference_at.strftime("%Y%m%d"))
+    np.save(context.state_dir + "/fit_day.npy", np.array([day]))
+    np.save(context.state_dir + "/step_since_fit.npy", np.array([0]))
+
+
+def generate_orders(context):
+    fit_day = int(np.load(context.state_dir + "/fit_day.npy")[0])
+    step = int(np.load(context.state_dir + "/step_since_fit.npy")[0]) + 1
+    np.save(context.state_dir + "/step_since_fit.npy", np.array([step]))
+    return [{
+        "symbol": "000001.SZ",
+        "action": "buy",
+        "quantity": 100 * step,
+        "execute_at": context.inference_at.replace(hour=9, minute=30).isoformat(),
+        "fit_day": fit_day,
+        "step_since_fit": step,
+    }]
+"""
+
+
+def test_morning_reissues_stage_clean_post_fit_state_without_corrupting_mutated_state_dir(
+    tmp_path: Path,
+):
+    """Regression test for morning re-issue ``state_dir`` corruption: when both
+    ``fit`` and ``generate_orders`` mutate ``state_dir``, each morning's
+    historical re-issues restore the clean post-fit snapshot so historical
+    journals reproduce 100% and today's ``generate_orders`` sees the exact
+    1-per-day step count across multi-day runs and refit rollovers."""
+
+    sessions = ("20260127", "20260128", "20260129", "20260130", "20260202", "20260203")
+    book = _Book(tmp_path, FIT_MUTATING_STATE_STRATEGY, sessions=sessions)
+    run_days = ("20260128", "20260129", "20260130", "20260202", "20260203")
+    for day in run_days:
+        book.run(day)
+
+    observed = [
+        (
+            day,
+            book.journal(f"orders_{day}.jsonl")[0]["fit_day"],
+            book.journal(f"orders_{day}.jsonl")[0]["step_since_fit"],
+            book.journal(f"orders_{day}.jsonl")[0]["quantity"],
+        )
+        for day in run_days
+    ]
+    assert observed == [
+        ("20260128", 20260128, 1, 100),
+        ("20260129", 20260128, 2, 200),
+        ("20260130", 20260128, 3, 300),
+        ("20260202", 20260202, 1, 100),
+        ("20260203", 20260202, 2, 200),
+    ]
+    decisions = book.state()["decisions"]
+    assert [row["replayed_calls"] for row in decisions] == [0, 1, 2, 3, 4]
+    assert [row["replayed_matching_journal"] for row in decisions] == [0, 1, 2, 3, 4]
+    assert [entry.name for entry in (book.root / ".strategy_state").iterdir()] == ["20260203"]

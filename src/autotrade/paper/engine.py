@@ -107,6 +107,10 @@ PAPER_LOCK_NAME = ".paper_engine.lock"
 # Persisted strategy state: one directory per decision, named by its session;
 # only the one ``fit_state`` names is current.
 STRATEGY_STATE_NAME = ".strategy_state"
+# Clean post-fit strategy state snapshots, one directory per session where
+# ``fit(context)`` ran, so morning historical ``generate_orders`` re-issues
+# start from the unmutated post-fit state instead of day t-1's mutated state.
+FIT_STATE_NAME = ".fit_state"
 SNAPSHOT_NAME = "account_snapshot.json"
 # Run health is separate from the account: even startup failures can report
 # without inventing or modifying an account checkpoint.
@@ -519,12 +523,18 @@ class DailyPaperEngine:
         fit_due = self.fit_schedule is not None and self.fit_schedule.is_due(
             trade_date, state["last_fit_date"] or None
         )
-        state_dir = self._decision_state_dir(state, fit_due=fit_due, trade_date=trade_date)
+        history = list(state["decisions"])
+        state_dir, saved_prev_dir = self._decision_state_dir(
+            state, fit_due=fit_due, trade_date=trade_date, has_history=bool(history)
+        )
+        staged_fit_dir: Path | None = None
         executor: StrategyExecutor | None = None
         matched = 0
         try:
-            history = list(state["decisions"])
             for row in history:
+                row_date = str(row["trade_date"])
+                if row.get("fitted"):
+                    self._restore_fit_snapshot_into(state_dir, state, row_date)
                 at = datetime.fromisoformat(str(row["inference_at"]))
                 view = data.context_data(at)
                 executor = executor or self._executor(view, state_dir)
@@ -532,7 +542,11 @@ class DailyPaperEngine:
                 replayed = validate_order_payload(
                     executor.execute(self._context(executor, data, at, account, view)), inference_at=at
                 )
-                matched += [order.to_record() for order in replayed] == self._journaled_orders(str(row["trade_date"]))
+                matched += [order.to_record() for order in replayed] == self._journaled_orders(row_date)
+            if saved_prev_dir is not None:
+                self._replace_tree_contents(state_dir, saved_prev_dir)
+                discard_strategy_state(saved_prev_dir)
+                saved_prev_dir = None
             view = data.context_data(inference_at)
             executor = executor or self._executor(view, state_dir)
             context = self._context(executor, data, inference_at, AccountSnapshot(cash=cash, positions=positions), view)
@@ -543,6 +557,7 @@ class DailyPaperEngine:
                     executor.fit(context)
                 except Exception as exc:
                     raise PaperEngineError(f"fit failed at {inference_at.isoformat()}: {exc}") from exc
+                staged_fit_dir = self._stage_fit_snapshot(state_dir, trade_date)
             try:
                 orders = validate_order_payload(executor.execute(context), inference_at=inference_at)
             except Exception as exc:
@@ -550,9 +565,15 @@ class DailyPaperEngine:
         except BaseException:
             if executor is not None:
                 executor.close()
+            if saved_prev_dir is not None and saved_prev_dir.exists():
+                discard_strategy_state(saved_prev_dir)
+            if staged_fit_dir is not None and staged_fit_dir.exists():
+                discard_strategy_state(staged_fit_dir)
             discard_strategy_state(state_dir)
             raise
         executor.close()
+        if staged_fit_dir is not None:
+            self._publish_fit_snapshot(staged_fit_dir, trade_date)
         self._publish_state(state_dir, trade_date)
         # Display quotes for the order sheet: a held name at the close the
         # account was marked with, anything else at its last close.
@@ -632,14 +653,17 @@ class DailyPaperEngine:
 
     # ------------------------------------------------------ strategy state
 
-    def _decision_state_dir(self, state: dict[str, object], *, fit_due: bool, trade_date: str) -> Path:
-        """The staged copy of the current strategy state this decision mounts.
-
-        Every decision, ``fit`` and ``generate_orders`` alike, writes into a
-        copy that is published only after the decision succeeds, so a failed
-        decision never damages the state the book's earlier decisions left.
-        The first decision of a book starts from an empty directory.
-        """
+    def _decision_state_dir(
+        self,
+        state: dict[str, object],
+        *,
+        fit_due: bool,
+        trade_date: str,
+        has_history: bool = False,
+    ) -> tuple[Path, Path | None]:
+        """The staged strategy state directory this decision mounts, and an
+        unmutated backup of the prior published ``.strategy_state/<fit_state>``
+        to restore after historical ``generate_orders`` re-issues finish."""
 
         root = self.state_root / STRATEGY_STATE_NAME
         current = root / str(state["fit_state"]) if state["fit_state"] else None
@@ -649,14 +673,77 @@ class DailyPaperEngine:
             raise PaperEngineError("the book has no fitted state and no fit is due")
         root.mkdir(parents=True, exist_ok=True)
         staged = root / f".{trade_date}.{uuid.uuid4().hex}.tmp"
-        if current is not None:
+        saved_prev: Path | None = None
+        if current is not None and has_history:
+            fit_root = self.state_root / FIT_STATE_NAME
+            fit_root.mkdir(parents=True, exist_ok=True)
+            saved_prev = fit_root / f".prev.{trade_date}.{uuid.uuid4().hex}.tmp"
+            shutil.copytree(current, saved_prev)
+            _open_tree(saved_prev)
+            staged.mkdir()
+        elif current is not None:
             shutil.copytree(current, staged)
         else:
             staged.mkdir()
         # The sandbox workers run as a non-root user and overwrite files the
         # host copied.
         _open_tree(staged)
+        return staged, saved_prev
+
+    @staticmethod
+    def _replace_tree_contents(target_dir: Path, source_dir: Path) -> None:
+        """Replace ``target_dir`` children in-place from ``source_dir``,
+        preserving ``target_dir``'s inode for an open bind-mounted container."""
+
+        for child in list(target_dir.iterdir()):
+            if child.is_dir() and not child.is_symlink():
+                discard_strategy_state(child)
+            else:
+                child.unlink()
+        for child in source_dir.iterdir():
+            dest = target_dir / child.name
+            if child.is_dir():
+                shutil.copytree(child, dest)
+            else:
+                shutil.copy2(child, dest)
+        _open_tree(target_dir)
+
+    def _restore_fit_snapshot_into(
+        self, state_dir: Path, state: dict[str, object], fit_trade_date: str
+    ) -> None:
+        """Replace ``state_dir`` contents in-place from the clean post-fit
+        snapshot of ``fit_trade_date`` (falling back to the published
+        ``.strategy_state/<fit_state>`` only for legacy books predating
+        ``.fit_state``)."""
+
+        source = self.state_root / FIT_STATE_NAME / fit_trade_date
+        if not source.is_dir():
+            fallback = (
+                self.state_root / STRATEGY_STATE_NAME / str(state["fit_state"])
+                if state.get("fit_state")
+                else None
+            )
+            if fallback is None or not fallback.is_dir():
+                return
+            source = fallback
+        self._replace_tree_contents(state_dir, source)
+
+    def _stage_fit_snapshot(self, state_dir: Path, trade_date: str) -> Path:
+        """Capture a clean copy of ``state_dir`` immediately after ``fit``
+        completes and before ``generate_orders`` runs."""
+
+        fit_root = self.state_root / FIT_STATE_NAME
+        fit_root.mkdir(parents=True, exist_ok=True)
+        staged = fit_root / f".{trade_date}.{uuid.uuid4().hex}.tmp"
+        shutil.copytree(state_dir, staged)
+        _open_tree(staged)
         return staged
+
+    def _publish_fit_snapshot(self, staged_fit: Path, trade_date: str) -> None:
+        target = self.state_root / FIT_STATE_NAME / trade_date
+        if target.exists():
+            discard_strategy_state(target)
+        staged_fit.rename(target)
 
     def _publish_state(self, staged: Path, trade_date: str) -> None:
         target = self.state_root / STRATEGY_STATE_NAME / trade_date

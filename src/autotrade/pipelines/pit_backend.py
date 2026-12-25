@@ -8,6 +8,7 @@ use creates strategy ticks or a minute-driven environment loop.
 
 from __future__ import annotations
 
+import ast
 import fcntl
 import math
 import os
@@ -16,8 +17,8 @@ import stat
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time, timedelta
 from functools import partial
 from pathlib import Path
 from time import perf_counter
@@ -31,7 +32,7 @@ from autotrade.common.records import (
     write_json_atomic,
 )
 from autotrade.common.time import CN_TZ, utc_now
-from autotrade.environment.broker import BrokerProfile
+from autotrade.environment.broker import BrokerProfile, DailyBroker, Position
 from autotrade.environment.data.contracts import (
     benchmark_index_label,
     dataset_vintages,
@@ -49,9 +50,16 @@ from autotrade.environment.delisting import DelistingTable
 from autotrade.environment.executor import (
     DockerStrategyExecutor,
     TrustedStrategyExecutor,
+    attach_strategy_resources,
     discard_strategy_state,
+    strategy_resource_usage,
 )
-from autotrade.environment.replay.engine import ExecutionPriceProvider, StrategyDataView
+from autotrade.environment.replay.engine import (
+    DailyReplayEngine,
+    ExecutionPriceProvider,
+    StrategyDataView,
+)
+from autotrade.environment.replay.market import DailyMarketData
 from autotrade.environment.replay.null_control import (
     BASELINE_DRAWS,
     NullControlSetupError,
@@ -72,7 +80,7 @@ from autotrade.environment.replay.style import (
 from autotrade.environment.replay.timeview import ReplayRows, Timeview
 from autotrade.environment.runtime import chmod_tree, new_id, rmtree_keeping_file_modes
 from autotrade.environment.sandbox import SandboxConfig
-from autotrade.environment.strategy import StrategySchedule
+from autotrade.environment.strategy import StrategyOrder, StrategySchedule
 
 from .calendar import replay_window
 from .config import (
@@ -899,8 +907,352 @@ def _trade_date_keys(frame: pd.DataFrame) -> pd.Series:
     return column.map({value: yyyymmdd(value) for value in column.unique()})
 
 
+@dataclass(frozen=True)
+class StepCheckpoint:
+    """End-of-step ``(DailyBroker, state_dir)`` checkpoint enabling $O(K)$
+    incremental walk-forward replay across consecutive test horizons on an
+    unchanged candidate."""
+
+    span_start: str
+    span_end: str
+    last_trade_date: str
+    last_fit_date: str | None
+    cash: float
+    current_day: str | None
+    positions: Mapping[str, Position]
+    lots: dict[str, list[dict[str, object]]]
+    pending_orders: tuple[StrategyOrder, ...]
+    equity_curve: tuple[dict[str, object], ...]
+    executions: tuple[dict[str, object], ...]
+    corporate_actions: tuple[dict[str, object], ...]
+    inference_dates: tuple[str, ...]
+    state_snapshot_dir: Path
+
+
+def _open_writable_tree(root: Path) -> None:
+    for directory, _dirnames, filenames in os.walk(root):
+        Path(directory).chmod(0o777)
+        for name in filenames:
+            (Path(directory) / name).chmod(0o666)
+
+
+def _is_immutable_const_expr(node: ast.AST | None, const_names: set[str]) -> bool:
+    """True when ``node`` is provably a side-effect-free immutable constant expression."""
+
+    if node is None or isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in const_names or node.id in {"True", "False", "None"}
+    if isinstance(node, ast.Tuple):
+        return all(_is_immutable_const_expr(elt, const_names) for elt in node.elts)
+    if isinstance(node, ast.UnaryOp):
+        return _is_immutable_const_expr(node.operand, const_names)
+    if isinstance(node, ast.BinOp):
+        return _is_immutable_const_expr(node.left, const_names) and _is_immutable_const_expr(
+            node.right, const_names
+        )
+    return False
+
+
+def _root_name(node: ast.AST) -> str | None:
+    cur = node
+    while isinstance(cur, (ast.Attribute, ast.Subscript)):
+        cur = cur.value
+    return cur.id if isinstance(cur, ast.Name) else None
+
+
+def _target_names(node: ast.AST) -> list[str] | None:
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Tuple):
+        names: list[str] = []
+        for elt in node.elts:
+            sub = _target_names(elt)
+            if sub is None:
+                return None
+            names.extend(sub)
+        return names
+    return None
+
+
+def _supports_stateless_worker_restart(strategy_path: Path) -> bool:
+    """Strict immutable top-level AST whitelist: True iff every module in
+    ``strategy_path.parent`` contains only imports, module docstrings,
+    immutable top-level constant bindings, and undecorated functions with
+    immutable defaults that do not mutate module/function attributes (so
+    restarting a worker from a saved ``state_dir`` is provably equivalent to
+    one continuous worker)."""
+
+    package_dir = strategy_path.parent
+    for py_file in package_dir.rglob("*.py"):
+        if any(part.startswith(".") or part == "__pycache__" for part in py_file.relative_to(package_dir).parts):
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            return False
+        if any(isinstance(node, ast.Global) for node in ast.walk(tree)):
+            return False
+        if any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"setattr", "delattr", "globals"}
+            for node in ast.walk(tree)
+        ):
+            return False
+
+        top_names: set[str] = set()
+        const_names: set[str] = set()
+        functions: list[ast.FunctionDef] = []
+
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for alias in stmt.names:
+                    top_names.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(stmt, ast.Pass):
+                continue
+            elif isinstance(stmt, ast.Expr):
+                if not isinstance(stmt.value, ast.Constant):
+                    return False
+            elif isinstance(stmt, ast.Assign):
+                if not _is_immutable_const_expr(stmt.value, const_names):
+                    return False
+                for target in stmt.targets:
+                    bound = _target_names(target)
+                    if bound is None:
+                        return False
+                    const_names.update(bound)
+                    top_names.update(bound)
+            elif isinstance(stmt, ast.AnnAssign):
+                if not isinstance(stmt.target, ast.Name):
+                    return False
+                if not _is_immutable_const_expr(stmt.value, const_names):
+                    return False
+                const_names.add(stmt.target.id)
+                top_names.add(stmt.target.id)
+            elif isinstance(stmt, ast.FunctionDef):
+                if stmt.decorator_list:
+                    return False
+                defaults = [*stmt.args.defaults, *stmt.args.kw_defaults]
+                if not all(_is_immutable_const_expr(d, const_names) for d in defaults):
+                    return False
+                top_names.add(stmt.name)
+                functions.append(stmt)
+            else:
+                return False
+
+        # Reject attribute/subscript mutations targeting top-level modules, constants, or functions.
+        for fn in functions:
+            local_params = {
+                arg.arg
+                for arg in (
+                    *fn.args.posonlyargs,
+                    *fn.args.args,
+                    *fn.args.kwonlyargs,
+                    *([fn.args.vararg] if fn.args.vararg else []),
+                    *([fn.args.kwarg] if fn.args.kwarg else []),
+                )
+            }
+            protected = top_names - local_params
+            for node in ast.walk(fn):
+                targets: list[ast.AST] = []
+                if isinstance(node, ast.Assign):
+                    targets.extend(node.targets)
+                elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                    targets.append(node.target)
+                elif isinstance(node, ast.Delete):
+                    targets.extend(node.targets)
+                for target in targets:
+                    if isinstance(target, (ast.Attribute, ast.Subscript)):
+                        root = _root_name(target)
+                        if root in protected:
+                            return False
+    return True
+
+
+def _run_checkpointable_replay(
+    config: StrategyExperimentConfig,
+    *,
+    daily: pd.DataFrame,
+    corporate_actions: pd.DataFrame | None,
+    delistings: DelistingTable | None,
+    context_data: Callable[[datetime], StrategyDataView],
+    execution_price: ExecutionPriceProvider | None,
+    executor_factory: Callable[[StrategyExperimentConfig], object],
+    state_dir: Path,
+    span_start: str,
+    span_end: str,
+    checkpoint_in: StepCheckpoint | None,
+    checkpoint_out_dir: Path | None,
+) -> tuple[ReplayResult, StepCheckpoint | None]:
+    """Run ``DailyReplayEngine`` from scratch or from ``checkpoint_in``,
+    optionally saving an end-of-window ``StepCheckpoint`` into
+    ``checkpoint_out_dir`` before ``state_dir`` is discarded."""
+
+    timer = PhaseTimer()
+    with timer.phase("market_build"):
+        market = DailyMarketData(daily, corporate_actions, delistings)
+    trade_dates = market.trade_dates
+    use_ckpt = (
+        checkpoint_in is not None
+        and checkpoint_in.span_start == span_start
+        and checkpoint_in.span_end == span_end
+        and checkpoint_in.state_snapshot_dir.is_dir()
+        and bool(trade_dates)
+        and checkpoint_in.last_trade_date in trade_dates
+        and _supports_stateless_worker_restart(config.strategy_path)
+    )
+
+    if use_ckpt:
+        assert checkpoint_in is not None
+        cut_idx = trade_dates.index(checkpoint_in.last_trade_date) + 1
+        prior_days = trade_dates[:cut_idx]
+        remaining_days = trade_dates[cut_idx:]
+        for child in checkpoint_in.state_snapshot_dir.iterdir():
+            dest = state_dir / child.name
+            if child.is_dir():
+                shutil.copytree(child, dest)
+            else:
+                shutil.copy2(child, dest)
+        _open_writable_tree(state_dir)
+
+        # Fast-forward Timeview hardlinks across prior decision dates without starting an executor.
+        prev_d: str | None = None
+        for d in prior_days:
+            if config.schedule.is_due(d, prev_d):
+                with timer.phase("data_view"):
+                    context_data(config.schedule.at(d))
+            prev_d = d
+
+        broker = DailyBroker(config.broker_profile)
+        broker.cash = float(checkpoint_in.cash)
+        broker.positions = {
+            sym: replace(pos) for sym, pos in checkpoint_in.positions.items()
+        }
+        broker.restore_lots(checkpoint_in.lots)
+        broker._current_day = checkpoint_in.current_day
+    else:
+        remaining_days = trade_dates
+        broker = DailyBroker(config.broker_profile)
+
+    executor = executor_factory(config)
+    engine = DailyReplayEngine(
+        schedule=config.schedule,
+        strategy=executor,  # type: ignore[arg-type]
+        broker=broker,
+        context_data=context_data,
+        execution_price=execution_price,
+        timer=timer,
+    )
+    if use_ckpt:
+        assert checkpoint_in is not None
+        engine._last_fit_date = checkpoint_in.last_fit_date
+        engine.inbox._orders = list(checkpoint_in.pending_orders)
+        equity_curve = list(checkpoint_in.equity_curve)
+        inference_dates = list(checkpoint_in.inference_dates)
+        previous_trade_date: str | None = checkpoint_in.last_trade_date
+    else:
+        equity_curve = []
+        inference_dates = []
+        previous_trade_date = None
+
+    initial_equity = broker.profile.initial_cash
+    started = perf_counter()
+    try:
+        try:
+            for trade_date in remaining_days:
+                day_end = datetime.combine(
+                    date.fromisoformat(trade_date), time.max, tzinfo=CN_TZ
+                )
+                inference_at = engine.schedule.at(trade_date)
+                bars = market.bars_for_day(trade_date)
+                due = engine.schedule.is_due(trade_date, previous_trade_date)
+                with engine.timer.phase("broker"):
+                    engine.broker.open_day(
+                        trade_date,
+                        bars,
+                        distributions=market.distributions_for_day(trade_date),
+                        delistings=market.delistings,
+                    )
+                    engine._match_due(inference_at, market)
+                if due:
+                    engine._infer(market, trade_date, inference_at)
+                    inference_dates.append(inference_at.isoformat())
+                with engine.timer.phase("broker"):
+                    engine._match_due(day_end, market)
+                    engine.broker.mark(bars)
+                    cash, positions = engine.broker.account_snapshot()
+                    equity = engine.broker.equity()
+                equity_curve.append(
+                    {
+                        "trade_date": trade_date,
+                        "initial_equity": initial_equity,
+                        "equity": equity,
+                        "cash": cash,
+                        "positions": dict(positions),
+                    }
+                )
+                previous_trade_date = trade_date
+        finally:
+            executor.close()  # type: ignore[attr-defined]
+    except BaseException as exc:
+        attach_strategy_resources(exc, executor)  # type: ignore[arg-type]
+        raise
+
+    prior_execs = checkpoint_in.executions if use_ckpt and checkpoint_in is not None else ()
+    prior_actions = (
+        checkpoint_in.corporate_actions if use_ckpt and checkpoint_in is not None else ()
+    )
+    replay = ReplayResult(
+        equity_curve=tuple(equity_curve),
+        executions=(*prior_execs, *(ex.to_record() for ex in broker.executions)),
+        corporate_actions=(
+            *prior_actions,
+            *(act.to_record() for act in broker.corporate_actions),
+        ),
+        inference_dates=tuple(inference_dates),
+        pending_orders=engine.inbox.records(),
+        wall_seconds=perf_counter() - started,
+        phase_seconds=engine.timer.to_record(),
+        resources=strategy_resource_usage(executor),  # type: ignore[arg-type]
+    )
+
+    out_ckpt: StepCheckpoint | None = None
+    if checkpoint_out_dir is not None and trade_dates:
+        try:
+            checkpoint_out_dir.parent.mkdir(parents=True, exist_ok=True)
+            if checkpoint_out_dir.exists():
+                discard_strategy_state(checkpoint_out_dir, config.sandbox.spec)
+            shutil.copytree(state_dir, checkpoint_out_dir)
+            _open_writable_tree(checkpoint_out_dir)
+            out_ckpt = StepCheckpoint(
+                span_start=span_start,
+                span_end=span_end,
+                last_trade_date=trade_dates[-1],
+                last_fit_date=engine._last_fit_date,
+                cash=float(broker.cash),
+                current_day=broker._current_day,
+                positions={sym: replace(pos) for sym, pos in broker.positions.items()},
+                lots=broker.lot_records(),
+                pending_orders=tuple(engine.inbox._orders),
+                equity_curve=replay.equity_curve,
+                executions=replay.executions,
+                corporate_actions=replay.corporate_actions,
+                inference_dates=replay.inference_dates,
+                state_snapshot_dir=checkpoint_out_dir,
+            )
+        except OSError:
+            if checkpoint_out_dir.exists():
+                shutil.rmtree(checkpoint_out_dir, ignore_errors=True)
+            out_ckpt = None
+
+    return replay, out_ckpt
+
+
 class PITDailyEvaluationBackend:
     """Evaluate one daily strategy only against its supplied PIT bundle."""
+
+    supports_step_checkpoints = True
 
     def __init__(
         self,
@@ -937,6 +1289,9 @@ class PITDailyEvaluationBackend:
         max_days: int | None = None,
         start_day: str | None = None,
         end_day: str | None = None,
+        checkpoint_in: StepCheckpoint | None = None,
+        checkpoint_out_dir: Path | None = None,
+        checkpoint_out: list[StepCheckpoint] | None = None,
     ) -> EvaluationResult:
         """Replay one revision over its slot, or over a span of slots.
 
@@ -1112,12 +1467,32 @@ class PITDailyEvaluationBackend:
 
         try:
             try:
-                replay = DailyStrategyPipeline(
-                    config,
-                    context_data=context_data,
-                    execution_price=span.execution_price,
-                    executor_factory=executor_factory,
-                ).run(daily, corporate_actions=corporate_actions, delistings=self.delistings)
+                if checkpoint_in is not None or checkpoint_out_dir is not None:
+                    replay, saved_ckpt = _run_checkpointable_replay(
+                        config,
+                        daily=daily,
+                        corporate_actions=corporate_actions,
+                        delistings=self.delistings,
+                        context_data=context_data,
+                        execution_price=span.execution_price,
+                        executor_factory=executor_factory,
+                        state_dir=state_dir,
+                        span_start=yyyymmdd(request.start),
+                        span_end=yyyymmdd(request.end),
+                        checkpoint_in=checkpoint_in if start_day is None and max_days is None else None,
+                        checkpoint_out_dir=(
+                            checkpoint_out_dir if start_day is None and max_days is None else None
+                        ),
+                    )
+                    if saved_ckpt is not None and checkpoint_out is not None:
+                        checkpoint_out.append(saved_ckpt)
+                else:
+                    replay = DailyStrategyPipeline(
+                        config,
+                        context_data=context_data,
+                        execution_price=span.execution_price,
+                        executor_factory=executor_factory,
+                    ).run(daily, corporate_actions=corporate_actions, delistings=self.delistings)
                 record = replay.to_record(
                     start=replay_start,
                     end=replay_end,
@@ -1205,6 +1580,7 @@ class PITDailyEvaluationBackend:
                     benchmark_index=self.benchmark_index,
                     permitted_boards=request.broker_profile.permitted_boards,
                     warmup=warmup,
+                    constituent_slots=(snapshot_dir, *replay_dirs),
                 )
             summary = finished_summary(
                 record, style, request, started_at=started_at, timer=timer
@@ -1229,6 +1605,60 @@ class PITDailyEvaluationBackend:
             discard_strategy_state(state_dir, self.sandbox.spec)
             if not keep_result_dir:
                 shutil.rmtree(result_dir, ignore_errors=True)
+
+    def verify_determinism(
+        self,
+        request: EvaluationRequest,
+        recorded_result_ref: str | Path,
+        *,
+        max_probe_days: int = 25,
+    ) -> tuple[bool, str]:
+        """Fast repeat-consistency check against ``recorded_result_ref``.
+
+        Replays enough leading trading days of ``request`` to cover at least
+        two decision invocations (up to ``max_probe_days`` trading days, with
+        no random-baseline draws) and checks exact bit-for-bit equality of the
+        resulting ``equity_curve`` against the recorded prefix."""
+
+        result_json = _result_json(recorded_result_ref)
+        recorded = read_json_object(result_json)
+        curve = list(recorded.get("equity_curve") or ())
+        if not curve:
+            return True, ""
+        dates = [str(row["trade_date"]) for row in curve]
+        inferences = [str(stamp)[:10].replace("-", "") for stamp in (recorded.get("inference_dates") or ())]
+        if len(inferences) >= 2 and inferences[1] in dates:
+            probe_days = min(len(dates), max(3, dates.index(inferences[1]) + 2), max_probe_days)
+        else:
+            probe_days = min(len(dates), 3, max_probe_days)
+        if probe_days < 1:
+            return True, ""
+        probe_eval = self.evaluate(request, max_days=probe_days)
+        probe_dir = Path(probe_eval.result_ref).parent
+        try:
+            probe_record = read_json_object(probe_eval.result_ref)
+            probe_curve = list(probe_record.get("equity_curve") or ())
+            if len(probe_curve) != probe_days:
+                return (
+                    False,
+                    f"repeat probe replayed {len(probe_curve)} day(s), expected {probe_days}",
+                )
+            for idx, (orig, now) in enumerate(
+                zip(curve[:probe_days], probe_curve, strict=True)
+            ):
+                if (
+                    orig.get("trade_date") != now.get("trade_date")
+                    or orig.get("equity") != now.get("equity")
+                    or orig.get("cash") != now.get("cash")
+                    or orig.get("positions") != now.get("positions")
+                ):
+                    return (
+                        False,
+                        f"repeat probe diverged on day {idx + 1} ({orig.get('trade_date')})",
+                    )
+            return True, ""
+        finally:
+            shutil.rmtree(probe_dir, ignore_errors=True)
 
     def require_prebuilt_asof_state(self, request: EvaluationRequest) -> None:
         """Refuse a replay whose first slot has no prebuilt as-of state.
@@ -2035,6 +2465,7 @@ __all__ = [
     "HistoricalMinuteSource",
     "PITDailyEvaluationBackend",
     "ResearchPITSnapshotProvider",
+    "StepCheckpoint",
     "prebuild_asof_stash",
     "required_release_raw_datasets",
 ]

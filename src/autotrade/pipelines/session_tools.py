@@ -43,6 +43,7 @@ from autotrade.environment.executor import (
     StrategyStateExceeded,
     StrategyTimedOut,
     caused_by,
+    discard_strategy_state,
     strategy_resources_of,
 )
 from autotrade.environment.identity import AgentRefStore
@@ -639,6 +640,10 @@ class SessionValidations:
             ),
             default=0,
         )
+        # Cached determinism probe results by artifact fingerprint, and
+        # end-of-step (DailyBroker, state_dir) checkpoints by (fingerprint, revision_id).
+        self._determinism_cache: dict[str, tuple[bool, str]] = {}
+        self._step_checkpoints: dict[tuple[str, str], object] = {}
 
     @property
     def test_horizon(self) -> str:
@@ -777,20 +782,129 @@ class SessionValidations:
     ) -> dict[str, object]:
         """Whether one Step of this session registers, as the Pipeline reads
         it (``experiment.check_registration``), with ``seed_replicates`` the
-        Steps it would register as its seed replicates. Registration only,
-        never a score. A node that is not a Step of this session does not
-        register.
+        Steps it would register as its seed replicates, plus pre-registration
+        determinism / repeat-consistency verification.
         """
 
         steps = {step.step_id: step for step in self.steps}
         if any(step_id not in steps for step_id in (node_id, *seed_replicates)):
             return {"passed": False, "reasons": [ConditionReason.NOT_A_SESSION_STEP]}
-        return check_registration(
+        gate = check_registration(
             research_step_record(steps[node_id]),
             experiment_dir=self.experiment_dir,
             acceptance=self.rules,
             seed_replicates=[research_step_record(steps[step_id]) for step_id in seed_replicates],
         )
+        if not gate.get("passed"):
+            return gate
+        ok, detail = self._verify_legs_deterministic((node_id, *seed_replicates), steps)
+        if not ok:
+            return {
+                **gate,
+                "passed": False,
+                "reasons": [ConditionReason.NONDETERMINISTIC],
+                "error": detail,
+            }
+        return gate
+
+    def _verify_legs_deterministic(
+        self,
+        leg_ids: Sequence[str],
+        steps: Mapping[str, StepResult],
+    ) -> tuple[bool, str]:
+        """Verify repeat consistency across same-bytes session steps, earlier
+        ``test_step`` reproductions, and the backend's fast repeat probe."""
+
+        # 1. Earlier test_step reproduction records for any nominated leg.
+        for record in self.tests:
+            for block in record.get("reproduction") or ():  # type: ignore[attr-defined]
+                if (
+                    isinstance(block, Mapping)
+                    and block.get("step_id") in leg_ids
+                    and block.get("reproduced") is False
+                ):
+                    return (
+                        False,
+                        f"{block.get('step_id')} diverged from step {block.get('against_step')}",
+                    )
+
+        # 2. Repeat Validations of the same bytes on the same span in this session.
+        by_fp_span: dict[tuple[str, str], list[StepResult]] = {}
+        for item in self.steps:
+            by_fp_span.setdefault((item.fingerprint, item.span), []).append(item)
+        for step_id in leg_ids:
+            leg = steps[step_id]
+            peers = by_fp_span.get((leg.fingerprint, leg.span), [])
+            if len(peers) > 1:
+                ref_series = series_pairs(
+                    result_analysis(
+                        recorded_path(self.experiment_dir, leg.validation.result_ref)
+                    ).get("strategy_daily")
+                )
+                for peer in peers:
+                    if peer.step_id == leg.step_id:
+                        continue
+                    peer_series = series_pairs(
+                        result_analysis(
+                            recorded_path(self.experiment_dir, peer.validation.result_ref)
+                        ).get("strategy_daily")
+                    )
+                    if peer_series != ref_series:
+                        return (
+                            False,
+                            (
+                                f"{leg.step_id} and {peer.step_id} hold identical bytes on span {leg.span} "
+                                "but produced different daily returns"
+                            ),
+                        )
+
+        # 3. Fast backend repeat probe (cached per fingerprint).
+        verify_fn = getattr(self.evaluator, "verify_determinism", None)
+        if callable(verify_fn):
+            for step_id in leg_ids:
+                leg = steps[step_id]
+                cached = self._determinism_cache.get(leg.fingerprint)
+                if cached is None:
+                    revision = self.artifact_store.revision(leg.revision_id)
+                    req = self.validation_request(revision, self.request.full_span)
+                    res_path = recorded_path(self.experiment_dir, leg.validation.result_ref)
+                    cached = verify_fn(req, res_path)
+                    self._determinism_cache[leg.fingerprint] = cached
+                if not cached[0]:
+                    return False, str(cached[1])
+        return True, ""
+
+    def checkpoint_root(self) -> Path:
+        return self.experiment_dir / ".host" / "step_checkpoints"
+
+    def checkpoint_for(self, fingerprint: str, revision_id: str, *, before_end_day: str) -> object | None:
+        ckpt = self._step_checkpoints.get((fingerprint, revision_id))
+        if ckpt is None:
+            return None
+        last_day = getattr(ckpt, "last_trade_date", None)
+        if not isinstance(last_day, str) or not last_day < before_end_day:
+            return None
+        snap_dir = getattr(ckpt, "state_snapshot_dir", None)
+        if not isinstance(snap_dir, Path) or not snap_dir.is_dir():
+            return None
+        return ckpt
+
+    def store_checkpoint(self, fingerprint: str, revision_id: str, checkpoint: object) -> None:
+        key = (fingerprint, revision_id)
+        old = self._step_checkpoints.get(key)
+        self._step_checkpoints[key] = checkpoint
+        if old is not None and old is not checkpoint:
+            old_dir = getattr(old, "state_snapshot_dir", None)
+            new_dir = getattr(checkpoint, "state_snapshot_dir", None)
+            if isinstance(old_dir, Path) and old_dir != new_dir and old_dir.exists():
+                discard_strategy_state(old_dir, self.evaluator.sandbox.spec)
+
+    def discard_checkpoint_obj(self, checkpoint: object | None) -> None:
+        if checkpoint is None:
+            return
+        snap_dir = getattr(checkpoint, "state_snapshot_dir", None)
+        if isinstance(snap_dir, Path) and snap_dir.exists():
+            discard_strategy_state(snap_dir, self.evaluator.sandbox.spec)
 
     def append_manifest_summary(self, summary: dict[str, object]) -> None:
         """Every backtest attempt, successful or not, lands in the run manifest.
@@ -1203,6 +1317,14 @@ def active_reading(
         "residual_excess": reading.get("residual_excess"),
         "tracking_error": graded["tracking_error"],
         "max_drawdown": benchmark.get("active_max_drawdown"),
+        **(
+            {
+                "dgtw_excess_annualized": graded["dgtw_excess_annualized"],
+                "dgtw_ir": graded["dgtw_ir"],
+            }
+            if "dgtw_excess_annualized" in graded
+            else {}
+        ),
         **{name: graded[name] for name, _series in FACTOR_SERIES if name in graded},
         "excess_at_cost_stress": summary_excess_at_cost_stress(
             graded, summary, cost_stress_multiplier=rules.cost_stress_multiplier
@@ -1236,6 +1358,11 @@ def book_reading(
         "return": summary.get("total_return"),
         "annualized_return": summary.get("annualized_return"),
         "excess_vs_benchmark": holder["raw_excess"],
+        **(
+            {"board_benchmark_excess": holder["board_benchmark_excess"]}
+            if "board_benchmark_excess" in holder
+            else {}
+        ),
         "baseline_return": holder["baseline_return"],
         "excess_vs_baseline": holder["plain_selection"],
         "max_drawdown": summary.get("max_drawdown"),
@@ -1435,26 +1562,18 @@ def replay_legs(
     *,
     max_concurrency: int,
     end_day: str | None = None,
+    checkpoints_in: Sequence[object | None] | None = None,
+    checkpoint_out_dirs: Sequence[Path | None] | None = None,
+    checkpoints_out: list[object | None] | None = None,
 ) -> list[_Replayed]:
-    """Replay prepared requests, at most ``max_concurrency`` at a time.
+    """Replay prepared requests, at most ``max_concurrency`` at a time."""
 
-    The one replay rule of ``validate``'s candidates and of a ``test``'s
-    candidate with its seed replicates, so a leg's card and clocks never
-    depend on which tool replays it: legs running side by side each take one
-    of the experiment's cards (:func:`leg_cards`) under both strategy clocks
-    widened to the width (:func:`_batch_replay_timeouts`); a width of one
-    attaches every card under the base clocks. ``end_day`` stops every replay
-    there (a test's horizon). Each evaluation owns its result directory, its
-    as-of view and its strategy container; the shared Timeview stash
-    serializes part publication with its own file locks. Outcomes come back
-    in input order, so the caller's bookkeeping does not depend on which
-    replay finished first.
-    """
+    supports_ckpt = bool(getattr(evaluator, "supports_step_checkpoints", False))
+    use_ckpts = supports_ckpt and (checkpoints_in is not None or checkpoint_out_dirs is not None)
+    if checkpoints_out is not None:
+        checkpoints_out[:] = [None] * len(requests)
 
     workers = min(len(requests), max_concurrency)
-    # One card per running leg, taken when the leg starts and handed back
-    # when it ends, so a leg never lands on a card another running leg
-    # holds while a free one waits.
     free_cards: queue.SimpleQueue[int] = queue.SimpleQueue()
     pinned = evaluator.sandbox.spec.gpu
     devices = pinned if isinstance(pinned, tuple) else ()
@@ -1468,12 +1587,27 @@ def replay_legs(
         if card is not None:
             request = replace(request, gpu_devices=(card,))
         started = time.perf_counter()
+        out_box: list[object] = []
         try:
-            evaluation = (
-                evaluator.evaluate(request)
-                if end_day is None
-                else evaluator.evaluate(request, end_day=end_day)
-            )
+            if use_ckpts:
+                ckpt_in = checkpoints_in[index] if checkpoints_in is not None else None
+                ckpt_dir = checkpoint_out_dirs[index] if checkpoint_out_dirs is not None else None
+                kwargs: dict[str, object] = {
+                    "checkpoint_in": ckpt_in,
+                    "checkpoint_out_dir": ckpt_dir,
+                    "checkpoint_out": out_box,
+                }
+                if end_day is not None:
+                    kwargs["end_day"] = end_day
+                evaluation = evaluator.evaluate(request, **kwargs)  # type: ignore[call-arg]
+                if out_box and checkpoints_out is not None:
+                    checkpoints_out[index] = out_box[0]
+            else:
+                evaluation = (
+                    evaluator.evaluate(request)
+                    if end_day is None
+                    else evaluator.evaluate(request, end_day=end_day)
+                )
         except SessionInterrupt:
             raise
         except Exception as exc:  # noqa: BLE001 - the text IS this leg's result
@@ -1500,8 +1634,161 @@ def replay_legs(
                 interrupt = exc
     if interrupt is not None:
         raise interrupt
-    # Every leg returned its outcome or raised: none is missing here.
     return [outcomes[index] for index in range(len(requests))]
+
+
+def _replay_unified_validate_queue(
+    evaluator: EvaluationBackend,
+    research_requests: Sequence[EvaluationRequest],
+    revealed_requests: Sequence[EvaluationRequest],
+    *,
+    max_concurrency: int,
+    revealed_end_day: str,
+    revealed_checkpoints_in: Sequence[object | None] | None = None,
+    revealed_checkpoint_out_dirs: Sequence[Path | None] | None = None,
+    revealed_checkpoints_out: list[object | None] | None = None,
+) -> tuple[list[_Replayed], dict[int, _Replayed]]:
+    """Flatten ``ValidateTool``'s two-wave barrier into one unified async job
+    queue: as soon as candidate ``i``'s ``research`` replay completes, its
+    ``revealed`` replay is immediately scheduled on the freed slot/card without
+    waiting for slower siblings' ``research`` replays to finish."""
+
+    import threading
+
+    count = len(research_requests)
+    supports_ckpt = bool(getattr(evaluator, "supports_step_checkpoints", False))
+    use_ckpts = supports_ckpt and (
+        revealed_checkpoints_in is not None or revealed_checkpoint_out_dirs is not None
+    )
+    if revealed_checkpoints_out is not None:
+        revealed_checkpoints_out[:] = [None] * count
+
+    workers = min(count, max_concurrency)
+    free_cards: queue.SimpleQueue[int] = queue.SimpleQueue()
+    pinned = evaluator.sandbox.spec.gpu
+    devices = pinned if isinstance(pinned, tuple) else ()
+    cards = leg_cards(devices, workers)
+    for card in cards:
+        free_cards.put(card)
+
+    def run_research(index: int) -> _Replayed:
+        card = free_cards.get() if cards else None
+        req = research_requests[index]
+        if card is not None:
+            req = replace(req, gpu_devices=(card,))
+        started = time.perf_counter()
+        try:
+            evaluation = evaluator.evaluate(req)
+        except SessionInterrupt:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return _Replayed(None, exc, started, time.perf_counter(), card)
+        finally:
+            if card is not None:
+                free_cards.put(card)
+        return _Replayed(evaluation, None, started, time.perf_counter(), card)
+
+    def run_revealed(index: int) -> _Replayed:
+        card = free_cards.get() if cards else None
+        req = revealed_requests[index]
+        if card is not None:
+            req = replace(req, gpu_devices=(card,))
+        started = time.perf_counter()
+        out_box: list[object] = []
+        try:
+            if use_ckpts:
+                ckpt_in = (
+                    revealed_checkpoints_in[index]
+                    if revealed_checkpoints_in is not None
+                    else None
+                )
+                ckpt_dir = (
+                    revealed_checkpoint_out_dirs[index]
+                    if revealed_checkpoint_out_dirs is not None
+                    else None
+                )
+                evaluation = evaluator.evaluate(  # type: ignore[call-arg]
+                    req,
+                    end_day=revealed_end_day,
+                    checkpoint_in=ckpt_in,
+                    checkpoint_out_dir=ckpt_dir,
+                    checkpoint_out=out_box,
+                )
+                if out_box and revealed_checkpoints_out is not None:
+                    revealed_checkpoints_out[index] = out_box[0]
+            else:
+                evaluation = evaluator.evaluate(req, end_day=revealed_end_day)
+        except SessionInterrupt:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return _Replayed(None, exc, started, time.perf_counter(), card)
+        finally:
+            if card is not None:
+                free_cards.put(card)
+        return _Replayed(evaluation, None, started, time.perf_counter(), card)
+
+    research_outcomes: dict[int, _Replayed] = {}
+    revealed_outcomes: dict[int, _Replayed] = {}
+
+    if workers <= 1:
+        for idx in range(count):
+            res_out = run_research(idx)
+            research_outcomes[idx] = res_out
+            if res_out.evaluation is not None:
+                revealed_outcomes[idx] = run_revealed(idx)
+        return [research_outcomes[idx] for idx in range(count)], revealed_outcomes
+
+    job_queue: queue.PriorityQueue[tuple[int, int]] = queue.PriorityQueue()
+    for idx in range(count):
+        job_queue.put((0, idx))
+    lock = threading.Lock()
+    in_flight = count
+    interrupt: SessionInterrupt | None = None
+
+    def worker_loop() -> None:
+        nonlocal in_flight, interrupt
+        while True:
+            wave, idx = job_queue.get()
+            if wave >= 2:
+                return
+            spawned = False
+            try:
+                if interrupt is not None:
+                    continue
+                if wave == 0:
+                    res_out = run_research(idx)
+                    with lock:
+                        research_outcomes[idx] = res_out
+                        if res_out.evaluation is not None and interrupt is None:
+                            in_flight += 1
+                            spawned = True
+                    if spawned:
+                        job_queue.put((1, idx))
+                else:
+                    rev_out = run_revealed(idx)
+                    with lock:
+                        revealed_outcomes[idx] = rev_out
+            except SessionInterrupt as exc:
+                with lock:
+                    interrupt = exc
+            finally:
+                with lock:
+                    in_flight -= 1
+                    done = in_flight == 0
+                if done:
+                    for _ in range(workers):
+                        job_queue.put((2, 0))
+
+    with (
+        _batch_replay_timeouts(evaluator, workers),
+        ThreadPoolExecutor(max_workers=workers, thread_name_prefix="replay-leg") as pool,
+    ):
+        worker_futures = [pool.submit(worker_loop) for _ in range(workers)]
+        for fut in worker_futures:
+            fut.result()
+    if interrupt is not None:
+        raise interrupt
+    return [research_outcomes[idx] for idx in range(count)], revealed_outcomes
 
 
 def leg_row(
@@ -1815,12 +2102,70 @@ class ValidateTool(SessionTimeBudgetAware):
         # The revealed span stops where its last tested step ends, as the
         # test that revealed that step did.
         end_day = None if revealed is None else self.backtest.steps_plan.horizon_after(revealed)
-        outcomes = replay_legs(
-            self.backtest.evaluator,
-            [self.backtest.validation_request(revision, span) for revision in revisions],
-            max_concurrency=self.max_concurrency,
-            end_day=end_day,
-        )
+        want_inline_revealed = span.label == FULL_SPAN and bool(self.backtest.tests)
+        precomputed_revealed: dict[int, _Replayed] | None = None
+        new_ckpts: list[object | None] = []
+        if want_inline_revealed:
+            rev_span, rev_tested = self.backtest.span(REVEALED_SPAN)
+            rev_end_day = self.backtest.steps_plan.horizon_after(rev_tested)  # type: ignore[arg-type]
+            ckpts_in = [
+                self.backtest.checkpoint_for(
+                    str(chk["fingerprint"]), rev.revision_id, before_end_day=rev_end_day
+                )
+                for chk, rev in zip(checks, revisions, strict=True)
+            ]
+            ckpt_dirs = [
+                self.backtest.checkpoint_root() / f"val_{batch_id}_{idx}_{uuid.uuid4().hex[:8]}"
+                for idx in range(len(revisions))
+            ]
+            outcomes, precomputed_revealed = _replay_unified_validate_queue(
+                self.backtest.evaluator,
+                [self.backtest.validation_request(revision, span) for revision in revisions],
+                [self.backtest.validation_request(revision, rev_span) for revision in revisions],
+                max_concurrency=self.max_concurrency,
+                revealed_end_day=rev_end_day,
+                revealed_checkpoints_in=ckpts_in,
+                revealed_checkpoint_out_dirs=ckpt_dirs,
+                revealed_checkpoints_out=new_ckpts,
+            )
+            for chk, rev, idx, ckpt in zip(checks, revisions, range(len(revisions)), new_ckpts, strict=True):
+                rev_out = precomputed_revealed.get(idx)
+                if ckpt is not None and rev_out is not None and rev_out.evaluation is not None:
+                    self.backtest.store_checkpoint(str(chk["fingerprint"]), rev.revision_id, ckpt)
+                else:
+                    self.backtest.discard_checkpoint_obj(ckpt)
+        elif revealed is not None and end_day is not None:
+            ckpts_in = [
+                self.backtest.checkpoint_for(
+                    str(chk["fingerprint"]), rev.revision_id, before_end_day=end_day
+                )
+                for chk, rev in zip(checks, revisions, strict=True)
+            ]
+            ckpt_dirs = [
+                self.backtest.checkpoint_root() / f"rev_{batch_id}_{idx}_{uuid.uuid4().hex[:8]}"
+                for idx in range(len(revisions))
+            ]
+            outcomes = replay_legs(
+                self.backtest.evaluator,
+                [self.backtest.validation_request(revision, span) for revision in revisions],
+                max_concurrency=self.max_concurrency,
+                end_day=end_day,
+                checkpoints_in=ckpts_in,
+                checkpoint_out_dirs=ckpt_dirs,
+                checkpoints_out=new_ckpts,
+            )
+            for chk, rev, out, ckpt in zip(checks, revisions, outcomes, new_ckpts, strict=True):
+                if ckpt is not None and out.evaluation is not None:
+                    self.backtest.store_checkpoint(str(chk["fingerprint"]), rev.revision_id, ckpt)
+                else:
+                    self.backtest.discard_checkpoint_obj(ckpt)
+        else:
+            outcomes = replay_legs(
+                self.backtest.evaluator,
+                [self.backtest.validation_request(revision, span) for revision in revisions],
+                max_concurrency=self.max_concurrency,
+                end_day=end_day,
+            )
         # How many candidates the host, not the strategy, failed: measured
         # nothing, so the row says the candidate may be resent unchanged.
         environment_failures = sum(
@@ -1835,6 +2180,7 @@ class ValidateTool(SessionTimeBudgetAware):
         # LLM call.
         rows: list[dict[str, object]] = []
         recorded: list[tuple[dict[str, object], StepResult]] = []
+        recorded_indices: list[int] = []
         try:
             for index, (candidate, check, revision, result_name, replayed) in enumerate(
                 zip(candidates, checks, revisions, result_names, outcomes, strict=True)
@@ -1884,6 +2230,7 @@ class ValidateTool(SessionTimeBudgetAware):
                         )
                     )
                     recorded.append((row, self.backtest.steps[-1]))
+                    recorded_indices.append(index)
                     if len(recorded) == 1:
                         # The batch's first reading is what the allowance
                         # rations: the call counts here, once, and a batch
@@ -1921,7 +2268,12 @@ class ValidateTool(SessionTimeBudgetAware):
         )
         if span.label == FULL_SPAN and self.backtest.tests:
             # Every full-span node, once a step is tested, read over it too.
-            self._read_revealed(recorded, batch_id, control)
+            pre_outcomes = (
+                [precomputed_revealed[idx] for idx in recorded_indices]
+                if precomputed_revealed is not None
+                else None
+            )
+            self._read_revealed(recorded, batch_id, control, precomputed_outcomes=pre_outcomes)
         # One span, one length, one threshold: a row whose regression read a
         # different number of days keeps its own.
         threshold = next((value for value in thresholds if value is not None), None)
@@ -2349,6 +2701,8 @@ class ValidateTool(SessionTimeBudgetAware):
         recorded: Sequence[tuple[dict[str, object], StepResult]],
         batch_id: str,
         control: str | None,
+        *,
+        precomputed_outcomes: Sequence[_Replayed] | None = None,
     ) -> None:
         """Each recorded row of a full-span call made once a step is tested
         gets ``revealed``: its candidate over the tested steps, replayed and
@@ -2357,24 +2711,22 @@ class ValidateTool(SessionTimeBudgetAware):
         ``active``, and read against the batch's ``control`` leg over those
         steps as its row is over the research years
         (:meth:`_read_versus_control`). A replay that fails gives its class
-        alone, as a failed revealed candidate does, and the host keeps the rest.
-
-        A reading only: no node, record or registration reads it, so each
-        node, its testability and the allowance are what its research replay
-        made them. Those replays have all finished, so they ran at the width
-        and clocks they always do; these share the call's replay width.
-        """
+        alone, as a failed revealed candidate does, and the host keeps the rest."""
 
         backtest = self.backtest
         span, tested = backtest.span(REVEALED_SPAN)
-        outcomes = replay_legs(
-            backtest.evaluator,
-            [
-                backtest.validation_request(backtest.artifact_store.revision(step.revision_id), span)
-                for _row, step in recorded
-            ],
-            max_concurrency=self.max_concurrency,
-            end_day=backtest.steps_plan.horizon_after(tested),  # type: ignore[arg-type]
+        outcomes = (
+            list(precomputed_outcomes)
+            if precomputed_outcomes is not None
+            else replay_legs(
+                backtest.evaluator,
+                [
+                    backtest.validation_request(backtest.artifact_store.revision(step.revision_id), span)
+                    for _row, step in recorded
+                ],
+                max_concurrency=self.max_concurrency,
+                end_day=backtest.steps_plan.horizon_after(tested),  # type: ignore[arg-type]
+            )
         )
         replays: dict[str, tuple[dict[str, object], str]] = {}
         for (row, _step), replayed in zip(recorded, outcomes, strict=True):
@@ -2545,12 +2897,31 @@ class TestTool(SessionTimeBudgetAware):
             except (FileNotFoundError, RuntimeError) as exc:
                 raise EnvironmentBlocked(f"test step {step}: {_public_error_text(exc)}") from exc
             started = time.perf_counter()
+            ckpts_in = [
+                backtest.checkpoint_for(
+                    leg.fingerprint, leg.revision_id, before_end_day=test_horizon
+                )
+                for leg in legs
+            ]
+            ckpt_dirs = [
+                backtest.checkpoint_root() / f"test_s{step}_{idx}_{uuid.uuid4().hex[:8]}"
+                for idx in range(len(legs))
+            ]
+            new_ckpts: list[object | None] = []
             outcomes = replay_legs(
-                backtest.evaluator, requests, max_concurrency=self.max_concurrency, end_day=test_horizon
+                backtest.evaluator,
+                requests,
+                max_concurrency=self.max_concurrency,
+                end_day=test_horizon,
+                checkpoints_in=ckpts_in,
+                checkpoint_out_dirs=ckpt_dirs,
+                checkpoints_out=new_ckpts,
             )
             backtest.test_replays += 1
             failed = _failed_leg(outcomes)
             if failed is not None:
+                for ckpt in new_ckpts:
+                    backtest.discard_checkpoint_obj(ckpt)
                 index, exc = failed
                 # The step is not recorded, so the session reads the failure's
                 # class alone (the reason, also read by a resumed attempt,
@@ -2583,6 +2954,11 @@ class TestTool(SessionTimeBudgetAware):
                     },
                 ) from exc
             self._environment_failed = 0
+            for leg, outcome, ckpt in zip(legs, outcomes, new_ckpts, strict=True):
+                if ckpt is not None and outcome.evaluation is not None:
+                    backtest.store_checkpoint(leg.fingerprint, leg.revision_id, ckpt)
+                else:
+                    backtest.discard_checkpoint_obj(ckpt)
             evaluation = outcomes[0].evaluation
             assert evaluation is not None
             replay, analysis = replay_and_analysis(evaluation.result_ref)
@@ -2766,6 +3142,13 @@ SIGNIFICANCE_KEYS = (
     "residual_excess",
     "residual_tracking_error",
     *(name for name, _series in FACTOR_SERIES),
+    "dgtw_excess_annualized",
+    "dgtw_ir",
+    "trimmed_information_ratio",
+    "trimmed_t_stat",
+    "best_step",
+    "ex_best_step_information_ratio",
+    "ex_best_step_excess",
     "days",
     "years",
 )

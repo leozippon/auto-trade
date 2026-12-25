@@ -377,3 +377,64 @@ def test_a_leg_is_compared_exactly_with_the_latest_earlier_replay_of_its_bytes()
     assert compared([*series, ["20200806", 0.5]]) == {"reproduced": True, "days": 3, "differing_days": 0, "against_step": 2}
     assert compared([series[0], ["20200804", math.nextafter(-0.002, 0.0)], series[2]])["differing_days"] == 1
     assert compared([series[0], series[2]]) == {"reproduced": False, "days": 3, "differing_days": 1, "against_step": 2}
+
+
+def test_outlier_robust_twelve_quarter_scoring_rejects_single_quarter_mirage_and_passes_consistent_skill() -> None:
+    """A 12-quarter validation record where 11 quarters fail (or sit flat) and
+    one extreme quarter (like 2024 Q1) spikes by +9 sigma clears the naive
+    full-span OLS residual-IR threshold, but fails Huber-trimmed IR and
+    ex-best-step excess, so ``significant`` is False; a strategy with moderate
+    consistent skill across all 12 quarters clears both and stays significant."""
+
+    rng = np.random.default_rng(2024)
+    n_steps = 12
+    days_per_step = 61
+    total_days = n_steps * days_per_step
+    all_days = _days("20220801", total_days)
+
+    def build_entries(step_alphas_ann: list[float]) -> list[dict[str, object]]:
+        entries = []
+        for k, alpha_ann in enumerate(step_alphas_ann):
+            chunk_days = all_days[k * days_per_step : (k + 1) * days_per_step]
+            market = rng.normal(0.0, 0.01, days_per_step)
+            legs = rng.normal(0.0, 0.004, (3, days_per_step))
+            baseline = 0.9 * market
+            noise = rng.normal(0.0, 0.06 / math.sqrt(244), days_per_step)
+            noise -= noise.mean()
+            active = alpha_ann / 244.0 + noise
+            daily = [
+                [
+                    day,
+                    float(baseline[i] + active[i]),
+                    float(baseline[i]),
+                    float(market[i]),
+                    float(legs[0, i]),
+                    float(legs[1, i]),
+                    float(legs[2, i]),
+                ]
+                for i, day in enumerate(chunk_days)
+            ]
+            entries.append({"daily": daily, "turnover": 0.4})
+        return entries
+
+    # 1. Single-quarter lottery mirage: 11 losing quarters (-1.5%/yr) + Q7 spike (+110%/yr).
+    mirage_alphas = [-0.015] * 6 + [1.10] + [-0.015] * 5
+    mirage = record_significance(build_entries(mirage_alphas), alpha=0.05)
+    assert mirage["steps"] == 12
+    # Naive stitched OLS IR clears the 3-year threshold (~0.95) with positive plain_excess!
+    assert mirage["residual_information_ratio"] > mirage["threshold"]
+    assert mirage["plain_excess"] > 0
+    # Outlier-robust metrics expose Q7 and reject significance!
+    assert mirage["best_step"] == 7
+    assert mirage["trimmed_information_ratio"] < mirage["threshold"]
+    assert mirage["ex_best_step_excess"] < 0
+    assert mirage["significant"] is False
+
+    # 2. Consistent 12-quarter skill (+8.5%/yr across quarters with te ~ 6%/yr => IR ~ 1.4 > 0.95).
+    consistent_alphas = [0.075, 0.09, 0.08, 0.095, 0.085, 0.07, 0.10, 0.085, 0.09, 0.08, 0.075, 0.095]
+    consistent = record_significance(build_entries(consistent_alphas), alpha=0.05)
+    assert consistent["residual_information_ratio"] > consistent["threshold"]
+    assert consistent["trimmed_information_ratio"] > consistent["threshold"]
+    assert consistent["trimmed_t_stat"] > 1.6449
+    assert consistent["ex_best_step_excess"] > 0
+    assert consistent["significant"] is True

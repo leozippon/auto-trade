@@ -949,3 +949,89 @@ def test_a_reading_is_weighed_by_its_null_p_value_and_readings_pool_by_their_yea
     assert pooled["z"] == pytest.approx(pooled["residual_information_ratio"] * 2.0)
     assert pooled["p_value"] == pytest.approx(1.0 - NormalDist().cdf(pooled["z"]))
     assert verdict.pooled_reading([]) == {"count": 0, "unmeasured": 0}
+
+
+def test_negative_beta_long_short_ols_inflation_and_dgtw_losers_are_never_significant():
+    """A long-only book with negative loading on a high-return long-short style
+    leg (e.g. turnover_beta = -0.7 against a +25%/yr low-minus-high turnover
+    factor) gets +17.5%/yr phantom OLS intercept that cannot be collected
+    long-only. ``significance_flag`` rejects both DGTW money-losers
+    (``dgtw_excess_annualized <= 0``) and cliff-gamers whose tiny positive
+    ``plain_excess`` / ``dgtw_excess_annualized`` sit below the threshold, while
+    surfacing ``dgtw_ir``, ``dgtw_excess_annualized`` and
+    ``board_benchmark_excess`` in verdict readings."""
+
+    rng = np.random.default_rng(77)
+    n = len(FORWARD_DAYS)
+    market = rng.normal(0.0002, 0.01, n)
+    size = rng.normal(0.0, 0.005, n)
+    value = rng.normal(0.0, 0.004, n)
+    # Long-short turnover leg earns +28%/yr.
+    turnover = rng.normal(0.28 / TRADING_DAYS_PER_YEAR, 0.008, n)
+    noise = rng.normal(0.0, 0.002, n)
+    noise -= noise.mean()
+
+    # Book has tiny +0.2%/yr plain active excess against baseline, negative
+    # DGTW excess (-3%/yr vs same-characteristic peers), and turnover_beta = -0.6
+    # so OLS residual_excess = 0.002 + 0.6 * 0.28 ≈ +17%/yr (IR >> threshold!).
+    baseline = 0.9 * market
+    active = 0.002 / TRADING_DAYS_PER_YEAR - 0.6 * (turnover - turnover.mean()) + noise
+    strategy = baseline + active
+    dgtw_bench = strategy + 0.03 / TRADING_DAYS_PER_YEAR  # strategy loses -3%/yr to DGTW peers
+    board_bench = 0.8 * market
+
+    sidecar = {
+        "strategy_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, strategy)],
+        "baseline_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, baseline)],
+        "benchmark_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, market)],
+        "board_benchmark_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, board_bench)],
+        "dgtw_benchmark_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, dgtw_bench)],
+        "size_factor_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, size)],
+        "value_factor_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, value)],
+        "turnover_factor_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, turnover)],
+        "baseline": {"k": BASELINE_DRAWS},
+    }
+    # Give turnover a positive mean so OLS intercept is inflated while active mean stays +0.2%/yr.
+    reading = verdict.residual_reading(sidecar, alpha=0.05)
+    assert reading["turnover_beta"] < -0.5
+    assert reading["residual_information_ratio"] > reading["threshold"] * 2
+    assert reading["dgtw_excess_annualized"] < 0
+    graded = verdict.graded_statistics(sidecar)
+    assert graded["plain_excess"] > 0
+
+    # 1. DGTW money-loser is rejected despite plain_excess > 0 and OLS IR >> threshold!
+    assert verdict.significance_flag(reading, graded["plain_excess"]) == {"significant": False}
+    fwd = _forward(sidecar)
+    assert fwd["residual_reading"]["significant"] is False
+    assert fwd["dgtw_excess_annualized"] < 0 and fwd["dgtw_ir"] < 0
+    assert "board_benchmark_excess" in fwd
+    assert "board_benchmark_return" in fwd["raw_readings"]
+
+    # 2. Even if DGTW excess is nudged barely positive (+0.2%/yr cliff-gaming),
+    # negative long-short style beta cannot inflate OLS residual IR above collectable active excess!
+    cliff_sidecar = {
+        **sidecar,
+        "dgtw_benchmark_daily": [
+            [d, float(v - 0.002 / TRADING_DAYS_PER_YEAR)] for d, v in zip(FORWARD_DAYS, strategy)
+        ],
+    }
+    cliff_reading = verdict.residual_reading(cliff_sidecar, alpha=0.05)
+    assert cliff_reading["dgtw_excess_annualized"] == pytest.approx(0.002, abs=1e-6)
+    assert cliff_reading["residual_information_ratio"] > cliff_reading["threshold"] * 2
+    assert verdict.significance_flag(cliff_reading, graded["plain_excess"]) == {"significant": False}
+
+    # 3. Genuine cell-level selection (+12%/yr DGTW active excess) passes cleanly!
+    skilled_active = 0.12 / TRADING_DAYS_PER_YEAR - 0.2 * (turnover - turnover.mean()) + noise
+    skilled_strategy = baseline + skilled_active
+    skilled_sidecar = {
+        **sidecar,
+        "strategy_daily": [[d, float(v)] for d, v in zip(FORWARD_DAYS, skilled_strategy)],
+        "dgtw_benchmark_daily": [
+            [d, float(v - 0.12 / TRADING_DAYS_PER_YEAR - rng.normal(0.0, 0.001))]
+            for d, v in zip(FORWARD_DAYS, skilled_strategy)
+        ],
+    }
+    skilled_fwd = _forward(skilled_sidecar)
+    assert skilled_fwd["dgtw_excess_annualized"] > 0.10
+    assert skilled_fwd["dgtw_ir"] > 1.5
+    assert skilled_fwd["residual_reading"]["significant"] is True
