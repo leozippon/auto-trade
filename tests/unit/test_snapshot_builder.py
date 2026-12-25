@@ -520,19 +520,18 @@ class SnapshotBuilderTest(unittest.TestCase):
             self.assertNotIn("20211008", set(auction["trade_date"]))
             self.assertIn("20210930", set(auction["trade_date"]))
 
-            # Auction visibility is the uniform official 09:29 constant:
-            # invisible at 09:28, visible from 09:29 on, regardless of when
-            # the partition actually landed.
-            boundary_out = Path(tmp) / "snap_at_0928"
+            # Auction visibility is the uniform 09:26 post-auction constant:
+            # invisible at 09:25 (DECISION above), visible from 09:26 on.
+            boundary_out = Path(tmp) / "snap_at_0925"
             builder.build_decision_snapshot(
-                datetime(2021, 10, 8, 9, 28, tzinfo=CN_TZ), boundary_out, CONFIG
+                datetime(2021, 10, 8, 9, 25, tzinfo=CN_TZ), boundary_out, CONFIG
             )
             self.assertNotIn(
                 "20211008", set(pd.read_parquet(boundary_out / "auction.parquet")["trade_date"])
             )
             after_out = Path(tmp) / "snap_after_auction"
             builder.build_decision_snapshot(
-                datetime(2021, 10, 8, 9, 30, tzinfo=CN_TZ), after_out, CONFIG
+                datetime(2021, 10, 8, 9, 26, tzinfo=CN_TZ), after_out, CONFIG
             )
             after_auction = pd.read_parquet(after_out / "auction.parquet")
             self.assertIn("20211008", set(after_auction["trade_date"]))
@@ -548,7 +547,7 @@ class SnapshotBuilderTest(unittest.TestCase):
                 auction_row["available_at_rule"],
                 "official:latest_publish_time",
             )
-            self.assertEqual(str(auction_row["available_at"]), "2021-10-08T09:29:00+08:00")
+            self.assertEqual(str(auction_row["available_at"]), "2021-10-08T09:26:00+08:00")
             after_manifest = load_snapshot_manifest(after_out)
             self.assertEqual(after_manifest["domains"]["auction"]["units"], "unit_contract")
             self.assertEqual(
@@ -2051,21 +2050,24 @@ class SnapshotBuilderTest(unittest.TestCase):
             ann("601995.SH", "20221027", report + "（摘要）",
                 clouds("shgonggao/2022/2022-10-27/8a1f3d58560b11ed9d6dfa163e26e5de"), eod("2022-10-27")),
         ]
+        def anns_overnight(day: str) -> str:
+            return f"{day} 23:15:00+08:00"
+
         kept = [
-            ("002285.SZ", "关于实际控制人投资世联启航一号基金暨关联交易的公告", "2015-08-11 00:00:00+08:00"),
-            ("000988.SZ", "独立董事关于第七届董事会第十二次会议相关事项的独立意见", eod("2018-08-04")),
-            ("300070.SZ", "关于完成选举公司独立董事的公告", eod("2020-02-28")),
-            ("000513.SZ", "H股公告：证券变动月报表", eod("2024-11-02")),
-            ("600282.SH", sh_title, eod("2021-06-19")),
-            ("831167.BJ", "第四届监事会第四次会议决议公告", eod("2023-10-27")),
-            ("150001.SZ", "关于基金份额折算的公告", eod("2022-12-23")),
-            ("002076.SZ", "股票交易异常波动公告", "2025-05-07 18:00:00+08:00"),
-            ("002594.SZ", "比亚迪股份：海外监管公告", eod("2016-07-21")),
-            ("002594.SZ", "比亚迪股份：海外监管公告", eod("2016-07-21")),
-            ("688779.SH", "五矿新能源材料（湖南）股份有限公司2026年半年度报告", "2026-08-17 18:04:21+08:00"),
-            ("688779.SH", "五矿新能源材料（湖南）股份有限公司2026年半年度报告摘要", "2026-08-17 18:04:31+08:00"),
-            ("601995.SH", report, eod("2022-10-27")),
-            ("601995.SH", report + "（摘要）", eod("2022-10-27")),
+            ("002285.SZ", "关于实际控制人投资世联启航一号基金暨关联交易的公告", anns_overnight("2015-08-11")),
+            ("000988.SZ", "独立董事关于第七届董事会第十二次会议相关事项的独立意见", anns_overnight("2018-08-04")),
+            ("300070.SZ", "关于完成选举公司独立董事的公告", anns_overnight("2020-02-28")),
+            ("000513.SZ", "H股公告：证券变动月报表", anns_overnight("2024-11-02")),
+            ("600282.SH", sh_title, anns_overnight("2021-06-19")),
+            ("831167.BJ", "第四届监事会第四次会议决议公告", anns_overnight("2023-10-27")),
+            ("150001.SZ", "关于基金份额折算的公告", anns_overnight("2022-12-23")),
+            ("002076.SZ", "股票交易异常波动公告", anns_overnight("2025-05-07")),
+            ("002594.SZ", "比亚迪股份：海外监管公告", anns_overnight("2016-07-21")),
+            ("002594.SZ", "比亚迪股份：海外监管公告", anns_overnight("2016-07-21")),
+            ("688779.SH", "五矿新能源材料（湖南）股份有限公司2026年半年度报告", anns_overnight("2026-08-18")),
+            ("688779.SH", "五矿新能源材料（湖南）股份有限公司2026年半年度报告摘要", anns_overnight("2026-08-18")),
+            ("601995.SH", report, anns_overnight("2022-10-27")),
+            ("601995.SH", report + "（摘要）", anns_overnight("2022-10-27")),
         ]
         config = SnapshotConfig(
             events_datasets=(), macro_datasets=(), fundamental_datasets=(), text_datasets=("anns_d",),

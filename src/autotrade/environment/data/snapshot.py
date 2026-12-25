@@ -54,6 +54,8 @@ from autotrade.environment.data.contracts import (
     DOMAIN_STATUS_FILES,
     MACRO_DATASET_CONTRACTS,
     STK_AUCTION_PRICE_ABS_TOLERANCE,
+    STK_AUCTION_PUBLISH_CLOCK,
+    TEXT_DATASET_CONTRACTS,
     DatasetContract,
     read_committed_raw_generation,
     updater_lock_path,
@@ -83,8 +85,11 @@ from autotrade.environment.data.units import (
     validate_snapshot_units,
 )
 from autotrade.environment.data.universe import (
+    SW2021_EFFECTIVE_DAY,
+    IndustryMembershipError,
     apply_screen,
     build_universe,
+    names_as_of,
     screened_codes,
 )
 from autotrade.environment.distributions import distribution_record_date
@@ -153,15 +158,11 @@ class FundamentalAuditScopeError(ValueError):
 FORWARD_EVENT_DATE_COLUMNS = {"share_float_complete": "float_date"}
 
 # Auction visibility is one constant for every trade date in every vintage:
-# 09:29 of the trade date, the exchange's official publication deadline. This
-# models SOURCE publication truth, exactly like the margin family's official
-# rule stamps: the exchange published the data at 09:29 whether or not our
-# capture pipeline landed it on time, and historical multi-day gaps were our
-# own script defects, not source unavailability — the user's explicit
-# decision is to backtest against the corrected world rather than replicate
-# pipeline outages. Observed landing times stay in the sidecars as
-# operational evidence only.
-_AUCTION_PUBLISH_CLOCK = "09:29:00"
+# 09:26 of the trade date, immediately after the 09:25 exchange call-auction
+# clearing publication so a 09:26 pre-open decision sees same-day opening
+# auction alongside 08:55 kpl_list and 09:07 prior-day margin/margin_detail.
+# Observed landing times stay in the sidecars as operational evidence only.
+_AUCTION_PUBLISH_CLOCK = STK_AUCTION_PUBLISH_CLOCK
 
 # A task of the domain pool: its name, the tasks whose results it waits for,
 # and the function that returns a domain's manifest entry and its file's build
@@ -294,6 +295,12 @@ class SnapshotBuilder:
             frame = apply_screen(build_universe(self.raw_dir, decision_time, industry=True), screened)
             return frame, {"rows": len(frame)}
 
+        def universe_history(screened, done):
+            trade_dates = list(done["daily"][0].get("trade_dates") or ())
+            asof_days = _monthly_asof_days(trade_dates, decision_time.strftime("%Y%m%d"))
+            frame = _build_universe_history(self.raw_dir, asof_days, screened, require_tables=True)
+            return frame, {"rows": len(frame), "vintages": len(asof_days)}
+
         with self._raw_lake_guard() as raw_generation:
             data_quality_warnings = self._domain_status_gates(config)
             for domain, note in data_quality_warnings.items():
@@ -328,6 +335,7 @@ class SnapshotBuilder:
                     ("auction", "auction.parquet", (), auction),
                     ("fundamentals", "fundamentals.parquet", (), fundamentals),
                     ("universe", "universe.parquet", (), universe),
+                    ("universe_history", "universe_history.parquet", ("daily",), universe_history),
                     ("events", "events.parquet", (), events),
                 ],
             )
@@ -419,6 +427,15 @@ class SnapshotBuilder:
             frame = apply_screen(frame, screened)
             return frame, {**meta, "rows": len(frame)}
 
+        def universe_history(screened, _):
+            month_ends = _slot_month_ends(start_key, end_key)
+            if not month_ends:
+                return None, {"rows": 0, "vintages": 0, "skipped": True}
+            frame = _build_universe_history(self.raw_dir, month_ends, screened, require_tables=False)
+            if frame is None:
+                return None, {"rows": 0, "vintages": 0, "skipped": True}
+            return frame, {"rows": len(frame), "vintages": len(month_ends)}
+
         selected: list[tuple[object, ViewDomain]] = [
             (config.include_intraday, ("intraday_1min", "intraday_1min.parquet", (), minutes)),
             (config.events_datasets, ("events", "events.parquet", (), events)),
@@ -428,6 +445,7 @@ class SnapshotBuilder:
             (config.macro_datasets, ("macro", "macro.parquet", (), macro)),
             (True, ("corporate_actions", "corporate_actions.parquet", (), actions)),
             (True, ("auction", "auction.parquet", (), auction)),
+            (True, ("universe_history", "universe_history.parquet", (), universe_history)),
         ]
         with self._raw_lake_guard() as raw_generation:
             return self._build_view(
@@ -1461,7 +1479,11 @@ class SnapshotBuilder:
                 rows = pd.concat(source_frames, ignore_index=True) if source_frames else pd.DataFrame()
             else:
                 rows, _ = self._read_dataset_window(
-                    dataset_dir, decision_time, window_start, keep_first_seen=keep_first_seen
+                    dataset_dir,
+                    decision_time,
+                    window_start,
+                    contract=TEXT_DATASET_CONTRACTS.get(dataset),
+                    keep_first_seen=keep_first_seen,
                 )
             if rows.empty:
                 continue
@@ -1960,6 +1982,160 @@ def _raw_generation_identity(stamp: dict[str, object] | None) -> dict[str, objec
     if stamp is None:
         return None
     return {key: stamp[key] for key in _RAW_GENERATION_IDENTITY_KEYS if key in stamp}
+
+
+def _monthly_asof_days(trade_dates: list[str], decision_day: str) -> list[str]:
+    """One month-end trading day per visible month in ``daily``, ending at ``decision_day``."""
+    by_month: dict[str, str] = {}
+    for day in sorted(str(item) for item in trade_dates if str(item) <= decision_day):
+        by_month[day[:6]] = day
+    by_month.setdefault(decision_day[:6], decision_day)
+    if by_month[decision_day[:6]] < decision_day:
+        by_month[decision_day[:6]] = decision_day
+    return [by_month[month] for month in sorted(by_month)]
+
+
+def _slot_month_ends(start_key: str, end_key: str) -> list[str]:
+    """Calendar month-ends inside ``[start_key, end_key]`` for monthly Timeview universe refreshes."""
+    periods = pd.period_range(
+        f"{start_key[:4]}-{start_key[4:6]}",
+        f"{end_key[:4]}-{end_key[4:6]}",
+        freq="M",
+    )
+    return [
+        day
+        for period in periods
+        if start_key <= (day := period.end_time.strftime("%Y%m%d")) <= end_key
+    ]
+
+
+def _load_sw2014_raw(raw_dir: Path) -> pd.DataFrame | None:
+    dataset_dir = raw_dir / "index_member"
+    classify_path = raw_dir / "index_classify" / "src=SW2014.parquet"
+    if not dataset_dir.exists() or not classify_path.exists():
+        return None
+    paths = sorted(dataset_dir.glob("l1_code=*.parquet"))
+    if not paths:
+        return None
+    merged = concat_rows(
+        [pd.read_parquet(path, columns=["index_code", "con_code", "in_date", "out_date"]) for path in paths]
+    )
+    classify = pd.read_parquet(classify_path, columns=["index_code", "industry_name", "level"])
+    names = classify.loc[classify["level"].astype(str) == "L1", ["index_code", "industry_name"]]
+    merged = merged.merge(names, on="index_code", how="left").rename(
+        columns={"con_code": "ts_code", "index_code": "l1_code", "industry_name": "l1_name"}
+    )
+    merged["in_date"] = merged["in_date"].fillna("").astype(str)
+    merged["out_date"] = merged["out_date"].fillna("").astype(str)
+    return merged.sort_values("in_date", kind="stable").reset_index(drop=True)
+
+
+def _load_sw2021_raw(raw_dir: Path) -> pd.DataFrame | None:
+    dataset_dir = raw_dir / "index_member_all"
+    if not dataset_dir.exists():
+        return None
+    frames = []
+    for path in sorted(dataset_dir.glob("l1_code=*.parquet")):
+        frame = pd.read_parquet(path)
+        cols = [col for col in ("ts_code", "l1_code", "l1_name", "in_date", "out_date") if col in frame.columns]
+        if "ts_code" in cols:
+            frames.append(frame[cols])
+    if not frames:
+        return None
+    merged = concat_rows(frames)
+    if "in_date" in merged.columns:
+        merged["in_date"] = merged["in_date"].fillna("").astype(str)
+        merged = merged.sort_values("in_date", kind="stable")
+    else:
+        merged = merged.sort_values("ts_code", kind="stable")
+    if "out_date" in merged.columns:
+        merged["out_date"] = merged["out_date"].fillna("").astype(str)
+    return merged.reset_index(drop=True)
+
+
+def _sw_slice(raw_sw: pd.DataFrame | None, day: str, source: str, raw_dir: Path) -> pd.DataFrame:
+    if raw_sw is None or raw_sw.empty:
+        raise IndustryMembershipError(
+            f"the Shenwan membership ({source} under {raw_dir}) "
+            f"classifies no stock on {day}: every holding would read as unclassified. "
+            "Download the membership."
+        )
+    sliced = raw_sw
+    if "in_date" in sliced.columns:
+        sliced = sliced[sliced["in_date"] <= day]
+    if "out_date" in sliced.columns:
+        out_date = sliced["out_date"]
+        sliced = sliced[(out_date == "") | (out_date == "None") | (out_date > day)]
+    if sliced.empty:
+        raise IndustryMembershipError(
+            f"the Shenwan membership ({source} under {raw_dir}) "
+            f"classifies no stock on {day}: every holding would read as unclassified. "
+            "Download the membership."
+        )
+    cols = [col for col in ("ts_code", "l1_code", "l1_name") if col in sliced.columns]
+    return sliced.drop_duplicates("ts_code", keep="last")[cols]
+
+
+def _build_universe_history(
+    raw_dir: Path,
+    asof_days: list[str],
+    screened: frozenset[str] | None,
+    *,
+    require_tables: bool,
+) -> pd.DataFrame | None:
+    """Monthly PIT universe panel (listed stocks, as-of ST/rename names, and SW L1 industry).
+
+    Evaluates the exact point-in-time rules of :func:`build_universe` across ``asof_days``
+    while reading ``stock_basic``, ``namechange``, and Shenwan membership once in memory.
+    When ``require_tables`` is False (minimal synthetic replay-only fixtures lacking raw
+    universe tables), returns ``None`` cleanly instead of failing.
+    """
+    basic_frames = [
+        pd.read_parquet(path)
+        for status in ("L", "D", "P")
+        if (path := raw_dir / "stock_basic" / f"list_status={status}.parquet").exists()
+    ]
+    namechange_path = raw_dir / "namechange" / "namechange.parquet"
+    if not basic_frames or not namechange_path.exists():
+        if require_tables:
+            raise FileNotFoundError(f"missing stock_basic or namechange under {raw_dir}")
+        return None
+    need_2014 = any(day < SW2021_EFFECTIVE_DAY for day in asof_days)
+    need_2021 = any(day >= SW2021_EFFECTIVE_DAY for day in asof_days)
+    sw2014 = _load_sw2014_raw(raw_dir) if need_2014 else None
+    sw2021 = _load_sw2021_raw(raw_dir) if need_2021 else None
+    if not require_tables and ((need_2014 and sw2014 is None) or (need_2021 and sw2021 is None)):
+        return None
+
+    basic = pd.concat(basic_frames, ignore_index=True)
+    keep_cols = [col for col in ("ts_code", "exchange", "list_date", "delist_date", "market") if col in basic.columns]
+    basic = basic[keep_cols].copy()
+    basic["ts_code"] = basic["ts_code"].astype(str)
+    basic = basic.drop_duplicates("ts_code", keep="first").reset_index(drop=True)
+    list_dates = basic["list_date"].fillna("").astype(str) if "list_date" in basic.columns else None
+    delist_dates = basic["delist_date"].fillna("").astype(str) if "delist_date" in basic.columns else None
+    base_no_delist = basic.drop(columns=["delist_date"]) if "delist_date" in basic.columns else basic
+
+    namechange = pd.read_parquet(namechange_path)
+    vintages: list[pd.DataFrame] = []
+    for day in asof_days:
+        mask = pd.Series(True, index=base_no_delist.index)
+        if list_dates is not None:
+            mask &= list_dates <= day
+        if delist_dates is not None:
+            mask &= (delist_dates == "") | (delist_dates == "None") | (delist_dates > day)
+        universe = base_no_delist.loc[mask].copy()
+        names = names_as_of(namechange, day)
+        universe = universe.merge(names[["ts_code", "name"]], on="ts_code", how="left")
+        if day < SW2021_EFFECTIVE_DAY:
+            sw = _sw_slice(sw2014, day, "index_member with index_classify/src=SW2014", raw_dir)
+        else:
+            sw = _sw_slice(sw2021, day, "index_member_all", raw_dir)
+        universe = universe.merge(sw, on="ts_code", how="left")
+        universe = apply_screen(universe.reset_index(drop=True), screened)
+        universe.insert(0, "asof_date", day)
+        vintages.append(universe)
+    return pd.concat(vintages, ignore_index=True) if vintages else pd.DataFrame()
 
 
 def _write_manifest(output_dir: Path, manifest: dict[str, object]) -> None:

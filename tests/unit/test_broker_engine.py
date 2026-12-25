@@ -334,18 +334,21 @@ class ExecutionSessionTest(unittest.TestCase):
 
     def test_a_day_limit_order_pays_the_opens_slippage_up_to_its_limit(self) -> None:
         # GAPPED: open 8.56, high 8.60, low 8.40. A limit the open meets fills
-        # at the open plus slippage, never beyond the limit; a limit the day
-        # reaches later fills at the limit, without slippage.
+        # at the open plus slippage, never beyond the limit; a passive limit not
+        # met at the open requires strict trade-through beyond one full tick and
+        # the slippage band (removing zero-slippage touch-of-low/high fills).
         cases = [
             ("buy", 8.60, 8.56 * BUY_SLIP),  # the open is below the limit
             ("buy", 8.56, 8.56),  # the open is on the limit
-            ("buy", 8.45, 8.45),
-            ("buy", 8.40, 8.40),  # the low touched the limit
+            ("buy", 8.45, 8.45),  # low 8.40 strictly trades through 8.45
+            ("buy", 8.41, 8.41),  # low 8.40 strictly trades through 8.41 by 1 tick (> 5 bp)
+            ("buy", 8.40, None),  # mere touch of low == 8.40 does NOT fill
             ("buy", 8.39, None),
             ("sell", 8.50, 8.56 * SELL_SLIP),  # the open is above the limit
             ("sell", 8.56, 8.56),
-            ("sell", 8.58, 8.58),
-            ("sell", 8.60, 8.60),  # the high touched the limit
+            ("sell", 8.58, 8.58),  # high 8.60 strictly trades through 8.58
+            ("sell", 8.59, 8.59),  # high 8.60 strictly trades through 8.59 by 1 tick (> 5 bp)
+            ("sell", 8.60, None),  # mere touch of high == 8.60 does NOT fill
             ("sell", 8.61, None),
         ]
         for action, limit, price in cases:
@@ -355,10 +358,35 @@ class ExecutionSessionTest(unittest.TestCase):
             else:
                 self.assertEqual((status, reason), ("filled", None), (action, limit))
                 self.assertAlmostEqual(filled, price, places=12, msg=(action, limit))
-        # At 100 CNY the open's slippage spans five ticks, and a limit inside them caps the fill.
+        # At 100 CNY the open's 5 bp slippage spans five ticks: a limit met at open caps open+slippage,
+        # while a passive limit requires strict 5-tick adverse-selection trade-through.
         bar = {**GAPPED, "open": 100.0, "high": 101.0, "low": 99.0, "up_limit": 110.0, "down_limit": 90.0}
         self.assertEqual(_session_fill(bar, "buy", "intraday", 100.03), ("filled", None, 100.03))
         self.assertEqual(_session_fill(bar, "sell", "intraday", 99.97), ("filled", None, 99.97))
+        shallow = {**bar, "low": 99.48, "high": 100.52}
+        self.assertEqual(_session_fill(shallow, "buy", "intraday", 99.50)[:2], ("rejected", "unfilled_limit"))
+        self.assertEqual(_session_fill(shallow, "sell", "intraday", 100.50)[:2], ("rejected", "unfilled_limit"))
+        through = {**bar, "low": 99.45, "high": 100.55}
+        self.assertEqual(_session_fill(through, "buy", "intraday", 99.50), ("filled", None, 99.50))
+        self.assertEqual(_session_fill(through, "sell", "intraday", 100.50), ("filled", None, 100.50))
+
+    def test_intraday_orders_enforce_ten_percent_bar_volume_participation_cap(self) -> None:
+        thin_bar = {**GAPPED, "vol": 2_000.0, "amount": 17_120.0}
+        # 200 shares == 10% of 2,000 shares -> fills; 300 shares == 15% -> rejected as unfilled_volume_cap.
+        at = MATCHED_AT
+        broker_ok = _broker(initial_cash=1_000_000)
+        ok_order = StrategyOrder("600000.SH", "buy", 200, at, session="intraday", limit_price=8.45)
+        ok_exec = broker_ok.execute(ok_order, thin_bar, matched_at=at, raw_price=session_price(ok_order, thin_bar))
+        self.assertEqual((ok_exec.status, ok_exec.reason), ("filled", None))
+
+        broker_cap = _broker(initial_cash=1_000_000)
+        big_order = StrategyOrder("600000.SH", "buy", 300, at, session="intraday", limit_price=8.45)
+        cap_exec = broker_cap.execute(big_order, thin_bar, matched_at=at, raw_price=session_price(big_order, thin_bar))
+        self.assertEqual((cap_exec.status, cap_exec.reason), ("rejected", "unfilled_volume_cap"))
+
+        vwap_big = StrategyOrder("600000.SH", "buy", 300, at, session="intraday")
+        vwap_exec = broker_cap.execute(vwap_big, thin_bar, matched_at=at, raw_price=session_price(vwap_big, thin_bar))
+        self.assertEqual((vwap_exec.status, vwap_exec.reason), ("rejected", "unfilled_volume_cap"))
 
     def test_a_session_order_without_its_bar_fields_misses_its_price(self) -> None:
         bar = {key: value for key, value in ORDINARY.items() if key not in ("amount", "high")}

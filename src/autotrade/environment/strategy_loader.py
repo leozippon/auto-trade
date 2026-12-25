@@ -27,17 +27,27 @@ from .strategy import FitSchedule, StrategyContext, StrategyContractError, Strat
 ALLOWED_MODULES = frozenset(
     {
         "__future__",
+        "bisect",
         "collections",
+        "contextlib",
+        "copy",
         "dataclasses",
         "datetime",
         "decimal",
+        "enum",
         "functools",
+        "heapq",
         "itertools",
+        "json",
         "math",
+        "re",
         "statistics",
         "typing",
+        "joblib",
         "numpy",
         "pandas",
+        "pyarrow",
+        "safetensors",
         "scipy",
         "sklearn",
         "lightgbm",
@@ -104,9 +114,21 @@ FORBIDDEN_ATTRIBUTES = frozenset(
 # refused — a literal absolute path, and a write aimed at a read-only context
 # root. The replay container's mounts and ``StrategyContext`` are the real
 # boundary; this check only reports the mistakes it can see before the replay.
-ROOTED_READS = frozenset({"read_parquet", "load", "load_model", "from_pretrained"})
+ROOTED_READS = frozenset(
+    {"read_parquet", "load", "load_file", "safe_open", "load_model", "from_pretrained"}
+)
 ROOTED_WRITES = frozenset(
-    {"to_parquet", "save", "savez", "savez_compressed", "save_model", "save_pretrained"}
+    {
+        "to_parquet",
+        "write_table",
+        "save",
+        "savez",
+        "savez_compressed",
+        "save_file",
+        "dump",
+        "save_model",
+        "save_pretrained",
+    }
 )
 READ_ROOTS = ("snapshot_dir", "asof_dir", "state_dir", "models_dir", "pretrained_dir")
 WRITE_ROOTS = ("state_dir",)
@@ -176,11 +198,14 @@ def validate_strategy_source(
             raise StrategyLoadError(f"strategy imports unsupported module: {unsupported[0]}")
         if not isinstance(node, ast.Call):
             continue
-        if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_CALLS:
-            raise StrategyLoadError(f"strategy calls forbidden builtin: {node.func.id}")
-        if not isinstance(node.func, ast.Attribute):
+        if isinstance(node.func, ast.Name):
+            if node.func.id in FORBIDDEN_CALLS:
+                raise StrategyLoadError(f"strategy calls forbidden builtin: {node.func.id}")
+            method = node.func.id
+        elif isinstance(node.func, ast.Attribute):
+            method = node.func.attr
+        else:
             continue
-        method = node.func.attr
         if method in FORBIDDEN_ATTRIBUTES:
             raise StrategyLoadError(f"strategy calls unsupported external I/O method: {method}")
         if method in ROOTED_READS:

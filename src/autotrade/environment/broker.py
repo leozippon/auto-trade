@@ -33,6 +33,9 @@ QUOTE_HALF_TICK = 0.005
 # A ``pre_close`` that differs from the last close by more than half a tick is
 # therefore an exchange price reset (an ex-date), never rounding.
 EX_DATE_PRICE_TOLERANCE = QUOTE_HALF_TICK
+# Maximum share of one session's traded bar volume an intraday order may take;
+# larger intraday orders are rejected rather than assuming infinite queue depth.
+MAX_INTRADAY_VOLUME_PARTICIPATION = 0.10
 # The assets (CNY) an individual account needs before the exchange lets it buy
 # on each board: none for the main board, 100,000 for ChiNext, 500,000 for the
 # STAR Market and the Beijing exchange. Each also asks two years of trading
@@ -706,13 +709,15 @@ class DailyBroker:
         its lower one, the adverse limit. An order without a session, or an
         open or close order, fills at ``base_price`` plus slippage unless that
         reaches the limit. An intraday order does not fill on a day locked at
-        the limit (high and low both on it). Otherwise it fills at
-        ``base_price`` plus slippage, held at the limit the day traded inside
-        of; a day limit order fills only once the day's low (buy) or high
-        (sale) reaches its own limit, and is held at that limit too. So an open
-        that already meets the limit fills at the open plus slippage, never
-        beyond the limit, and a limit reached later in the day fills at the
-        limit.
+        the limit (high and low both on it), nor when its quantity exceeds 10%
+        of the day's traded volume (``MAX_INTRADAY_VOLUME_PARTICIPATION``).
+        Otherwise an intraday VWAP order fills at ``base_price`` plus slippage,
+        held at the limit the day traded inside of. An intraday ``limit_price``
+        order whose limit the opening auction already meets fills at ``open``
+        plus slippage, never beyond ``limit_price``; a passive limit not met at
+        the open requires strict trade-through beyond both one full tick and
+        the adverse-selection slippage band (removing zero-slippage
+        touch-of-low/high fills) before filling at ``limit_price``.
         """
 
         buy = order.action == "buy"
@@ -730,14 +735,38 @@ class DailyBroker:
         if abs(high - limit) < QUOTE_HALF_TICK and abs(low - limit) < QUOTE_HALF_TICK:
             return None, "unfilled_locked"
         if order.limit_price is not None:
-            reached = (
-                low <= order.limit_price + QUOTE_HALF_TICK
+            opening = _price(bar.get("open"))
+            if opening is None:
+                return None, "missing_execution_price"
+            open_met = (
+                opening <= order.limit_price + QUOTE_HALF_TICK
                 if buy
-                else high >= order.limit_price - QUOTE_HALF_TICK
+                else opening >= order.limit_price - QUOTE_HALF_TICK
             )
-            if not reached:
-                return None, "unfilled_limit"
+            if not open_met:
+                slip = max(self.profile.slippage_bps, 0.0) / 10_000.0
+                if buy:
+                    trade_through = min(
+                        order.limit_price - QUOTE_HALF_TICK,
+                        order.limit_price * (1.0 - slip) + QUOTE_HALF_TICK,
+                    )
+                    reached = low <= trade_through
+                else:
+                    trade_through = max(
+                        order.limit_price + QUOTE_HALF_TICK,
+                        order.limit_price * (1.0 + slip) - QUOTE_HALF_TICK,
+                    )
+                    reached = high >= trade_through
+                if not reached:
+                    return None, "unfilled_limit"
             limit = min(limit, order.limit_price) if buy else max(limit, order.limit_price)
+        raw_vol = bar.get("vol")
+        if raw_vol is not None:
+            bar_vol = _price(raw_vol)
+            if bar_vol is None:
+                return None, "unfilled_volume_cap" if raw_vol == 0 else "missing_execution_price"
+            if order.quantity > MAX_INTRADAY_VOLUME_PARTICIPATION * bar_vol + 1e-6:
+                return None, "unfilled_volume_cap"
         price = self.profile.fill_price(base_price, action=order.action)
         return (min(price, limit) if buy else max(price, limit)), None
 
@@ -921,6 +950,7 @@ def _reaches_limit(price: float, limit: float, *, buy: bool) -> bool:
 
 __all__ = [
     "EX_DATE_PRICE_TOLERANCE",
+    "MAX_INTRADAY_VOLUME_PARTICIPATION",
     "QUOTE_HALF_TICK",
     "BrokerProfile",
     "CorporateAction",

@@ -151,11 +151,19 @@ def remove_sandbox_tree(path: Path, spec: SandboxSpec | None = None) -> bool:
 
 
 # Trusted research tooling bind-mounted read-only into the Agent session: the
-# signal screen is a self-contained script (numpy/pandas/pyarrow, all in the
-# image), so shipping it is a mount, not an image rebuild. The mount path is
-# the single source the experiment facts and docs quote.
+# signal screen and fast cost-aware portfolio simulator are self-contained
+# scripts (numpy/pandas/pyarrow, all in the image), so shipping them is a mount,
+# not an image rebuild. The mount paths are the single source the experiment
+# facts and docs quote; LocalSandbox also stages read-only links under
+# ``<session_root>/tools/`` for local/trusted mode.
 SCREENING_TOOL_SOURCE = Path(__file__).resolve().parent / "screening" / "screen.py"
 SCREENING_TOOL_MOUNT = "/mnt/tools/screen.py"
+PORTFOLIO_SIM_TOOL_SOURCE = Path(__file__).resolve().parent / "screening" / "sim_portfolio.py"
+PORTFOLIO_SIM_TOOL_MOUNT = "/mnt/tools/sim_portfolio.py"
+RESEARCH_TOOL_SOURCES: dict[str, Path] = {
+    "screen.py": SCREENING_TOOL_SOURCE,
+    "sim_portfolio.py": PORTFOLIO_SIM_TOOL_SOURCE,
+}
 # Where the Agent session sees the generation of the pretrained-model store
 # (``environment.pretrained``) its experiment pinned; a strategy sees the same
 # directory as ``context.pretrained_dir``.
@@ -505,15 +513,23 @@ class LocalSandbox:
 
     def __init__(self, root: str | Path) -> None:
         self.paths = SandboxPaths(Path(root))
+        self.tools_dir = self.paths.root / "tools"
 
     def prepare_layout(self) -> SandboxPaths:
         for path in (
             self.paths.snapshot_views, self.paths.current_snapshot,
             self.paths.parent_output, self.paths.parent_model_artifacts,
             self.paths.steps, self.paths.workspace,
-            self.paths.runtime,
+            self.paths.runtime, self.tools_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
+        for name, source in RESEARCH_TOOL_SOURCES.items():
+            if source.is_file():
+                staged = self.tools_dir / name
+                link_or_copy(source, staged)
+                if staged.stat().st_nlink == 1:
+                    staged.chmod(0o444)
+        self.tools_dir.chmod(0o555)
         self.paths.agent.chmod(0o555)
         self.paths.artifacts.chmod(0o755)
         self.paths.runtime.chmod(0o700)
@@ -530,6 +546,17 @@ class LocalSandbox:
     ) -> Path:
         if mode not in {"local", "docker"}:
             raise ValueError(f"unsupported runtime mode: {mode}")
+        tools = (
+            {
+                "screen": SCREENING_TOOL_MOUNT,
+                "sim_portfolio": PORTFOLIO_SIM_TOOL_MOUNT,
+            }
+            if mode == "docker"
+            else {
+                "screen": str(self.tools_dir / "screen.py"),
+                "sim_portfolio": str(self.tools_dir / "sim_portfolio.py"),
+            }
+        )
         record = {
             "schema_version": RUNTIME_ENV_SCHEMA_VERSION,
             "generated_at": utc_now("auto"),
@@ -537,6 +564,7 @@ class LocalSandbox:
             "network": sandbox_spec.network if sandbox_spec else ("host" if mode == "local" else "none"),
             "sandbox_spec": sandbox_spec.to_record() if sandbox_spec else None,
             "image": dict(image_probe or {}),
+            "tools": tools,
         }
         write_json_atomic(self.paths.runtime_env, record)
         self.paths.runtime_env.chmod(0o444)
@@ -670,6 +698,7 @@ class DockerSandbox:
             "--mount", f"type=bind,src={paths.current_snapshot},dst=/mnt/snapshot,readonly",
             "--mount", f"type=bind,src={paths.artifacts},dst=/mnt/artifacts,readonly",
             "--mount", f"type=bind,src={SCREENING_TOOL_SOURCE},dst={SCREENING_TOOL_MOUNT},readonly",
+            "--mount", f"type=bind,src={PORTFOLIO_SIM_TOOL_SOURCE},dst={PORTFOLIO_SIM_TOOL_MOUNT},readonly",
         ])
         if self.pretrained_dir is not None:
             command.extend([
@@ -901,7 +930,10 @@ __all__ = [
     "ARCHIVE_MAX_FILE_BYTES",
     "DEFAULT_IMAGE",
     "EXPERIMENT_LABEL",
+    "PORTFOLIO_SIM_TOOL_MOUNT",
+    "PORTFOLIO_SIM_TOOL_SOURCE",
     "PRETRAINED_SESSION_MOUNT",
+    "RESEARCH_TOOL_SOURCES",
     "SCREENING_TOOL_MOUNT",
     "SCREENING_TOOL_SOURCE",
     "WORKSPACE_OMITTED_NAME",

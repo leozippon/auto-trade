@@ -52,6 +52,8 @@ from autotrade.environment.runtime import chmod_tree
 from autotrade.environment.sandbox import (
     ARCHIVE_MAX_FILE_BYTES,
     EXPERIMENT_LABEL,
+    PORTFOLIO_SIM_TOOL_MOUNT,
+    PORTFOLIO_SIM_TOOL_SOURCE,
     SCREENING_TOOL_MOUNT,
     SCREENING_TOOL_SOURCE,
     STRATEGY_TMPFS_SIZE,
@@ -173,6 +175,9 @@ def test_persistent_sandbox_command_has_bounded_explicit_identity_mounts(tmp_pat
     assert SCREENING_TOOL_SOURCE.is_file()
     assert f"type=bind,src={SCREENING_TOOL_SOURCE},dst={SCREENING_TOOL_MOUNT},readonly" in command
     assert SCREENING_TOOL_MOUNT == "/mnt/tools/screen.py"
+    assert PORTFOLIO_SIM_TOOL_SOURCE.is_file()
+    assert f"type=bind,src={PORTFOLIO_SIM_TOOL_SOURCE},dst={PORTFOLIO_SIM_TOOL_MOUNT},readonly" in command
+    assert PORTFOLIO_SIM_TOOL_MOUNT == "/mnt/tools/sim_portfolio.py"
 
 
 def test_both_containers_cap_numeric_threads_from_the_same_cpu_quota(tmp_path: Path):

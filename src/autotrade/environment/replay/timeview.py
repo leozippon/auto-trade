@@ -42,12 +42,13 @@ so the parts are those one long slot laid out in slot order would write.
 ``universe`` (listed codes, the name in force, SW level-1 membership) is a
 vintage table rather than an event stream: a newer vintage restates every row,
 so it is published as the domain's single part and REPLACED, never appended to
--- two vintages concatenated would double every code. Its refresh cadence is
-the replay slot: each slot publishes the universe its own anchor decision
-snapshot carries, linked in when ``continue_into`` opens the slot, so the view
-holds information as of that anchor and never later. Within a slot it does not
-change, so a listing, rename, ST flag or industry reclassification that happens
-inside a slot becomes visible only at the next slot's anchor.
+-- two vintages concatenated would double every code. Each slot seeds the
+anchor decision snapshot's ``universe.parquet`` and then refreshes
+``universe/part_0000.parquet`` monthly from the slot's point-in-time
+``universe_history.parquet`` (or explicit ``universe_vintages``) once each
+month-end evening refresh completes, so listings, ST renames and industry
+reclassifications inside a 12-month slot roll in monthly instead of freezing
+for a year.
 
 Replay rows stay in the slot's parquet files (``ReplayRows``): a domain reads
 only its gating columns to build its cursors and reads the row groups holding
@@ -65,6 +66,7 @@ import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache, partial
 from pathlib import Path
 
@@ -74,6 +76,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from autotrade.environment.data.contracts import (
+    EVENING_NODE,
+    REFRESH_NODES,
     domain_next_visible_boundary,
     domain_visible_cutoff,
     event_dataset_next_visible_boundary,
@@ -298,7 +302,7 @@ _DOMAINS: tuple[tuple[str, str, str | None], ...] = (
     ("macro", "macro.parquet", None),
     ("fundamentals", "fundamentals.parquet", "fundamentals"),
     ("intraday_1min", "intraday_1min.parquet", "intraday_1min"),
-    # Auction rows carry the uniform official 09:29 publish stamp, so this
+    # Auction rows carry the uniform 09:26 post-auction publish stamp, so this
     # domain rolls directly on each row instead of a cron-node approximation.
     ("auction", "auction.parquet", _ROW_AVAILABLE_AT),
 )
@@ -331,6 +335,7 @@ class Timeview:
         replay_text_library_dir: Path | None = None,
         incremental_domains: set[str] | frozenset[str] | None = None,
         stash_dir: Path | None = None,
+        universe_vintages: Sequence[tuple[object, Path | pd.DataFrame]] | Path | None = None,
     ) -> None:
         self.host_dir = Path(host_dir)
         self.snapshot_dir = Path(snapshot_dir)
@@ -375,9 +380,12 @@ class Timeview:
         # The base slot's vintage. Exposed as a parts directory so
         # ``asof_dir + "/universe"`` matches every other domain; a snapshot
         # without the domain exposes no directory at all.
+        self._universe_vintages: list[tuple[np.datetime64, Path | pd.DataFrame]] = []
+        self._universe_pos = 0
         universe = self.snapshot_dir / "universe.parquet"
         if universe.exists():
             self._publish_universe(universe)
+            self._init_universe_vintages(replay, replay_text_library_dir, universe_vintages)
 
     def _publish_universe(self, source: Path) -> None:
         """Publish one as-of universe vintage as the domain's only part.
@@ -405,6 +413,64 @@ class Timeview:
         part.parent.mkdir(parents=True, exist_ok=True)
         link_or_copy(source, part)
 
+    def _publish_universe_frame(self, frame: pd.DataFrame) -> None:
+        """Atomically replace ``universe/part_0000.parquet`` with a monthly PIT DataFrame vintage."""
+        part = self.host_dir / "universe" / "part_0000.parquet"
+        if not part.exists():
+            raise RuntimeError("cannot refresh universe before an anchor universe part exists")
+        target_schema = pq.ParquetFile(part).schema_arrow
+        missing = sorted(set(target_schema.names) - set(frame.columns))
+        if missing:
+            raise RuntimeError(
+                f"monthly as-of universe vintage drops published columns {missing}"
+            )
+        projected = _project(
+            pa.Table.from_pandas(frame[list(target_schema.names)], preserve_index=False),
+            target_schema,
+        ).combine_chunks()
+        tmp = part.parent / f".part_0000.{uuid.uuid4().hex}.tmp"
+        try:
+            pq.write_table(projected, tmp)
+            os.replace(tmp, part)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+
+    def _init_universe_vintages(
+        self,
+        replay: Mapping[str, ReplayRows],
+        replay_text_library_dir: Path | None,
+        universe_vintages: Sequence[tuple[object, Path | pd.DataFrame]] | Path | None,
+    ) -> None:
+        self._universe_vintages = _resolve_universe_vintages(
+            replay=replay,
+            replay_text_library_dir=replay_text_library_dir,
+            universe_vintages=universe_vintages,
+            has_universe=(self.host_dir / "universe" / "part_0000.parquet").exists(),
+        )
+        self._universe_pos = 0
+
+    def _roll_universe(self, now: np.datetime64) -> bool:
+        chosen: Path | pd.DataFrame | None = None
+        while (
+            self._universe_pos < len(self._universe_vintages)
+            and self._universe_vintages[self._universe_pos][0] <= now
+        ):
+            chosen = self._universe_vintages[self._universe_pos][1]
+            self._universe_pos += 1
+        if chosen is None:
+            return False
+        if isinstance(chosen, Path):
+            self._publish_universe(chosen)
+        else:
+            self._publish_universe_frame(chosen)
+        return True
+
+    def _next_universe_boundary(self) -> np.datetime64 | None:
+        if self._universe_pos < len(self._universe_vintages):
+            return self._universe_vintages[self._universe_pos][0]
+        return None
+
     def append_replay_partition(self, domain: str, replay: pd.DataFrame) -> None:
         """Add one bounded source partition to an incremental replay domain."""
         try:
@@ -423,6 +489,7 @@ class Timeview:
         universe_file: Path | None,
         replay_text_library_dir: Path | None,
         stash_dir: Path | None,
+        universe_vintages: Sequence[tuple[object, Path | pd.DataFrame]] | Path | None = None,
     ) -> None:
         """Run this view on into the next consecutive replay slot.
 
@@ -438,6 +505,8 @@ class Timeview:
         publish under the next slot's ``stash_dir``.
         """
         stash_root = _validated_stash_root(stash_dir)
+        self._universe_vintages = []
+        self._universe_pos = 0
         if universe_file is not None:
             self._publish_universe(Path(universe_file))
             # The whole view's version: a strategy caching on asof_version must
@@ -464,6 +533,7 @@ class Timeview:
             stash_index_dir=(stash_root / "text_index") if stash_root is not None else None,
             stash_library_dir=(stash_root / "text_library") if stash_root is not None else None,
         )
+        self._init_universe_vintages(replay, replay_text_library_dir, universe_vintages)
         self._boundary_gate_ready = False
 
     def refresh(self, when: pd.Timestamp) -> tuple[str, str]:
@@ -479,8 +549,11 @@ class Timeview:
                 self._version += 1
         if self._text.roll(when):
             self._version += 1
+        if self._roll_universe(now):
+            self._version += 1
         boundaries = [view.next_boundary(when) for view in self._domains.values()]
         boundaries.append(self._text.next_boundary(when))
+        boundaries.append(self._next_universe_boundary())
         pending = [boundary for boundary in boundaries if boundary is not None]
         self._next_boundary = min(pending) if pending else None
         self._boundary_gate_ready = True
@@ -1279,6 +1352,59 @@ def _exclusive_part_lock(path: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _universe_ready_ns(when_or_day: object) -> np.datetime64:
+    """UTC key when a monthly universe vintage becomes queryable.
+
+    An 8-digit ``YYYYMMDD`` month-end date rolls in once that day's evening
+    refresh job finishes (03:05 the next morning), never intra-day on the
+    month-end date itself; an explicit timestamp is taken as-is.
+    """
+    if isinstance(when_or_day, str):
+        text = when_or_day.strip()
+        if len(text) == 8 and text.isdigit():
+            day = datetime.strptime(text, "%Y%m%d").date()  # noqa: DTZ007 - calendar date
+            return _cutoff_ns(REFRESH_NODES[EVENING_NODE].ready_at(day))
+    return _cutoff_ns(when_or_day)
+
+
+def _vintages_from_history_parquet(path: Path) -> list[tuple[np.datetime64, Path | pd.DataFrame]]:
+    frame = pd.read_parquet(path)
+    if frame.empty or "asof_date" not in frame.columns:
+        return []
+    out: list[tuple[np.datetime64, Path | pd.DataFrame]] = []
+    for asof_date, group in frame.groupby(frame["asof_date"].astype(str), sort=True):
+        cleaned = group.drop(columns=["asof_date"]).reset_index(drop=True)
+        out.append((_universe_ready_ns(str(asof_date)), cleaned))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def _resolve_universe_vintages(
+    *,
+    replay: Mapping[str, ReplayRows],
+    replay_text_library_dir: Path | None,
+    universe_vintages: Sequence[tuple[object, Path | pd.DataFrame]] | Path | None,
+    has_universe: bool,
+) -> list[tuple[np.datetime64, Path | pd.DataFrame]]:
+    if not has_universe:
+        return []
+    if isinstance(universe_vintages, Path):
+        return _vintages_from_history_parquet(universe_vintages) if universe_vintages.is_file() else []
+    if universe_vintages is not None:
+        resolved: list[tuple[np.datetime64, Path | pd.DataFrame]] = [
+            (_universe_ready_ns(when), Path(source) if isinstance(source, (str, Path)) else source)
+            for when, source in universe_vintages
+        ]
+        resolved.sort(key=lambda item: item[0])
+        return resolved
+    slot_dir = next((rows.path.parent for rows in replay.values() if rows is not None), None)
+    if slot_dir is None and replay_text_library_dir is not None:
+        slot_dir = Path(replay_text_library_dir).parent
+    if slot_dir is not None and (history := slot_dir / "universe_history.parquet").is_file():
+        return _vintages_from_history_parquet(history)
+    return []
 
 
 def _validated_stash_root(stash_dir: Path | None) -> Path | None:

@@ -24,9 +24,16 @@ DEFAULT_SNAPSHOT = "/mnt/snapshot"
 DEFAULT_HORIZONS = "1,5,10,20"
 DEFAULT_TOP_FRACTION = 0.1
 DEFAULT_MIN_NAMES = 50
+TRADING_DAYS_PER_YEAR = 244
+BOARDS = ("main", "gem", "star", "bj")
 PANEL_COLUMNS = ("open", "adj_factor", "up_limit", "is_suspended", "circ_mv")
+OPTIONAL_PANEL_COLUMNS = ("pre_close", "down_limit")
 SIGNAL_COLUMNS = ("trade_date", "ts_code", "score")
 _YYYYMMDD = re.compile(r"^\d{8}$")
+_ASHARE_RE = re.compile(r"^\d{6}\.(?:SH|SZ|BJ)$")
+_ST_NAME_RE = re.compile(r"(?:^|[^A-Z])S?\*?ST(?![A-Z])")
+_ST_ON_RE = re.compile(r"(?:实施|被实施).{0,8}(?:其他风险警示|退市风险警示)")
+_ST_OFF_RE = re.compile(r"撤销.{0,8}(?:其他风险警示|退市风险警示)")
 
 HELP = """\
 Screen one cross-sectional, long-only signal on the visible decision view in
@@ -63,6 +70,11 @@ SIGNAL CONTRACT
                                           (trade_date x ts_code) matrix of one column
       frames.load("daily", columns=[...], start=None, end=None)
                                           long table, column-pruned
+      frames.pit_universe_mask(boards=None, exclude_st=True)
+                                          dynamic per-trade-date PIT eligible
+                                          (trade_date x ts_code) boolean mask
+      frames.pit_industry()               dynamic per-trade-date PIT SW L1
+                                          (trade_date x ts_code) matrix
       frames.daily                        frames.load("daily")
   Build per-name time-series features on wide matrices (e.g. adjusted close
   = frames.wide("daily","close") * frames.wide("daily","adj_factor"), then
@@ -87,6 +99,10 @@ METRICS (per horizon h, over scored days within --start..--end)
                            open(t+1+h): decay beyond the previous horizon
   ic_size_neutral          rank IC after residualising rank(score) on log(circ_mv)
                            cross-sectionally each day
+  ic_ind_size_neutral      rank IC after residualising rank(score) on dynamic
+                           per-trade-date PIT SW L1 industry + log(circ_mv)
+  rebalance_turnover_est   annualised two-sided turnover estimate when
+                           rebalancing top --top-fraction every h trading days
   top_excess / top_hit     mean h-day return of the top --top-fraction names by
                            score that are tradable at the t+1 open, minus the
                            equal-weight mean return of the scored names (non-NaN
@@ -162,6 +178,7 @@ class Frames:
         columns: list[str] | tuple[str, ...] | None = None,
         start: str | None = None,
         end: str | None = None,
+        filters: list[tuple[str, str, object]] | None = None,
     ) -> pd.DataFrame:
         path = self._path(name)
         available = self.columns(name)
@@ -169,16 +186,19 @@ class Frames:
             missing = [column for column in columns if column not in available]
             if missing:
                 raise ScreenError(f"{name}.parquet has no column(s) {missing}; available: {available}")
-        filters = None
+        predicates = list(filters or ())
         if start or end:
             if "trade_date" not in available:
                 raise ScreenError(f"{name}.parquet has no trade_date column; load it whole and filter yourself")
-            filters = []
             if start:
-                filters.append(("trade_date", ">=", str(start)))
+                predicates.append(("trade_date", ">=", str(start)))
             if end:
-                filters.append(("trade_date", "<=", str(end)))
-        table = pq.read_table(path, columns=list(columns) if columns is not None else None, filters=filters)
+                predicates.append(("trade_date", "<=", str(end)))
+        table = pq.read_table(
+            path,
+            columns=list(columns) if columns is not None else None,
+            filters=predicates or None,
+        )
         return table.to_pandas()
 
     def grid(self, name: str, start: str | None = None, end: str | None = None) -> Grid:
@@ -200,6 +220,23 @@ class Frames:
             return grid.fill(values)
         except (TypeError, ValueError) as exc:
             raise ScreenError(f"{name}.{column} is not numeric or boolean: {exc}") from exc
+
+    def pit_universe_mask(
+        self,
+        *,
+        boards: list[str] | tuple[str, ...] | str | None = None,
+        exclude_st: bool = True,
+    ) -> pd.DataFrame:
+        """Dynamic per-trade-date PIT eligible mask (never retroactive static universe.parquet tags)."""
+        panel = Panel(self, None)
+        board_list = parse_boards(boards) if isinstance(boards, str) else (tuple(boards) if boards is not None else None)
+        mask = panel.pit_eligible_mask(boards=board_list, exclude_st=exclude_st)
+        return pd.DataFrame(mask, index=pd.Index(panel.dates, name="trade_date"), columns=panel.codes)
+
+    def pit_industry(self) -> pd.DataFrame:
+        """Dynamic per-trade-date PIT Shenwan L1 industry code matrix (None/NaN where unknown)."""
+        panel = Panel(self, None)
+        return panel.pit_industry_frame()
 
     def __getattr__(self, name: str) -> pd.DataFrame:
         if name.startswith("_") or name == "names" or name not in self.names:
@@ -238,9 +275,42 @@ def decision_date(manifest: dict[str, object]) -> str | None:
     return value[:10].replace("-", "")
 
 
+def board_of(symbol: str) -> str:
+    code, dot, suffix = str(symbol).strip().upper().partition(".")
+    if not dot:
+        return "other"
+    if suffix == "BJ" or code.startswith(("43", "83", "87", "920")):
+        return "bj"
+    if suffix == "SH" and code.startswith(("688", "689")):
+        return "star"
+    if suffix == "SZ" and code.startswith(("300", "301", "302")):
+        return "gem"
+    if (suffix == "SH" and code.startswith(("600", "601", "603", "605"))) or (
+        suffix == "SZ" and code.startswith(("000", "001", "002", "003"))
+    ):
+        return "main"
+    return "other"
+
+
+def parse_boards(text: str | None) -> tuple[str, ...] | None:
+    if text is None or text.strip().lower() in {"", "all"}:
+        return None
+    chosen = [item.strip().lower() for item in text.split(",") if item.strip()]
+    unknown = sorted(set(chosen) - set(BOARDS))
+    if unknown or not chosen:
+        raise ScreenError(f"--boards must be comma-separated from {list(BOARDS)} (or 'all'), got {text!r}")
+    return tuple(board for board in BOARDS if board in chosen)
+
+
 def load_signal(path: Path, frames: Frames) -> pd.DataFrame:
     if not path.is_file():
         raise ScreenError(f"signal file not found: {path}")
+    suffix = path.suffix.lower()
+    if suffix == ".parquet":
+        return normalise_signal(pd.read_parquet(path))
+    if suffix in {".csv", ".tsv"}:
+        sep = "\t" if suffix == ".tsv" else ","
+        return normalise_signal(pd.read_csv(path, sep=sep, dtype={"trade_date": str, "ts_code": str}))
     spec = importlib.util.spec_from_file_location("agent_signal", path)
     if spec is None or spec.loader is None:
         raise ScreenError(f"cannot import signal file: {path}")
@@ -259,7 +329,7 @@ def _yyyymmdd(values: object, what: str) -> np.ndarray:
     if pd.api.types.is_datetime64_any_dtype(index):
         index = index.strftime("%Y%m%d")
     text = index.astype(str)
-    bad = [item for item in text if not _YYYYMMDD.match(item)]
+    bad = [item for item in pd.unique(text) if not _YYYYMMDD.match(str(item))]
     if bad:
         raise ScreenError(f"signal {what} must be YYYYMMDD, e.g. {bad[0]!r}")
     return np.asarray(text, dtype=str)
@@ -312,29 +382,52 @@ def _check_wide(frame: pd.DataFrame) -> pd.DataFrame:
     return wide.sort_index()
 
 
+def _ffill_bool_on_missing(flag: np.ndarray, has_obs: np.ndarray) -> np.ndarray:
+    out = flag.copy()
+    for t in range(1, out.shape[0]):
+        carry = ~has_obs[t]
+        if carry.any():
+            out[t, carry] = out[t - 1, carry]
+    return out
+
+
 class Panel:
-    """Wide (trade_date x ts_code) matrices of the visible daily history."""
+    """Wide (trade_date x ts_code) matrices of the visible daily history plus dynamic PIT tags."""
 
     def __init__(self, frames: Frames, decision: str | None) -> None:
+        self.frames = frames
+        self.decision = decision
         available = frames.columns("daily")
         missing = [column for column in ("trade_date", "ts_code", *PANEL_COLUMNS) if column not in available]
         if missing:
             raise ScreenError(f"daily.parquet lacks column(s) {missing}")
-        grid = frames.grid("daily")
+        extra = [column for column in OPTIONAL_PANEL_COLUMNS if column in available]
+        daily = frames.load("daily", columns=["trade_date", "ts_code", *PANEL_COLUMNS, *extra])
+        grid = Grid(daily["trade_date"], daily["ts_code"])
         if grid.has_duplicates:
             raise ScreenError("daily.parquet is not unique per (trade_date, ts_code)")
+        frames._grids[("daily", None, None)] = grid
         self.dates = grid.dates.astype(str)
         if decision is not None and self.dates[-1] > decision:
             raise ScreenError(f"daily history ends {self.dates[-1]}, after the decision date {decision}")
-        self.codes = pd.Index(grid.codes.astype(str))
-        daily = frames.load("daily", columns=PANEL_COLUMNS)
+        self.codes = pd.Index(grid.codes.astype(str), name="ts_code")
         open_ = daily["open"].to_numpy(dtype=float)
         open_ = np.where(open_ > 0, open_, np.nan)
         circ_mv = daily["circ_mv"].to_numpy(dtype=float)
+        up_lim = daily["up_limit"].to_numpy(dtype=float)
         self.adj_open = grid.fill(open_ * daily["adj_factor"].to_numpy(dtype=float))
-        self.open_at_up_limit = grid.fill(open_ >= daily["up_limit"].to_numpy(dtype=float))
+        self.open_at_up_limit = grid.fill(open_ >= up_lim)
         self.suspended = grid.fill(daily["is_suspended"].to_numpy(dtype=bool))
         self.log_mv = grid.fill(np.log(np.where(circ_mv > 0, circ_mv, np.nan)))
+        self._pre_close = grid.fill(daily["pre_close"].to_numpy(dtype=float)).to_numpy(dtype=float) if "pre_close" in extra else None
+        self._up_limit = grid.fill(up_lim).to_numpy(dtype=float)
+        self._down_limit = grid.fill(daily["down_limit"].to_numpy(dtype=float)).to_numpy(dtype=float) if "down_limit" in extra else None
+        self._has_bar = self.adj_open.notna().to_numpy(dtype=bool) & ~self.suspended.to_numpy(dtype=bool)
+        self.code_boards = np.array([board_of(c) for c in self.codes], dtype=object)
+        self.has_ashare_codes = bool(any(_ASHARE_RE.match(str(c)) for c in self.codes[: min(len(self.codes), 32)]))
+        self.st_mask, self.pit_st_source, self.industry_codes, self.industry_labels, self.pit_industry_source = (
+            self._build_dynamic_pit_metadata()
+        )
         # What the long side can buy at the next open: a bar exists, the name
         # is not suspended and the open is below the up-limit.
         self.tradable = (
@@ -342,6 +435,121 @@ class Panel:
             & ~self.suspended.shift(-1, fill_value=False)
             & ~self.open_at_up_limit.shift(-1, fill_value=False)
         )
+
+    def _build_dynamic_pit_metadata(self) -> tuple[np.ndarray, str, np.ndarray, list[str], str]:
+        n_days, n_codes = len(self.dates), len(self.codes)
+        st_mask = np.zeros((n_days, n_codes), dtype=bool)
+        ind_mat = np.full((n_days, n_codes), -1, dtype=np.int32)
+        ind_labels: list[str] = []
+        st_source = "none"
+        ind_source = "none"
+
+        if self._pre_close is not None and self.has_ashare_codes:
+            valid_pre = np.isfinite(self._pre_close) & (self._pre_close >= 1.0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                up_pct = np.where(valid_pre & np.isfinite(self._up_limit), self._up_limit / self._pre_close - 1.0, np.nan)
+                band_5 = (up_pct >= 0.035) & (up_pct <= 0.065)
+                if self._down_limit is not None:
+                    dn_pct = np.where(valid_pre & np.isfinite(self._down_limit), 1.0 - self._down_limit / self._pre_close, np.nan)
+                    band_5 |= (dn_pct >= 0.035) & (dn_pct <= 0.065)
+            st_mask |= _ffill_bool_on_missing(band_5, self._has_bar & valid_pre)
+            st_source = "daily_limit_band_pit"
+
+        if self.has_ashare_codes and "text_index" in self.frames.names and self.dates[-1] >= "20200824":
+            gem_codes = [str(c) for c in self.codes if str(c).startswith(("300", "301", "302")) and str(c).endswith(".SZ")]
+            if gem_codes:
+                try:
+                    anns = self.frames.load(
+                        "text_index",
+                        columns=["dataset", "ts_codes", "title", "available_at"],
+                        filters=[
+                            ("dataset", "==", "anns_d"),
+                            ("available_at", ">=", "2020-08-20"),
+                            ("ts_codes", ">=", min(gem_codes)),
+                            ("ts_codes", "<=", max(gem_codes)),
+                        ],
+                    )
+                except ScreenError:
+                    anns = pd.DataFrame()
+                if not anns.empty:
+                    titles = anns["title"].fillna("").astype(str)
+                    rel = titles.str.contains("风险警示", regex=False)
+                    if rel.any():
+                        sub = anns.loc[rel, ["ts_codes", "title", "available_at"]].copy()
+                        sub["avail_day"] = sub["available_at"].astype(str).str.slice(0, 10).str.replace("-", "", regex=False)
+                        sub = sub.sort_values("available_at", kind="stable")
+                        for ts_code, title, avail_day in zip(sub["ts_codes"], sub["title"], sub["avail_day"]):
+                            col = self.codes.get_loc(ts_code) if ts_code in self.codes else -1
+                            if not isinstance(col, int) or col < 0:
+                                continue
+                            start_t = int(np.searchsorted(self.dates, str(avail_day), side="right"))
+                            if start_t >= n_days:
+                                continue
+                            if _ST_ON_RE.search(title):
+                                st_mask[start_t:, col] = True
+                            elif _ST_OFF_RE.search(title):
+                                st_mask[start_t:, col] = False
+                        st_source = "daily_limit_band_and_anns_pit"
+
+        if "universe_history" in self.frames.names:
+            uh_avail = set(self.frames.columns("universe_history"))
+            wanted = [c for c in ("asof_date", "ts_code", "name", "l1_code", "list_date") if c in uh_avail]
+            if {"asof_date", "ts_code"} <= set(wanted):
+                uh = self.frames.load("universe_history", columns=wanted)
+                if not uh.empty:
+                    col_idx = self.codes.get_indexer(uh["ts_code"].astype(str))
+                    keep = col_idx >= 0
+                    if keep.any():
+                        uh = uh.loc[keep].reset_index(drop=True)
+                        col_idx = col_idx[keep]
+                        v_rows, v_dates = pd.factorize(uh["asof_date"].astype(str), sort=True)
+                        v_dates_arr = np.asarray(v_dates, dtype=str)
+                        v_idx = np.searchsorted(v_dates_arr, self.dates, side="right") - 1
+                        covered = v_idx >= 0
+                        if "name" in uh.columns and covered.any():
+                            names_str = uh["name"].fillna("").astype(str).str.upper()
+                            has_name_v = np.zeros((len(v_dates_arr), n_codes), dtype=bool)
+                            is_st_v = np.zeros((len(v_dates_arr), n_codes), dtype=bool)
+                            has_name_v[v_rows, col_idx] = (names_str != "").to_numpy()
+                            is_st_v[v_rows, col_idx] = names_str.str.contains(_ST_NAME_RE, regex=True).to_numpy()
+                            for v in range(1, len(v_dates_arr)):
+                                carry = ~has_name_v[v] & has_name_v[v - 1]
+                                if carry.any():
+                                    has_name_v[v, carry] = True
+                                    is_st_v[v, carry] = is_st_v[v - 1, carry]
+                            st_mask[covered] = np.where(
+                                has_name_v[v_idx[covered]], is_st_v[v_idx[covered]], st_mask[covered]
+                            )
+                            st_source = "universe_history_pit"
+                        if "l1_code" in uh.columns and covered.any():
+                            raw_l1 = uh["l1_code"].fillna("").astype(str).str.strip()
+                            valid_l1 = raw_l1 != ""
+                            if valid_l1.any():
+                                l1_ids, uniques = pd.factorize(raw_l1[valid_l1], sort=True)
+                                ind_labels = [str(u) for u in uniques]
+                                ind_v = np.full((len(v_dates_arr), n_codes), -1, dtype=np.int32)
+                                ind_v[v_rows[valid_l1.to_numpy()], col_idx[valid_l1.to_numpy()]] = l1_ids.astype(np.int32)
+                                for v in range(1, len(v_dates_arr)):
+                                    carry = (ind_v[v] < 0) & (ind_v[v - 1] >= 0)
+                                    if carry.any():
+                                        ind_v[v, carry] = ind_v[v - 1, carry]
+                                ind_mat[covered] = ind_v[v_idx[covered]]
+                                ind_source = "universe_history_pit"
+        return st_mask, st_source, ind_mat, ind_labels, ind_source
+
+    def pit_eligible_mask(self, *, boards: tuple[str, ...] | None, exclude_st: bool) -> np.ndarray:
+        mask = self._has_bar.copy()
+        if boards is not None:
+            mask &= np.isin(self.code_boards, boards)[None, :]
+        if exclude_st:
+            mask &= ~self.st_mask
+        return mask
+
+    def pit_industry_frame(self) -> pd.DataFrame:
+        out = np.full(self.industry_codes.shape, None, dtype=object)
+        for idx, label in enumerate(self.industry_labels):
+            out[self.industry_codes == idx] = label
+        return pd.DataFrame(out, index=pd.Index(self.dates, name="trade_date"), columns=self.codes)
 
     def align(self, signal: pd.DataFrame) -> tuple[pd.DataFrame, int]:
         """Place a wide signal on the panel grid; unknown dates are an error, unknown codes are counted."""
@@ -417,6 +625,37 @@ def size_neutral(score: pd.DataFrame, log_mv: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(np.where(mask, residual, np.nan), index=score.index, columns=score.columns)
 
 
+def industry_size_neutral(
+    score: pd.DataFrame,
+    log_mv: pd.DataFrame,
+    industry_codes: np.ndarray,
+    n_industries: int,
+) -> pd.DataFrame | None:
+    """FWL cross-sectional residual of rank(score) on dynamic PIT SW1 dummies + log(circ_mv)."""
+    if n_industries <= 0 or not (industry_codes >= 0).any():
+        return None
+    vs = score.to_numpy(dtype=float)
+    vx = log_mv.to_numpy(dtype=float)
+    mask = ~(np.isnan(vs) | np.isnan(vx)) & (industry_codes >= 0)
+    if not mask.any():
+        return None
+    ranks = row_ranks(np.where(mask, vs, np.nan))
+    n_rows = vs.shape[0]
+    vr, vc = np.nonzero(mask)
+    flat_ind = vr * n_industries + industry_codes[vr, vc].astype(np.int64)
+    cnt_ik = np.maximum(np.bincount(flat_ind, minlength=n_rows * n_industries), 1)
+    mean_s_ik = np.bincount(flat_ind, weights=ranks[vr, vc], minlength=n_rows * n_industries) / cnt_ik
+    mean_x_ik = np.bincount(flat_ind, weights=vx[vr, vc], minlength=n_rows * n_industries) / cnt_ik
+    s_tilde = np.zeros_like(vs)
+    x_tilde = np.zeros_like(vx)
+    s_tilde[vr, vc] = ranks[vr, vc] - mean_s_ik[flat_ind]
+    x_tilde[vr, vc] = vx[vr, vc] - mean_x_ik[flat_ind]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        beta = (s_tilde * x_tilde).sum(axis=1, keepdims=True) / (x_tilde**2).sum(axis=1, keepdims=True)
+    residual = s_tilde - x_tilde * np.nan_to_num(beta)
+    return pd.DataFrame(np.where(mask, residual, np.nan), index=score.index, columns=score.columns)
+
+
 def top_selection(score: pd.DataFrame, tradable: pd.DataFrame, fraction: float) -> pd.DataFrame:
     """Boolean membership of the top ``fraction`` tradable names by score, per day (ties broken by column order)."""
     usable = np.where(tradable.to_numpy(dtype=bool), score.to_numpy(dtype=float), np.nan)
@@ -459,6 +698,8 @@ def run_screen(
     end: str | None,
     top_fraction: float,
     min_names: int,
+    boards: tuple[str, ...] | None = None,
+    exclude_st: bool = True,
 ) -> dict[str, object]:
     panel = Panel(frames, decision_date(manifest))
     score_all, unknown_codes = panel.align(signal)
@@ -468,9 +709,31 @@ def run_screen(
     # Dates are sorted, so the window is one contiguous row slice (a view, not a copy).
     window = slice(int(np.searchsorted(panel.dates, first)), int(np.searchsorted(panel.dates, last, side="right")))
 
+    raw_score_win = score_all.iloc[window]
+    raw_scored_count = int(raw_score_win.notna().sum().sum())
+    board_filter_count = 0
+    st_filter_count = 0
+    pit_mask = np.ones(score_all.shape, dtype=bool)
+    if boards is not None:
+        board_ok = np.isin(panel.code_boards, boards)[None, :]
+        board_filter_count = int((raw_score_win.notna().to_numpy() & ~board_ok).sum())
+        pit_mask &= board_ok
+    if exclude_st and panel.has_ashare_codes:
+        st_win = panel.st_mask[window]
+        st_filter_count = int((raw_score_win.notna().to_numpy() & pit_mask[window] & st_win).sum())
+        pit_mask &= ~panel.st_mask
+    score_all = score_all.where(pit_mask)
+
     score = score_all.iloc[window]
-    tradable = panel.tradable.iloc[window]
-    neutral = size_neutral(score, panel.log_mv.iloc[window])
+    tradable = panel.tradable.iloc[window] & pit_mask[window]
+    log_mv_win = panel.log_mv.iloc[window]
+    neutral = size_neutral(score, log_mv_win)
+    ind_neutral = industry_size_neutral(
+        score,
+        log_mv_win,
+        panel.industry_codes[window],
+        len(panel.industry_labels),
+    )
     top = top_selection(score, tradable, top_fraction)
     top_count = top.sum(axis=1)
     usable = (score.notna() & tradable).sum(axis=1) >= min_names
@@ -489,16 +752,29 @@ def run_screen(
     autocorr = rank_ic(score, score_all.shift(1).iloc[window], min_names)
 
     horizon_reports: list[dict[str, object]] = []
+    rebalance_turnover_by_h: dict[str, float | None] = {}
     previous = 0
     for horizon in horizons:
         ret = forward_returns(panel.adj_open, horizon).iloc[window]
         ic = _summary(rank_ic(score, ret, min_names), horizon)
         marginal = _summary(rank_ic(score, forward_returns(panel.adj_open, horizon, previous).iloc[window], min_names), horizon)
         neutral_ic = _summary(rank_ic(neutral, ret, min_names), horizon)
+        ind_neutral_ic = _summary(rank_ic(ind_neutral, ret, min_names), horizon) if ind_neutral is not None else {}
         # Benchmark = the scored names (the pool the IC ranks), not the market, so a
         # signal defined on one index pool is not credited with that pool's premium.
         excess = (ret.where(top).mean(axis=1) - ret.where(scored).mean(axis=1)).where(usable & (top_count > 0))
         top_stats = _summary(excess, horizon)
+        if len(top) > horizon:
+            new_at_h = ((top & ~top.shift(horizon, fill_value=False)).sum(axis=1) / top_count.where(top_count > 0)).iloc[horizon:].dropna()
+            mean_new_h = float(new_at_h.mean()) if len(new_at_h) else None
+        else:
+            mean_new_h = None
+        reb_turn_est = (
+            2.0 * mean_new_h * (TRADING_DAYS_PER_YEAR / horizon)
+            if mean_new_h is not None
+            else None
+        )
+        rebalance_turnover_by_h[f"{horizon}d"] = reb_turn_est
         horizon_reports.append(
             {
                 "horizon": horizon,
@@ -513,10 +789,14 @@ def run_screen(
                 "ic_marginal": marginal.get("mean"),
                 "ic_size_neutral": neutral_ic.get("mean"),
                 "icir_size_neutral": neutral_ic.get("ratio"),
+                "ic_ind_size_neutral": ind_neutral_ic.get("mean"),
+                "icir_ind_size_neutral": ind_neutral_ic.get("ratio"),
                 "top_excess_mean": top_stats.get("mean"),
                 "top_excess_hit": top_stats.get("positive_share"),
                 "top_excess_t_stat": top_stats.get("t_stat"),
                 "top_names_mean": float(top_count[usable].mean()) if usable.any() else None,
+                "top_new_share_at_horizon": mean_new_h,
+                "rebalance_turnover_est": reb_turn_est,
             }
         )
         previous = horizon
@@ -531,6 +811,15 @@ def run_screen(
             "history_end": str(panel.dates[-1]),
             "trade_days": len(panel.dates),
             "codes": len(panel.codes),
+        },
+        "pit_universe": {
+            "permitted_boards": list(boards) if boards is not None else "all",
+            "exclude_st": bool(exclude_st and panel.has_ashare_codes),
+            "pit_st_source": panel.pit_st_source,
+            "pit_industry_source": panel.pit_industry_source,
+            "raw_window_scores": raw_scored_count,
+            "board_filtered_scores": board_filter_count,
+            "st_filtered_scores": st_filter_count,
         },
         "signal": {
             "finite_scores": int(signal.notna().sum().sum()),
@@ -557,6 +846,7 @@ def run_screen(
         "turnover": {
             "top_new_share_mean": float(new_share.iloc[1:].dropna().mean()) if new_share.iloc[1:].notna().any() else None,
             "rank_autocorr_mean": float(autocorr.mean()) if autocorr.notna().any() else None,
+            "rebalance_turnover_est_by_horizon": rebalance_turnover_by_h,
         },
         "horizons": horizon_reports,
     }
@@ -594,13 +884,14 @@ def render_table(report: dict[str, object]) -> str:
             f"turnover top_new_share/day={_fmt(turn['top_new_share_mean'], 0).strip()} "
             f"rank_autocorr={_fmt(turn['rank_autocorr_mean'], 0).strip()}"
         ),
-        "  h  n_days  ic_mean  ic_std   icir  t_stat  pos_days  pos_months  ic_marginal  ic_size_neutral  top_excess  top_hit  top_t",
+        "  h  n_days  ic_mean  ic_std   icir  t_stat  pos_days  pos_months  ic_marginal  ic_size_neutral  ic_ind_size_neu  reb_turn_yr  top_excess  top_hit  top_t",
     ]
     for row in report["horizons"]:
         lines.append(
             f"{_fmt(row['horizon'], 3)}{_fmt(row['n_days'], 8)}{_fmt(row['ic_mean'], 9)}{_fmt(row['ic_std'], 8)}"
             f"{_fmt(row['icir'], 7, 2)}{_fmt(row['t_stat'], 8, 2)}{_fmt(row['positive_day_share'], 10, 2)}"
             f"{_fmt(row['positive_month_share'], 12, 2)}{_fmt(row['ic_marginal'], 13)}{_fmt(row['ic_size_neutral'], 17)}"
+            f"{_fmt(row.get('ic_ind_size_neutral'), 17)}{_fmt(row.get('rebalance_turnover_est'), 13, 2)}"
             f"{_fmt(row['top_excess_mean'], 12, 4, percent=True)}{_fmt(row['top_excess_hit'], 9, 2)}{_fmt(row['top_excess_t_stat'], 7, 2)}"
         )
     return "\n".join(lines)
@@ -642,13 +933,15 @@ def build_parser() -> argparse.ArgumentParser:
         description=HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--signal", required=True, help="Python file defining compute_signal(frames)")
+    parser.add_argument("--signal", required=True, help="Python file defining compute_signal(frames), or Parquet/CSV (trade_date, ts_code, score)")
     parser.add_argument("--snapshot", default=DEFAULT_SNAPSHOT, help=f"decision view directory (default {DEFAULT_SNAPSHOT})")
     parser.add_argument("--horizons", default=DEFAULT_HORIZONS, help=f"forward horizons in trading days (default {DEFAULT_HORIZONS})")
     parser.add_argument("--start", help="first scored trade_date, YYYYMMDD (default: start of the visible history)")
     parser.add_argument("--end", help="last scored trade_date, YYYYMMDD (default: end of the visible history)")
     parser.add_argument("--top-fraction", type=float, default=DEFAULT_TOP_FRACTION, help=f"long-side selection fraction (default {DEFAULT_TOP_FRACTION})")
     parser.add_argument("--min-names", type=int, default=DEFAULT_MIN_NAMES, help=f"minimum usable names per day (default {DEFAULT_MIN_NAMES})")
+    parser.add_argument("--boards", default="all", help="comma-separated permitted boards from main,gem,star,bj or 'all' (default: all)")
+    parser.add_argument("--include-st", action="store_true", help="include ST/*ST stocks instead of applying dynamic per-date PIT ST exclusion")
     parser.add_argument("--json", action="store_true", help="print the JSON document only")
     return parser
 
@@ -662,6 +955,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.min_names < 2:
             raise ScreenError(f"--min-names must be at least 2, got {args.min_names}")
         horizons = parse_horizons(args.horizons)
+        boards = parse_boards(args.boards)
         snapshot_dir = Path(args.snapshot)
         manifest = open_view(snapshot_dir)
         frames = Frames(snapshot_dir)
@@ -675,6 +969,8 @@ def main(argv: list[str] | None = None) -> int:
             end=_date_arg(args.end, "--end"),
             top_fraction=args.top_fraction,
             min_names=args.min_names,
+            boards=boards,
+            exclude_st=not args.include_st,
         )
     except ScreenError as exc:
         print(f"error: {exc}", file=sys.stderr)

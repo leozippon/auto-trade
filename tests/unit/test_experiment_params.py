@@ -175,3 +175,45 @@ def test_each_session_role_left_out_takes_its_own_default() -> None:
         "m",
         *defaults[1:],
     )
+
+
+def test_post_auction_ten_year_profile_uses_0926_and_preserves_0800_stored_experiment_compatibility() -> None:
+    from autotrade.pipelines.experiment_params import (
+        POST_AUCTION_INFERENCE_TIME,
+        STANDARD_TEN_YEAR_EVENTS_DATASETS,
+        STANDARD_TEN_YEAR_TEXT_DATASETS,
+        console_defaults,
+        post_auction_ten_year_overrides,
+        read_param,
+    )
+    from scripts.experiments._profiles import (
+        FUND_TITLE_TEN_YEAR_CSI1000,
+        POST_AUCTION_TEN_YEAR_CSI1000,
+        STANDARD_TEN_YEAR_SELECTION,
+    )
+
+    # Stored historical params.json without inference_time or stamped at 08:00 keep 08:00 compatibility.
+    assert console_defaults()["inference_time"] == "08:00"
+    assert read_param({}, "inference_time") == "08:00"
+    assert read_param({"inference_time": "08:00"}, "inference_time") == "08:00"
+
+    # New rounds on the modern 10-year profile use 09:26 post-auction and include the 7 high-signal events tables.
+    assert POST_AUCTION_INFERENCE_TIME == "09:26"
+    assert set(STANDARD_TEN_YEAR_EVENTS_DATASETS) == {
+        "moneyflow",
+        "margin_detail",
+        "report_rc",
+        "stk_holdertrade",
+        "cyq_perf",
+        "intraday_stats",
+        "intraday_flow",
+    }
+    assert STANDARD_TEN_YEAR_TEXT_DATASETS == ("anns_d", "news", "research_report")
+    assert FUND_TITLE_TEN_YEAR_CSI1000["inference_time"] == "09:26"
+    assert POST_AUCTION_TEN_YEAR_CSI1000["inference_time"] == "09:26"
+    assert POST_AUCTION_TEN_YEAR_CSI1000["include_events"] is True
+    assert POST_AUCTION_TEN_YEAR_CSI1000["events_datasets"] == list(STANDARD_TEN_YEAR_EVENTS_DATASETS)
+    assert STANDARD_TEN_YEAR_SELECTION["events_datasets"] == list(STANDARD_TEN_YEAR_EVENTS_DATASETS)
+    overrides = post_auction_ten_year_overrides()
+    assert overrides["inference_time"] == "09:26"
+    assert overrides["events_datasets"] == list(STANDARD_TEN_YEAR_EVENTS_DATASETS)
