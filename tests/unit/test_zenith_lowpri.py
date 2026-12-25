@@ -354,13 +354,24 @@ def test_stage_pit_seed_unpacks_archive_idempotently_and_rejects_unfinished(
         )
 
 
-def test_stage_bundle_zstd_roundtrip(tmp_path: Path) -> None:
-    src_seed = tmp_path / "pit_seed_zst"
+def test_stage_bundle_zstd_roundtrip_and_unmocked_pin_research_release(tmp_path: Path) -> None:
+    from autotrade.environment.data.contracts import (
+        RAW_GENERATION_FILENAME,
+        READABLE_GENERATION_SCHEMAS,
+    )
+    from autotrade.environment.data.research_release import (
+        _SCHEMA_VERSION,
+        pin_research_release,
+    )
+
+    gen_id = "0123456789abcdef0123456789abcdef"
+    src_repo = tmp_path / "source_repo"
+    src_seed = src_repo / "data" / "pit_seed_zst"
     (src_seed / "decision").mkdir(parents=True)
     (src_seed / "provider.json").write_text(
         json.dumps(
             {
-                "generation_id": "gen_zst_01",
+                "generation_id": gen_id,
                 "schema_version": 17,
                 "snapshot_config": {
                     "datasets": {
@@ -377,24 +388,71 @@ def test_stage_bundle_zstd_roundtrip(tmp_path: Path) -> None:
     )
     (src_seed / "decision" / "slice.txt").write_text("pit-data\n", encoding="utf-8")
 
-    # Synthetic research release with both a required dataset and an excluded one.
-    rel_dir = tmp_path / "data" / "research_releases" / "gen_zst_01"
+    # Build a genuine published research release matching _load_global_release + _source_contract_matches.
+    rel_dir = src_repo / "data" / "research_releases" / gen_id
     (rel_dir / "raw" / "daily").mkdir(parents=True)
     (rel_dir / "raw" / "news").mkdir(parents=True)
-    (rel_dir / "manifest.json").write_text(json.dumps({"generation_id": "gen_zst_01"}), encoding="utf-8")
-    (rel_dir / "raw" / "daily" / "part.txt").write_text("kept\n", encoding="utf-8")
-    (rel_dir / "raw" / "news" / "part.txt").write_text("excluded\n", encoding="utf-8")
+    (rel_dir / "fundamental_events").mkdir(parents=True)
+    (rel_dir / "baseline_quality").mkdir(parents=True)
+    (rel_dir / "raw" / "daily" / "part.parquet").write_bytes(b"PAR1")
+    (rel_dir / "raw" / "news" / "part.parquet").write_bytes(b"PAR1")
+    (rel_dir / "raw" / RAW_GENERATION_FILENAME).write_text(
+        json.dumps(
+            {
+                "schema_version": max(READABLE_GENERATION_SCHEMAS),
+                "state": "committed",
+                "generation_id": gen_id,
+            }
+        ),
+        encoding="utf-8",
+    )
+    from autotrade.environment.data.quality import build_quality_report
+
+    status_name = "fundamental_events_status.json"
+    status_report = build_quality_report(
+        report_type="fundamental_events",
+        scope={
+            "data_root": str((src_repo / "data" / "pit" / "fundamental_events").resolve()),
+            "start_date": "20150101",
+            "end_date": "20261225",
+            "datasets": ["income_vip"],
+        },
+        findings=[],
+    )
+    (rel_dir / "baseline_quality" / status_name).write_text(
+        json.dumps(status_report), encoding="utf-8"
+    )
+    (rel_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "kind": "research_release",
+                "schema_version": _SCHEMA_VERSION,
+                "generation_id": gen_id,
+                "created_at": "2026-12-25T00:00:00+00:00",
+                "fundamental_status_name": status_name,
+                "quality_files": {status_name: True},
+                "source": {
+                    "raw_dir": str((src_repo / "data" / "raw").resolve()),
+                    "fundamental_events_root": str(
+                        (src_repo / "data" / "pit" / "fundamental_events").resolve()
+                    ),
+                    "quality_dir": str((src_repo / "results" / "data_quality").resolve()),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
 
     out_archive = tmp_path / "out" / "pit_bundle.tar.zst"
     info = zenith_lowpri.build_stage_bundle(
-        repo_root=tmp_path,
+        repo_root=src_repo,
         seed_dir=src_seed,
         output_archive=out_archive,
         include_release=True,
     )
     assert Path(str(info["archive"])).is_file()
     assert int(info["bytes"]) > 0
-    assert info["generation_id"] == "gen_zst_01"
+    assert info["generation_id"] == gen_id
     assert "news" in info["excluded_release_datasets"]
 
     layout = run_zenith_session.stage_pit_seed(
@@ -406,10 +464,23 @@ def test_stage_bundle_zstd_roundtrip(tmp_path: Path) -> None:
     )
     assert layout.seed_dir is not None
     assert (layout.seed_dir / "decision" / "slice.txt").read_text(encoding="utf-8") == "pit-data\n"
-    assert layout.bundled_release_raw_dir is not None
-    unpacked_rel = layout.bundled_release_raw_dir.parent / "research_releases" / "gen_zst_01"
-    assert (unpacked_rel / "raw" / "daily" / "part.txt").is_file()
+    assert layout.bundled_repo_root is not None
+    unpacked_rel = layout.bundled_repo_root / "data" / "research_releases" / gen_id
+    assert (unpacked_rel / "raw" / "daily" / "part.parquet").is_file()
     assert not (unpacked_rel / "raw" / "news").exists()
+
+    # Unmocked pin_research_release must accept the remapped 3-root contract!
+    exp_dir = tmp_path / "durable_experiments" / "exp_zst"
+    pinned = pin_research_release(
+        experiment_dir=exp_dir,
+        raw_dir=layout.bundled_repo_root / "data" / "raw",
+        fundamental_events_root=layout.bundled_repo_root / "data" / "pit" / "fundamental_events",
+        fundamental_events_status=layout.bundled_repo_root / "results" / "data_quality" / status_name,
+        required_raw_datasets=("daily",),
+        generation_id=gen_id,
+    )
+    assert pinned.generation_id == gen_id
+    assert (pinned.raw_dir / "daily" / "part.parquet").is_file()
 
 
 def test_run_zenith_experiment_already_complete_short_circuits(tmp_path: Path) -> None:
@@ -422,7 +493,9 @@ def test_run_zenith_experiment_already_complete_short_circuits(tmp_path: Path) -
     (exp_dir / "hitl" / "params.json").write_text(
         json.dumps({"experiment_id": "exp_done_01"}), encoding="utf-8"
     )
-    ExperimentLedger(exp_dir / "experiment_ledger.jsonl").append(
+    ledger_dir = exp_dir / "ledgers"
+    ledger_dir.mkdir(parents=True)
+    ExperimentLedger(ledger_dir / "experiment_ledger.jsonl").append(
         {
             "record_type": "forward",
             "experiment_id": "exp_done_01",
@@ -460,8 +533,10 @@ def test_detect_experiment_resume_state_fresh_resume_complete(tmp_path: Path) ->
     )
     assert run_zenith_session.detect_experiment_resume_state(exp_dir) == "resume"
 
-    # Once ledger records a terminal forward readout, state is complete.
-    ledger = ExperimentLedger(exp_dir / "experiment_ledger.jsonl")
+    # Once canonical ledgers/experiment_ledger.jsonl records a terminal forward readout, state is complete.
+    ledger_dir = exp_dir / "ledgers"
+    ledger_dir.mkdir(parents=True)
+    ledger = ExperimentLedger(ledger_dir / "experiment_ledger.jsonl")
     ledger.append(
         {
             "record_type": "forward",
@@ -473,6 +548,7 @@ def test_detect_experiment_resume_state_fresh_resume_complete(tmp_path: Path) ->
         }
     )
     assert run_zenith_session.detect_experiment_resume_state(exp_dir) == "complete"
+    assert zenith_lowpri.is_experiment_terminal(exp_dir) is True
 
 
 def test_pod_command_runner_confinement_stdin_and_pycache_isolation(
@@ -508,6 +584,33 @@ def test_pod_command_runner_confinement_stdin_and_pycache_isolation(
         runner.run(["echo", "bad"], cwd="..", timeout_seconds=5.0, max_output_chars=1024)
     with pytest.raises(ValueError, match="stay inside"):
         runner.run(["echo", "bad"], cwd="/tmp", timeout_seconds=5.0, max_output_chars=1024)
+
+
+def test_pod_command_runner_updates_runtime_env_to_docker_when_mnt_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autotrade.environment.sandbox import LocalSandbox, SandboxSpec
+
+    session_root = tmp_path / "pod_session_01"
+    local = LocalSandbox(session_root)
+    paths = local.prepare_layout()
+    # prepare_layout starts with mode="local".
+    before = json.loads(paths.runtime_env.read_text(encoding="utf-8"))
+    assert before["mode"] == "local"
+
+    monkeypatch.setattr(run_zenith_session, "_bind_pod_mnt_links", lambda *a, **kw: True)
+    spec = SandboxSpec(image="autotrade-sandbox:latest", gpu_count=1)
+    runner = run_zenith_session.PodCommandRunner(
+        paths.workspace,
+        cache_root=tmp_path / "pod_cache",
+        sandbox_spec=spec,
+        bind_mnt=True,
+    )
+    assert runner.mnt_bound is True
+
+    after = json.loads(paths.runtime_env.read_text(encoding="utf-8"))
+    assert after["mode"] == "docker"
+    assert after["sandbox_spec"]["gpu_count"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -649,8 +752,9 @@ def test_supervise_resubmits_on_preemption_then_syncs_on_completion(
 
         synced_ids.append(exp_id)
         dest = tmp_path / "experiments" / exp_id
-        dest.mkdir(parents=True, exist_ok=True)
-        ExperimentLedger(dest / "experiment_ledger.jsonl").append(
+        ledger_dir = dest / "ledgers"
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        ExperimentLedger(ledger_dir / "experiment_ledger.jsonl").append(
             {
                 "record_type": "forward",
                 "experiment_id": exp_id,

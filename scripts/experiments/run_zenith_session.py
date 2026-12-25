@@ -72,7 +72,9 @@ from autotrade.environment.runtime import rmtree_keeping_file_modes
 from autotrade.environment.sandbox import (
     PRETRAINED_SESSION_MOUNT,
     SCREENING_TOOL_SOURCE,
+    LocalSandbox,
     SandboxPaths,
+    SandboxSpec,
 )
 from autotrade.pipelines.config import acceptance_for
 from autotrade.pipelines.experiment import ExperimentPipeline, SessionContext
@@ -136,7 +138,7 @@ class StagedPitLayout:
     fast_pit_root: Path
     seed_dir: Path | None
     cache_root: Path
-    bundled_release_raw_dir: Path | None = None
+    bundled_repo_root: Path | None = None
 
 
 def _terminate(signum: int, _frame: object) -> None:
@@ -253,7 +255,7 @@ def _extract_archive(archive: Path, dest: Path) -> None:
 
 def _locate_unpacked_seed(root: Path) -> tuple[Path, Path | None]:
     """Locate the PIT seed directory (containing ``provider.json``) and any bundled
-    ``research_releases/`` sibling inside an unpacked archive directory."""
+    repository root (containing ``data/research_releases/``) inside an unpacked archive."""
 
     seed_dir: Path | None = None
     if (root / "provider.json").is_file():
@@ -267,8 +269,8 @@ def _locate_unpacked_seed(root: Path) -> tuple[Path, Path | None]:
                 break
     if seed_dir is None:
         raise ValueError(f"unpacked PIT bundle at {root} contains no provider.json")
-    release_raw_dir = (root / "raw") if (root / "research_releases").is_dir() else None
-    return seed_dir, release_raw_dir
+    bundled_repo_root = root if (root / "data" / "research_releases").is_dir() else None
+    return seed_dir, bundled_repo_root
 
 
 def _copy_seed_tree(source: Path, dest: Path) -> None:
@@ -370,14 +372,14 @@ def stage_pit_seed(
             if staging.exists():
                 rmtree_keeping_file_modes(staging)
 
-    seed_dir, bundled_release_raw_dir = _locate_unpacked_seed(target_root)
+    seed_dir, bundled_repo_root = _locate_unpacked_seed(target_root)
     cache_root = fast_root / "cache" / experiment_id
     cache_root.mkdir(parents=True, exist_ok=True)
     return StagedPitLayout(
         fast_pit_root=fast_root,
         seed_dir=seed_dir,
         cache_root=cache_root,
-        bundled_release_raw_dir=bundled_release_raw_dir,
+        bundled_repo_root=bundled_repo_root,
     )
 
 
@@ -386,7 +388,7 @@ def detect_experiment_resume_state(experiment_dir: Path) -> ResumeState:
 
     exp_dir = Path(experiment_dir)
     params_path = exp_dir / HITL_DIR_NAME / PARAMS_NAME
-    ledger_path = exp_dir / "experiment_ledger.jsonl"
+    ledger_path = exp_dir / "ledgers" / "experiment_ledger.jsonl"
     if ledger_path.is_file():
         records = ExperimentLedger(ledger_path).read()
         if experiment_verdict(records) is not None:
@@ -447,6 +449,7 @@ class PodCommandRunner:
         cache_root: Path | None = None,
         tools_dir: Path | None = None,
         pretrained_dir: Path | None = None,
+        sandbox_spec: SandboxSpec | None = None,
         bind_mnt: bool = True,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
@@ -464,6 +467,11 @@ class PodCommandRunner:
                 tools_dir=self.tools_dir,
                 pretrained_dir=self.pretrained_dir,
             )
+            if self.mnt_bound:
+                session_root = self.workspace_root.parent.parent
+                LocalSandbox(session_root).write_runtime_env(
+                    mode="docker", sandbox_spec=sandbox_spec
+                )
 
     def _command_env(self) -> dict[str, str]:
         self.cache_root.mkdir(parents=True, exist_ok=True)
@@ -650,8 +658,16 @@ def _assemble_options(
     seed_generation: str | None = None
     if staged is not None and staged.seed_dir is not None:
         seed_generation, _ = assert_seed_snapshot_config(staged.seed_dir, options.snapshot_config)
-        if staged.bundled_release_raw_dir is not None:
-            options = replace(options, raw_dir=staged.bundled_release_raw_dir)
+        if staged.bundled_repo_root is not None:
+            rel_raw = options.raw_dir.relative_to(repo_root)
+            rel_events = options.fundamental_events_root.relative_to(repo_root)
+            rel_status = options.fundamental_events_status.relative_to(repo_root)
+            options = replace(
+                options,
+                raw_dir=staged.bundled_repo_root / rel_raw,
+                fundamental_events_root=staged.bundled_repo_root / rel_events,
+                fundamental_events_status=staged.bundled_repo_root / rel_status,
+            )
     elif options.pit_views_seed is not None:
         seed_generation, _ = assert_seed_snapshot_config(
             options.pit_views_seed, options.snapshot_config
@@ -693,7 +709,7 @@ def run_zenith_experiment(
     )
     hitl = experiment_dir / HITL_DIR_NAME
     status_path = hitl / STATUS_NAME
-    ledger = ExperimentLedger(experiment_dir / "experiment_ledger.jsonl")
+    ledger = ExperimentLedger(experiment_dir / "ledgers" / "experiment_ledger.jsonl")
 
     records = ledger.read()
     try:
@@ -794,6 +810,7 @@ def run_zenith_experiment(
             return PodCommandRunner(
                 workspace_root,
                 cache_root=pod_cache_dir,
+                sandbox_spec=options.agent_sandbox,
                 bind_mnt=bind_mnt,
             )
 

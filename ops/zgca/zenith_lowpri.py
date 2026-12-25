@@ -354,9 +354,9 @@ def quick_stop_backoff_seconds(quick_stop_streak: int) -> int:
 
 
 def is_experiment_terminal(experiment_dir: Path) -> bool:
-    """Return True iff ``experiment_ledger.jsonl`` under ``experiment_dir`` records a terminal verdict."""
+    """Return True iff ``ledgers/experiment_ledger.jsonl`` under ``experiment_dir`` records a terminal verdict."""
 
-    ledger_path = Path(experiment_dir) / "experiment_ledger.jsonl"
+    ledger_path = Path(experiment_dir) / "ledgers" / "experiment_ledger.jsonl"
     if not ledger_path.is_file():
         return False
     _with_project_src()
@@ -546,7 +546,7 @@ def build_stage_bundle(
             cmd.extend(
                 [
                     "--transform",
-                    f"s|^{_sed_escape(generation_id)}|research_releases/{generation_id}|",
+                    f"s|^{_sed_escape(generation_id)}|data/research_releases/{generation_id}|",
                 ]
             )
         cmd.extend(["-C", str(seed_path.parent), seed_path.name])
@@ -564,17 +564,18 @@ def build_stage_bundle(
                 def _filter(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
                     parts = Path(info.name).parts
                     if (
-                        len(parts) >= 4
-                        and parts[0] == "research_releases"
-                        and parts[2] == "raw"
-                        and parts[3] in excluded_datasets
+                        len(parts) >= 5
+                        and parts[0] == "data"
+                        and parts[1] == "research_releases"
+                        and parts[3] == "raw"
+                        and parts[4] in excluded_datasets
                     ):
                         return None
                     return info
 
                 tf.add(
                     release_dir,
-                    arcname=f"research_releases/{generation_id}",
+                    arcname=f"data/research_releases/{generation_id}",
                     filter=_filter,
                 )
 
