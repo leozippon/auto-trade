@@ -1,4 +1,5 @@
-# ADM-Cube housekeeping: compress the provider conversation logs nothing reads.
+# ADM-Cube housekeeping: compress old provider conversation logs and rotate a
+# large revision ledger.
 # Install or refresh with: /home/lzp/miniconda3/envs/quant/bin/python ops/cron/install_cron.py --block housekeeping
 #
 # data/llm_conversations is the redacted request/response audit log of every
@@ -10,6 +11,12 @@
 # untouched for 14 days is never written again. A file zstd cannot compress
 # (say, its .zst name is taken) stays as it is, its error goes to the log and
 # the run exits non-zero.
+#
+# results/data_quality/revision_events.jsonl is an append-only audit ledger
+# written by the TuShare update chain (not copied into research releases). When
+# it grows past 64 MiB, the same Sunday pass renames it to a UTC-dated file and
+# compresses it to .zst (skipping if that date's archive already exists); the
+# next writer opens a fresh revision_events.jsonl on append.
 
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -19,4 +26,4 @@ REPO_ROOT=/Data2/lzp/auto-trade
 # Sunday 12:00, clear of the nightly TuShare chain (23:15-09:45), the weekday
 # Paper runs and the Saturday sweeps. Lowest CPU and idle I/O priority; the
 # first pass took 25 minutes for 33.7 GiB (70x), a week's logs take minutes.
-0 12 * * 0 cd $REPO_ROOT && mkdir -p logs/housekeeping && { date -u; find data/llm_conversations -type f -name '*.jsonl' -mmin +20160 -exec nice -n 19 ionice -c3 zstd -19 --rm -T4 {} + < /dev/null; } >> logs/housekeeping/cron.log 2>&1
+0 12 * * 0 cd $REPO_ROOT && mkdir -p logs/housekeeping && { date -u; rc=0; find data/llm_conversations -type f -name '*.jsonl' -mmin +20160 -exec nice -n 19 ionice -c3 zstd -19 --rm -T4 {} + < /dev/null || rc=$?; rev=results/data_quality/revision_events.jsonl; if [ -f "$rev" ] && [ "$(wc -c < "$rev")" -gt 67108864 ]; then dst="results/data_quality/revision_events.$(date -u -Idate).jsonl"; if [ ! -e "$dst" ] && [ ! -e "$dst.zst" ]; then mv -- "$rev" "$dst" && nice -n 19 ionice -c3 zstd -19 --rm -T4 "$dst" < /dev/null || rc=$?; fi; fi; exit "$rc"; } >> logs/housekeeping/cron.log 2>&1
