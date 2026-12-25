@@ -478,6 +478,15 @@ class PodCommandRunner:
         agent_dir = self.workspace_root.parent
         paths = SandboxPaths(agent_dir.parent)
         env = dict(os.environ)
+        # Keep the active conda/venv bin directory first on PATH so `python` and
+        # `python3` in Agent shell calls resolve to the same interpreter as this runner.
+        py_bin_dir = str(Path(sys.executable).parent.resolve())
+        existing_path = env.get("PATH", "")
+        path_parts = [part for part in existing_path.split(os.pathsep) if part]
+        if not path_parts or path_parts[0] != py_bin_dir:
+            env["PATH"] = (
+                f"{py_bin_dir}{os.pathsep}{existing_path}" if existing_path else py_bin_dir
+            )
         env.update(
             {
                 "PYTHONPYCACHEPREFIX": str(self.cache_root / "pycache"),

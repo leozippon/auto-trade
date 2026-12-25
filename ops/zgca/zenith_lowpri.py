@@ -91,6 +91,20 @@ COMPUTE_BIN = "~/compute/bin/compute"
 REMOTE_STORAGE = "/personal_fast_storage"
 REMOTE_ROOT = f"{REMOTE_STORAGE}/auto-trade"
 REMOTE_VENV = f"{REMOTE_STORAGE}/envs/quant"
+REMOTE_PY312_VENV = f"{REMOTE_STORAGE}/envs/py312_venv"
+POD_PYPI_MIRROR = "https://mirrors.aliyun.com/pypi/simple/"
+POD_REQUIRED_PACKAGES: tuple[str, ...] = (
+    "pandas",
+    "pyarrow",
+    "duckdb",
+    "scipy",
+    "httpx",
+    "pydantic",
+    "scikit-learn",
+    "lightgbm",
+    "joblib",
+    "safetensors",
+)
 REMOTE_EXPERIMENTS = f"{REMOTE_ROOT}/experiments"
 REMOTE_WORK_ROOT = f"{REMOTE_ROOT}/.runtime/sandboxes"
 REMOTE_BUNDLES = f"{REMOTE_ROOT}/.runtime/zenith_lowpri/bundles"
@@ -198,6 +212,9 @@ def build_pod_entrypoint(
     remote_pit_bundle: str | None,
     remote_root: str = REMOTE_ROOT,
     remote_venv: str = REMOTE_VENV,
+    remote_py312_venv: str = REMOTE_PY312_VENV,
+    pypi_mirror: str = POD_PYPI_MIRROR,
+    required_packages: Sequence[str] = POD_REQUIRED_PACKAGES,
     remote_experiments: str = REMOTE_EXPERIMENTS,
     remote_work_root: str = REMOTE_WORK_ROOT,
     remote_env_file: str = REMOTE_ENV_FILE,
@@ -205,15 +222,19 @@ def build_pod_entrypoint(
 ) -> str:
     """Build the bash entrypoint executed inside a Zenith Zone 5 low_priority pod.
 
-    Sources the ``0600`` ``.env`` file from ``/personal_fast_storage`` and exports
-    ``LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat`` without ever embedding secrets
-    in the entrypoint string.
+    Sources the ``0600`` ``.env`` file from ``/personal_fast_storage``, exports
+    ``LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat`` (plus tool libs), and
+    bootstraps a cached ``python3 -m venv --system-site-packages`` overlay on
+    ``/personal_fast_storage`` via the Aliyun PyPI mirror (preserving native
+    preset PyTorch + CUDA 13 on A100) without ever embedding secrets in the
+    entrypoint string.
     """
 
     if not SAFE_ID_RE.fullmatch(experiment_id):
         raise ValueError(f"unsafe experiment_id: {experiment_id!r}")
+    py_exe = f"{remote_py312_venv}/bin/python"
     py_cmd: list[str] = [
-        f"{remote_venv}/bin/python",
+        py_exe,
         "-u",
         f"{remote_root}/scripts/experiments/run_zenith_session.py",
         "--repo-root",
@@ -232,11 +253,18 @@ def build_pod_entrypoint(
     if allow_no_pretrained:
         py_cmd.append("--allow-no-pretrained")
 
+    ready_marker = f"{remote_py312_venv}/.ready_v2"
+    pkgs = " ".join(shlex.quote(pkg) for pkg in required_packages)
     script = (
         "set -euo pipefail; "
         f"set -a; [ -f {shlex.quote(remote_env_file)} ] && . {shlex.quote(remote_env_file)}; set +a; "
-        f"export LD_LIBRARY_PATH={shlex.quote(CUDA_COMPAT_DIR)}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}; "
-        f"export PATH={shlex.quote(remote_venv + '/bin')}:$PATH; "
+        f"export LD_LIBRARY_PATH={shlex.quote(CUDA_COMPAT_DIR)}:{shlex.quote(remote_venv + '/lib')}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}; "
+        f"export PATH={shlex.quote(remote_py312_venv + '/bin')}:{shlex.quote(remote_venv + '/bin')}:$PATH; "
+        f"if [ ! -f {shlex.quote(ready_marker)} ]; then "
+        f"python3 -m venv --system-site-packages {shlex.quote(remote_py312_venv)}; "
+        f"{shlex.quote(remote_py312_venv + '/bin/pip')} install -q --no-cache-dir -i {shlex.quote(pypi_mirror)} {pkgs}; "
+        f"touch {shlex.quote(ready_marker)}; "
+        "fi; "
         f"cd {shlex.quote(remote_root)}; "
         f"exec {shlex.join(py_cmd)}"
     )
@@ -734,21 +762,26 @@ class ZenithLowPriClient:
 
     def job_status(self, *, job_id: str | None = None, op_id: str | None = None) -> dict[str, Any]:
         if job_id:
-            return self.api("GET", f"/pt/api/ai/jobs/by-id/{job_id}")
+            raw = self.api("GET", f"/pt/api/ai/jobs/by-id/{job_id}")
+            return raw["job"] if isinstance(raw.get("job"), dict) else raw
         if op_id:
-            return self.api("GET", f"/pt/api/operations/{op_id}")
+            raw = self.api("GET", f"/pt/api/operations/{op_id}")
+            return raw["operation"] if isinstance(raw.get("operation"), dict) else raw
         return self.api("GET", "/pt/api/ai/jobs?page=1&page_size=50")
 
     def job_logs(self, job_id: str) -> list[str]:
         data = self.api("GET", f"/pt/api/ai/jobs/by-id/{job_id}/logs")
         entries = data.get("logs") or data.get("lines") or []
         if isinstance(entries, list) and entries and isinstance(entries[0], Mapping):
-            ordered = sorted(entries, key=lambda row: row.get("seq", row.get("sequence", 0)))
-            return [str(row.get("content", row.get("message", ""))) for row in ordered]
+            ordered = sorted(entries, key=lambda row: row.get("sequence", row.get("seq", 0)))
+            return [
+                str(row.get("body", row.get("content", row.get("message", ""))))
+                for row in ordered
+            ]
         return [str(line) for line in entries]
 
     def cancel(self, *, job_id: str, job_name: str | None = None) -> dict[str, Any]:
-        info = self.api("GET", f"/pt/api/ai/jobs/by-id/{job_id}") if job_name is None else {"name": job_name}
+        info = self.job_status(job_id=job_id) if job_name is None else {"name": job_name}
         resolved_name = str(info.get("name") or "")
         if not resolved_name.startswith(JOB_NAME_PREFIX):
             raise LowPriError(
@@ -769,14 +802,20 @@ class ZenithLowPriClient:
         """Poll a creation operation until Zenith creates the underlying job (or fails)."""
 
         while True:
-            op = self.api("GET", f"/pt/api/operations/{op_id}")
+            op = self.job_status(op_id=op_id)
             state = str(op.get("state") or op.get("status") or "").upper()
             job_id = (
                 op.get("platform_job_id")
-                or op.get("job_id")
                 or (op.get("result") or {}).get("id")
                 or (op.get("result") or {}).get("platform_job_id")
             )
+            if not job_id and state == "SUCCEEDED" and op.get("job_id"):
+                # Zenith's live /operations/<id> returns the vendor job_id (t-...) alongside
+                # operation_id, while /by-id/<id> and `compute wait zenith --id` take the
+                # internal platform ID (operation_id).
+                job_id = op.get("operation_id") or op_id
+            elif not job_id:
+                job_id = op.get("job_id")
             if job_id:
                 return str(job_id), op
             if state not in PENDING_OP_STATES:

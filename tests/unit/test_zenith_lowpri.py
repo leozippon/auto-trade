@@ -798,3 +798,130 @@ def test_supervise_resubmits_on_preemption_then_syncs_on_completion(
     assert waited_jobs == [("job_1", 60), ("job_2", 60)]
     assert sleeps == [600]
     assert synced_ids == ["exp_sup"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Zenith API envelope unwrapping, py312_venv pod bootstrap & PATH resolution
+# ---------------------------------------------------------------------------
+
+
+def test_build_pod_entrypoint_bootstraps_cached_py312_venv_via_aliyun_mirror() -> None:
+    entrypoint = zenith_lowpri.build_pod_entrypoint(
+        experiment_id="exp_py312_bootstrap",
+        remote_request_path="/personal_fast_storage/auto-trade/.runtime/zenith_lowpri/requests/req.json",
+        remote_pit_bundle="/personal_fast_storage/auto-trade/.runtime/zenith_lowpri/bundles/pit.tar.zst",
+    )
+    payload = zenith_lowpri.build_job_payload(
+        job_name="autotrade-exp_py312_bootstrap",
+        entrypoint=entrypoint,
+    )
+    assert payload["execution_class"] == "low_priority"
+    assert "python3 -m venv --system-site-packages /personal_fast_storage/envs/py312_venv" in entrypoint
+    assert "https://mirrors.aliyun.com/pypi/simple/" in entrypoint
+    assert "/personal_fast_storage/envs/py312_venv/.ready_v2" in entrypoint
+    assert "/personal_fast_storage/envs/py312_venv/bin/python" in entrypoint
+    assert "/personal_fast_storage/envs/quant/lib" in entrypoint
+    assert "LIGHTING_API_KEY=" not in entrypoint
+    assert "TUSHARE_TOKEN" not in entrypoint
+
+
+def test_zenith_client_unwraps_operation_job_and_logs_body_envelopes(
+    tmp_path: Path,
+) -> None:
+    ledger = zenith_lowpri.LowPriLedger(tmp_path / "ledger.jsonl")
+    poll_count = {"n": 0}
+
+    def fake_api(
+        method: str,
+        path: str,
+        body: Mapping[str, object] | None,
+        key: str | None,
+    ) -> dict[str, Any]:
+        if method == "GET" and path == "/pt/api/operations/op_wrapped_1":
+            poll_count["n"] += 1
+            if poll_count["n"] == 1:
+                return {
+                    "operation": {
+                        "operation_id": "op_wrapped_1",
+                        "state": "RUNNING",
+                        "submission_state": "QUEUED",
+                        "queue_reason": "waiting for free low_priority GPU",
+                    }
+                }
+            return {
+                "operation": {
+                    "operation_id": "op_wrapped_1",
+                    "state": "SUCCEEDED",
+                    "job_id": "t-20261225214601-z9c48",
+                }
+            }
+        if method == "GET" and path == "/pt/api/ai/jobs/by-id/op_wrapped_1":
+            return {
+                "job": {
+                    "id": "op_wrapped_1",
+                    "job_id": "t-20261225214601-z9c48",
+                    "name": "autotrade-wrapped_exp",
+                    "status": "RUNNING",
+                    "execution_class": "low_priority",
+                }
+            }
+        if method == "GET" and path == "/pt/api/ai/jobs/by-id/op_wrapped_1/logs":
+            return {
+                "lines": [
+                    {"sequence": 2, "body": "second line", "source": "worker-0"},
+                    {"sequence": 1, "body": "first line", "source": "worker-0"},
+                ]
+            }
+        if method == "POST" and path == "/pt/api/ai/jobs/by-id/op_wrapped_1/cancel":
+            return {"accepted": True}
+        raise AssertionError(f"unexpected {method} {path}")
+
+    sleeps: list[float] = []
+    client = zenith_lowpri.ZenithLowPriClient(
+        repo_root=tmp_path,
+        tools_dir=tmp_path,
+        compute_bin=tmp_path / "compute",
+        ledger=ledger,
+        api_fn=fake_api,
+        sleep_fn=sleeps.append,
+    )
+
+    resolved_id, op_info = client._resolve_operation_job_id("op_wrapped_1", poll_interval=5)
+    assert resolved_id == "op_wrapped_1"
+    assert op_info["job_id"] == "t-20261225214601-z9c48"
+    assert sleeps == [5]
+
+    job_info = client.job_status(job_id="op_wrapped_1")
+    assert job_info["name"] == "autotrade-wrapped_exp"
+    assert job_info["status"] == "RUNNING"
+
+    assert client.job_logs("op_wrapped_1") == ["first line", "second line"]
+
+    cancel_res = client.cancel(job_id="op_wrapped_1")
+    assert cancel_res["accepted"] is True
+    assert ledger.is_cancelled("op_wrapped_1")
+
+
+def test_pod_command_runner_prepends_active_python_bin_to_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_root = tmp_path / "session_path_test"
+    ws = session_root / "agent" / "workspace"
+    ws.mkdir(parents=True)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    runner = run_zenith_session.PodCommandRunner(
+        ws, cache_root=tmp_path / "pod_cache", bind_mnt=False
+    )
+    expected_bin = str(Path(sys.executable).parent.resolve())
+    env = runner._command_env()
+    assert env["PATH"].split(":")[0] == expected_bin
+
+    res = runner.run(
+        ["bash", "-c", "which python3"],
+        cwd=".",
+        timeout_seconds=10.0,
+        max_output_chars=1024,
+    )
+    assert res.exit_code == 0
+    assert Path(res.stdout.strip()).parent.resolve() == Path(expected_bin)
