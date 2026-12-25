@@ -2646,3 +2646,65 @@ def generate_orders(context):
     nondet_res = backend.evaluate(nondet_req)
     ok, reason = backend.verify_determinism(nondet_req, nondet_res.result_ref)
     assert ok is False and "diverged" in reason
+
+
+def test_class_attribute_in_memory_counter_falls_back_safely_from_checkpoint(
+    tmp_path: Path,
+) -> None:
+    """``_supports_stateless_worker_restart`` rejects mutable in-memory idioms
+    such as ``class _State: calls = 0`` (and mutable default arguments), falling
+    back safely to full-window replay so walk-forward outputs stay bit-identical
+    to a continuous cold replay."""
+
+    snapshot, slots = _write_span_release(tmp_path)
+    class_state_source = """class _State:
+    calls = 0
+
+
+def generate_orders(context):
+    _State.calls += 1
+    if _State.calls == 3:
+        return [{
+            "symbol": "000001.SZ",
+            "action": "buy",
+            "quantity": 100,
+            "execute_at": context.inference_at.replace(hour=15, minute=0).isoformat(),
+        }]
+    return []
+"""
+    revision = _span_revision(tmp_path, class_state_source)
+    assert pit_backend._supports_stateless_worker_restart(revision / "main.py") is False
+
+    mut_default_dir = tmp_path / "mut_default"
+    mut_default_dir.mkdir()
+    (mut_default_dir / "main.py").write_text(
+        "def generate_orders(context, _mem={}):\n    return []\n", encoding="utf-8"
+    )
+    assert pit_backend._supports_stateless_worker_restart(mut_default_dir / "main.py") is False
+
+    request = _span_request(snapshot, slots["a"], slots["b"], revision=revision)
+    backend = PITDailyEvaluationBackend(
+        tmp_path / "results", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX
+    )
+    ckpt_box_1: list[pit_backend.StepCheckpoint] = []
+    backend.evaluate(
+        request,
+        end_day="20240103",
+        checkpoint_out_dir=tmp_path / "ckpts" / "step1",
+        checkpoint_out=ckpt_box_1,
+    )
+    assert len(ckpt_box_1) == 1
+
+    # Passing checkpoint_in safely falls back to full replay so _State.calls reaches 3 on 20240104!
+    step2_eval = backend.evaluate(
+        request,
+        end_day="20240105",
+        checkpoint_in=ckpt_box_1[0],
+        checkpoint_out_dir=tmp_path / "ckpts" / "step2",
+    )
+    cold_eval = backend.evaluate(request, end_day="20240105")
+    step2_rec = json.loads(Path(step2_eval.result_ref).read_text(encoding="utf-8"))
+    cold_rec = json.loads(Path(cold_eval.result_ref).read_text(encoding="utf-8"))
+    assert len(step2_rec["executions"]) == 1
+    assert step2_rec["equity_curve"] == cold_rec["equity_curve"]
+    assert step2_rec["executions"] == cold_rec["executions"]

@@ -89,7 +89,7 @@ def _registration(directory: Path) -> dict[str, object]:
 
 def _forward(directory: Path, heldout_return: float = 0.04) -> dict[str, object]:
     """The forward record of that registration, with its readout: a strategy the
-    console marks passed unless ``heldout_return`` loses money."""
+    console marks passed unless ``heldout_return`` fails ``pass_reading``."""
 
     def period(account: float) -> dict[str, object]:
         return {
@@ -137,15 +137,16 @@ def test_the_paper_action_follows_the_passed_mark_wherever_the_strategy_was_regi
     experiment created on the ZGCA instance and synced back is offered like this
     host's own, recorded absolute (the console) or repository-relative (the
     command line); what decides is the console's Passed mark, which a strategy
-    that lost money in the Held-out period does not carry."""
+    that underperforms the benchmark and loses combined OOS money in the
+    Held-out period does not carry."""
 
     root = tmp_path / "experiments"
     for experiment_id, recorded, heldout in (
         ("console", str(root), 0.04),
         ("command_line", "experiments", 0.04),
         ("synced", "/personal_fast_storage/auto-trade/experiments", 0.04),
-        ("synced_loss", "/personal_fast_storage/auto-trade/experiments", -0.01),
-        ("console_loss", str(root), -0.01),
+        ("synced_loss", "/personal_fast_storage/auto-trade/experiments", -0.08),
+        ("console_loss", str(root), -0.08),
     ):
         directory = _experiment(root, experiment_id, {**_CURRENT, "experiments_root": recorded})
         ledger = ExperimentLedger(directory / "ledgers/experiment_ledger.jsonl")

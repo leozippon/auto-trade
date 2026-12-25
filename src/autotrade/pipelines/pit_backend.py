@@ -936,27 +936,137 @@ def _open_writable_tree(root: Path) -> None:
             (Path(directory) / name).chmod(0o666)
 
 
+def _is_immutable_const_expr(node: ast.AST | None, const_names: set[str]) -> bool:
+    """True when ``node`` is provably a side-effect-free immutable constant expression."""
+
+    if node is None or isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in const_names or node.id in {"True", "False", "None"}
+    if isinstance(node, ast.Tuple):
+        return all(_is_immutable_const_expr(elt, const_names) for elt in node.elts)
+    if isinstance(node, ast.UnaryOp):
+        return _is_immutable_const_expr(node.operand, const_names)
+    if isinstance(node, ast.BinOp):
+        return _is_immutable_const_expr(node.left, const_names) and _is_immutable_const_expr(
+            node.right, const_names
+        )
+    return False
+
+
+def _root_name(node: ast.AST) -> str | None:
+    cur = node
+    while isinstance(cur, (ast.Attribute, ast.Subscript)):
+        cur = cur.value
+    return cur.id if isinstance(cur, ast.Name) else None
+
+
+def _target_names(node: ast.AST) -> list[str] | None:
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Tuple):
+        names: list[str] = []
+        for elt in node.elts:
+            sub = _target_names(elt)
+            if sub is None:
+                return None
+            names.extend(sub)
+        return names
+    return None
+
+
 def _supports_stateless_worker_restart(strategy_path: Path) -> bool:
-    """True when ``strategy_path.parent`` does not mutate module-level Python
-    globals across calls (so restarting a worker from a saved ``state_dir`` is
-    equivalent to one continuous worker)."""
+    """Strict immutable top-level AST whitelist: True iff every module in
+    ``strategy_path.parent`` contains only imports, module docstrings,
+    immutable top-level constant bindings, and undecorated functions with
+    immutable defaults that do not mutate module/function attributes (so
+    restarting a worker from a saved ``state_dir`` is provably equivalent to
+    one continuous worker)."""
 
     package_dir = strategy_path.parent
     for py_file in package_dir.rglob("*.py"):
+        if any(part.startswith(".") or part == "__pycache__" for part in py_file.relative_to(package_dir).parts):
+            continue
         try:
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         except (OSError, SyntaxError, UnicodeDecodeError):
             return False
         if any(isinstance(node, ast.Global) for node in ast.walk(tree)):
             return False
+        if any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"setattr", "delattr", "globals"}
+            for node in ast.walk(tree)
+        ):
+            return False
+
+        top_names: set[str] = set()
+        const_names: set[str] = set()
+        functions: list[ast.FunctionDef] = []
+
         for stmt in tree.body:
-            value = (
-                stmt.value
-                if isinstance(stmt, ast.Assign)
-                else (stmt.value if isinstance(stmt, ast.AnnAssign) else None)
-            )
-            if isinstance(value, (ast.List, ast.Dict, ast.Set)):
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for alias in stmt.names:
+                    top_names.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(stmt, ast.Pass):
+                continue
+            elif isinstance(stmt, ast.Expr):
+                if not isinstance(stmt.value, ast.Constant):
+                    return False
+            elif isinstance(stmt, ast.Assign):
+                if not _is_immutable_const_expr(stmt.value, const_names):
+                    return False
+                for target in stmt.targets:
+                    bound = _target_names(target)
+                    if bound is None:
+                        return False
+                    const_names.update(bound)
+                    top_names.update(bound)
+            elif isinstance(stmt, ast.AnnAssign):
+                if not isinstance(stmt.target, ast.Name):
+                    return False
+                if not _is_immutable_const_expr(stmt.value, const_names):
+                    return False
+                const_names.add(stmt.target.id)
+                top_names.add(stmt.target.id)
+            elif isinstance(stmt, ast.FunctionDef):
+                if stmt.decorator_list:
+                    return False
+                defaults = [*stmt.args.defaults, *stmt.args.kw_defaults]
+                if not all(_is_immutable_const_expr(d, const_names) for d in defaults):
+                    return False
+                top_names.add(stmt.name)
+                functions.append(stmt)
+            else:
                 return False
+
+        # Reject attribute/subscript mutations targeting top-level modules, constants, or functions.
+        for fn in functions:
+            local_params = {
+                arg.arg
+                for arg in (
+                    *fn.args.posonlyargs,
+                    *fn.args.args,
+                    *fn.args.kwonlyargs,
+                    *([fn.args.vararg] if fn.args.vararg else []),
+                    *([fn.args.kwarg] if fn.args.kwarg else []),
+                )
+            }
+            protected = top_names - local_params
+            for node in ast.walk(fn):
+                targets: list[ast.AST] = []
+                if isinstance(node, ast.Assign):
+                    targets.extend(node.targets)
+                elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                    targets.append(node.target)
+                elif isinstance(node, ast.Delete):
+                    targets.extend(node.targets)
+                for target in targets:
+                    if isinstance(target, (ast.Attribute, ast.Subscript)):
+                        root = _root_name(target)
+                        if root in protected:
+                            return False
     return True
 
 
