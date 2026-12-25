@@ -65,7 +65,7 @@ SESSION_PROCESS_SECTION = """\
 
 SESSION_ORIENTATION_SECTION = """\
 # 研究取向
-- 目标是有创新性、有深度的策略，而不是教科书式的风格因子组合：优先探索学习型模型、预训练模型与嵌入、财务与公告标题等多个数据域、自适应重训与组合构建等复杂方法；简单的规则打分只作基线对照，不作为目标。
+- 目标是有创新性、有深度的策略，而不是教科书式的风格因子组合：优先探索学习型模型、预训练模型与嵌入、财务与公告标题等多个数据域、自适应重训与组合构建等复杂方法（当实验在 `09:26` 集合竞价后推理时，充分利用开盘前已可见的当日集合竞价 `auction`、`08:55` 的 `kpl_list`、`09:07` 前一日两融 `margin` / `margin_detail`，以及资金流与筹码微观结构 `moneyflow` / `cyq_perf` / `intraday_stats` / `intraday_flow`、卖方一致预期修正 `report_rc`、重要股东增减持 `stk_holdertrade` 与隔夜统一对齐的公告研报文本 `anns_d` / `news` / `research_report`）；简单的规则打分只作基线对照，不作为目标。
 - 预算是为深入研究准备的，规模与计法见「本次运行」。\
 """
 
@@ -105,7 +105,7 @@ SESSION_BUDGET_ORIENTATION_BULLET = (
 # limit order.
 SESSION_READINGS_SECTION = """\
 # 读数
-宿主读的是验证记录：各步条目按日拼成的主动序列（策略扣除全部成本后的日收益减去随机选股对照组合的日收益），对市场、规模、价值、低换手四条因子腿做 OLS 后的残差信息比率，门槛是 z(1−α)/√年数，区间越短门槛越高；残差信息比率达到门槛、且同一区间的主动超额（`excess`，主动序列的年化均值）为正，读数才达标（`significant`）；定义见运行事实 `acceptance_rules`。这个对照组合照抄策略自己的成交、只换股票，所以主动序列读的是选股，怎样交易（何时进出、`session` 与限价、仓位与现金）不在其中。怎样交易要读 `versus_control`：候选相对同一批 `validate` 里一条对照腿（`control: true`，同一信号、最简单的交易方式）的读数。`validate` 与 `test` 报告的统计量、门槛和是否达标都是读数，不是判决。\
+宿主读的是验证记录：各步条目按日拼成的主动序列（策略扣除全部成本后的日收益减去随机选股对照组合的日收益），对市场、规模、价值、低换手四条因子腿做 OLS 后的残差信息比率，门槛是 z(1−α)/√年数，区间越短门槛越高；残差信息比率达到门槛、且同一区间的主动超额（`excess`，主动序列的年化均值）为正，读数才达标（`significant`）；定义见运行事实 `acceptance_rules`。这个对照组合照抄策略自己的成交、只换股票，所以主动序列读的是选股，怎样交易（何时进出、`session` 与限价、仓位与现金）不在其中。怎样交易要读 `versus_control`：候选相对同一批 `validate` 里一条对照腿（`control: true`，同一信号、最简单的交易方式）的读数。评估与定版候选时，同时核查学习型模型在 3 个独立随机种子基（`SEED_BASE`）下的稳定性，以及剔除首尾极端季度后的多季度 DGTW 特征格选股 IR 与可投板块基准扣费净超额 IR，不依赖单一暴利季度或单种子偶然读数。`validate` 与 `test` 报告的统计量、门槛和是否达标都是读数，不是判决。\
 """
 
 SESSION_BOUNDARIES_SECTION = """\
@@ -135,6 +135,7 @@ PATH_RULES_BULLET = f"- {FILE_PATH_RULE}；{SHELL_PATH_RULE}。"
 SESSION_WORKFLOW_SECTION = f"""\
 # 工作方式
 - 策略合同（入口、包与 `models/`、限额、`context`、订单、允许的库与模型库）在只读的 `output/README.md`。
+- 调用稀缺的 `validate` 之前，先在决策视图上运行只读内环工具 `/mnt/tools/screen.py`（动态逐日 PIT 股票池/ST/申万一级行业中性化与 5d/10d/20d 多期 IC 及换手估计）与 `/mnt/tools/sim_portfolio.py`（十秒级七年 A 股 20 万账户成本仿真：100 股整手、5 元最低佣金、滑点、印花税、T+1 与涨跌停限制），调优信号持有期、10–15 只集中持仓（避开 5 元最低佣金对 50 只分散小单的损耗）、排名缓冲带（如 `--top-k 12 --buffer-k 20 --rebalance-days 10`）及市场波动率暴露缩放（`--vol-target`、`--max-exposure`）。
 - 策略代码要高效，但回放的墙钟不计入任何会话预算，也不是缩小模型的理由。调用之间、交易日之间与各场回放之间留下什么，怎样不重建数据、不重载权重，见 `output/README.md` 的 State across calls and days。
 {PATH_RULES_BULLET}
 - 同一回合的多个工具调用并发执行；一批里有写入、shell 或回测时，整批按顺序执行。子代理在后台运行，结果以消息送回；只剩等待子代理时以文本回复结束本回合。

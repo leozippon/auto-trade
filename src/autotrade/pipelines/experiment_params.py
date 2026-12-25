@@ -586,8 +586,43 @@ def console_request(
     return merged
 
 
+# Post-auction 09:26 pre-open decision clock and high-signal 10-year PIT dataset
+# selection for modern rounds. Stored historical experiments keep the declared
+# 08:00 console default untouched so replay and drift guards remain identical.
+POST_AUCTION_INFERENCE_TIME = "09:26"
+STANDARD_TEN_YEAR_EVENTS_DATASETS: tuple[str, ...] = (
+    "moneyflow",
+    "margin_detail",
+    "report_rc",
+    "stk_holdertrade",
+    "cyq_perf",
+    "intraday_stats",
+    "intraday_flow",
+)
+STANDARD_TEN_YEAR_TEXT_DATASETS: tuple[str, ...] = (
+    "anns_d",
+    "news",
+    "research_report",
+)
+
+
+def post_auction_ten_year_overrides() -> dict[str, object]:
+    """Overrides for a new 10-year post-auction (09:26) round with flow/consensus PIT tables."""
+
+    return {
+        "inference_time": POST_AUCTION_INFERENCE_TIME,
+        "include_events": True,
+        "events_datasets": list(STANDARD_TEN_YEAR_EVENTS_DATASETS),
+        "text_datasets": list(STANDARD_TEN_YEAR_TEXT_DATASETS),
+        "include_intraday": False,
+    }
+
+
 __all__ = [
     "PARAMETERS",
+    "POST_AUCTION_INFERENCE_TIME",
+    "STANDARD_TEN_YEAR_EVENTS_DATASETS",
+    "STANDARD_TEN_YEAR_TEXT_DATASETS",
     "AcceptanceParams",
     "AgentParams",
     "BrokerParams",
@@ -606,6 +641,7 @@ __all__ = [
     "console_request",
     "managed_values",
     "parameters",
+    "post_auction_ten_year_overrides",
     "read_param",
     "read_param_or_default",
     "session_models",

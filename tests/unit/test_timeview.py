@@ -1050,3 +1050,48 @@ def test_finished_months_merge_into_one_part_and_every_decision_reads_the_same_r
             for host in ("merged", "warm")
         )
         assert linked == decoded
+
+
+def test_universe_refreshes_monthly_inside_slot_without_mutating_frozen_snapshot(tmp_path: Path) -> None:
+    """Monthly universe_history.parquet inside a slot updates universe/part_0000.parquet after each month-end evening refresh."""
+    snapshot = _events_snapshot(tmp_path)
+    frozen_universe = _vintage(snapshot / "universe.parquet", _VINTAGE_A)
+    frozen_bytes = frozen_universe.read_bytes()
+
+    replay = _events_rows(tmp_path, "slot_m", _events_slot(["20220128", "20220207", "20220302"], scores=False))
+    history = pd.DataFrame(
+        [
+            {"asof_date": "20220131", "ts_code": TS, "name": "*ST平安", "l1_name": "银行"},
+            {"asof_date": "20220131", "ts_code": "600705.SH", "name": "中航资本", "l1_name": "非银金融"},
+            {"asof_date": "20220228", "ts_code": TS, "name": "平安银行", "l1_name": "银行"},
+            {"asof_date": "20220228", "ts_code": "600705.SH", "name": "中航产融", "l1_name": "综合"},
+            {"asof_date": "20220228", "ts_code": "301263.SZ", "name": "泰恩康", "l1_name": "医药生物"},
+        ]
+    )
+    _write(tmp_path / "slot_m" / "universe_history.parquet", history)
+
+    view = Timeview(
+        host_dir=tmp_path / "asof_monthly",
+        snapshot_dir=snapshot,
+        replay=replay,
+    )
+    # Intra-day on 2022-01-31 (before the evening refresh finishes at 2022-02-01 03:05): still anchor vintage A.
+    asof, v0 = view.refresh(_when("2022-01-31 09:26:00"))
+    jan = pd.read_parquet(Path(asof) / "universe")
+    assert jan.loc[jan["ts_code"] == TS, "name"].item() == "平安银行"
+
+    # First morning of February (after 2022-02-01 03:05): January month-end vintage rolls in!
+    asof, v1 = view.refresh(_when("2022-02-07 09:26:00"))
+    feb = pd.read_parquet(Path(asof) / "universe")
+    assert int(v1) > int(v0)
+    assert feb.loc[feb["ts_code"] == TS, "name"].item() == "*ST平安"
+    assert len(list((Path(asof) / "universe").glob("*.parquet"))) == 1
+
+    # First morning of March (after 2022-03-01 03:05): February month-end vintage rolls in!
+    asof, v2 = view.refresh(_when("2022-03-02 09:26:00"))
+    mar = pd.read_parquet(Path(asof) / "universe")
+    assert int(v2) > int(v1)
+    assert list(mar["ts_code"]) == [TS, "600705.SH", "301263.SZ"]
+    assert mar.loc[mar["ts_code"] == "600705.SH", "l1_name"].item() == "综合"
+    # Frozen snapshot's hardlinked universe.parquet was never mutated in place.
+    assert frozen_universe.read_bytes() == frozen_bytes

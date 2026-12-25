@@ -371,8 +371,33 @@ def test_library_imports_and_booster_files_follow_the_rooted_io_rule():
             "import torch\ndef fit(context):\n    torch.save({}, '/mnt/agent/workspace/m.pt')\n"
             "def generate_orders(context): return []\n"
         )
-    with pytest.raises(StrategyLoadError, match="unsupported module: joblib"):
-        validate_strategy_source("import joblib\ndef generate_orders(context): return []\n")
+    validate_strategy_source(
+        "import joblib, pyarrow as pa, pyarrow.parquet as pq\n"
+        "from joblib import Parallel, delayed\n"
+        "from safetensors.numpy import load_file, save_file\n"
+        "import copy, contextlib, enum, heapq, bisect, json, re\n"
+        "def fit(context):\n"
+        "    joblib.dump({}, context.state_dir + '/m.joblib')\n"
+        "    save_file({}, context.state_dir + '/w.safetensors')\n"
+        "    pq.write_table(pa.table({'x': [1]}), context.state_dir + '/t.parquet')\n"
+        "def generate_orders(context):\n"
+        "    joblib.load(context.state_dir + '/m.joblib')\n"
+        "    load_file(context.state_dir + '/w.safetensors')\n"
+        "    return []\n"
+    )
+    with pytest.raises(StrategyLoadError, match="absolute path literal to dump"):
+        validate_strategy_source(
+            "import joblib\ndef fit(context):\n    joblib.dump({}, '/tmp/m.joblib')\n"
+            "def generate_orders(context): return []\n"
+        )
+    with pytest.raises(StrategyLoadError, match="read-only"):
+        validate_strategy_source(
+            "from safetensors.numpy import save_file\n"
+            "def fit(context):\n    save_file({}, context.models_dir + '/w.safetensors')\n"
+            "def generate_orders(context): return []\n"
+        )
+    with pytest.raises(StrategyLoadError, match="unsupported module: pickle"):
+        validate_strategy_source("import pickle\ndef generate_orders(context): return []\n")
     # The image ships the hub client with transformers; shipping is not
     # permission, and the strategy never reaches a network.
     with pytest.raises(StrategyLoadError, match="unsupported module: huggingface_hub"):

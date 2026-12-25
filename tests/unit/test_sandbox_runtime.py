@@ -52,6 +52,8 @@ from autotrade.environment.runtime import chmod_tree
 from autotrade.environment.sandbox import (
     ARCHIVE_MAX_FILE_BYTES,
     EXPERIMENT_LABEL,
+    PORTFOLIO_SIM_TOOL_MOUNT,
+    PORTFOLIO_SIM_TOOL_SOURCE,
     SCREENING_TOOL_MOUNT,
     SCREENING_TOOL_SOURCE,
     STRATEGY_TMPFS_SIZE,
@@ -173,6 +175,9 @@ def test_persistent_sandbox_command_has_bounded_explicit_identity_mounts(tmp_pat
     assert SCREENING_TOOL_SOURCE.is_file()
     assert f"type=bind,src={SCREENING_TOOL_SOURCE},dst={SCREENING_TOOL_MOUNT},readonly" in command
     assert SCREENING_TOOL_MOUNT == "/mnt/tools/screen.py"
+    assert PORTFOLIO_SIM_TOOL_SOURCE.is_file()
+    assert f"type=bind,src={PORTFOLIO_SIM_TOOL_SOURCE},dst={PORTFOLIO_SIM_TOOL_MOUNT},readonly" in command
+    assert PORTFOLIO_SIM_TOOL_MOUNT == "/mnt/tools/sim_portfolio.py"
 
 
 def test_both_containers_cap_numeric_threads_from_the_same_cpu_quota(tmp_path: Path):
@@ -281,6 +286,10 @@ def test_both_containers_pin_swap_to_their_memory_cap(tmp_path: Path):
 def test_local_sandbox_runtime_contract_has_no_image_record(tmp_path: Path):
     local = LocalSandbox(tmp_path / "session")
     paths = local.prepare_layout()
+    # Resume idempotency: a second prepare_layout() re-stages tools cleanly despite 0o555 tools_dir.
+    assert local.prepare_layout() == paths
+    assert (local.tools_dir / "screen.py").is_file()
+    assert (local.tools_dir / "sim_portfolio.py").is_file()
     payload = json.loads(paths.runtime_env.read_text(encoding="utf-8"))
     assert payload["image"] == {}
     assert not list(paths.artifacts.glob("*.jsonl"))

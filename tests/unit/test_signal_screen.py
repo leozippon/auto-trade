@@ -334,3 +334,99 @@ def test_cli_runs_standalone_and_prints_json(tmp_path: Path) -> None:
     )
     assert table.returncode == 0, table.stderr
     assert "ic_size_neutral" in table.stdout and "wall time:" in table.stdout
+
+
+def test_dynamic_pit_universe_boards_st_industry_neutralization_and_multi_horizon_turnover(
+    tmp_path: Path,
+) -> None:
+    """Dynamic per-trade-date PIT ST, permitted boards, SW1 industry neutralization, and 5d/10d/20d turnover."""
+    rng = np.random.default_rng(19)
+    days = 70
+    dates = list(pd.bdate_range("2021-07-15", periods=days).strftime("%Y%m%d"))
+    codes = (
+        [f"{i:06d}.SZ" for i in range(1, 21)]      # 20 main
+        + [f"{300000 + i:06d}.SZ" for i in range(1, 16)]  # 15 gem
+        + [f"{688000 + i:06d}.SH" for i in range(1, 11)]  # 10 star
+    )
+    n_names = len(codes)
+    factor = rng.standard_normal((days, n_names))
+    rets = rng.normal(0.0, 0.015, size=(days, n_names))
+    rets[1:] += 0.025 * factor[:-1]
+    opens = 12.0 * np.cumprod(1.0 + np.vstack([np.zeros((1, n_names)), rets[:-1]]), axis=0)
+    daily = _panel_frame(opens, dates, codes)
+    daily["pre_close"] = opens.ravel()
+
+    # Dynamic PIT universe_history across 3 month-ends:
+    # - 000001.SZ is normal in July, becomes *ST at 20210831!
+    # - Industries rotate dynamically at 20210831 without retroactive leakage.
+    uh_rows = []
+    for asof in ("20210714", "20210730", "20210831", "20210930"):
+        for idx, code in enumerate(codes):
+            is_st_aug = asof >= "20210831" and code in {"000001.SZ", "300001.SZ"}
+            ind = f"SW{(idx + (1 if asof >= '20210831' else 0)) % 4}"
+            uh_rows.append(
+                {
+                    "asof_date": asof,
+                    "ts_code": code,
+                    "name": f"*ST{idx}" if is_st_aug else f"Stock{idx}",
+                    "l1_code": ind,
+                    "list_date": "20150101",
+                }
+            )
+    view = tmp_path / "pit_screen_view"
+    _write_view(view, daily)
+    pd.DataFrame(uh_rows).to_parquet(view / "universe_history.parquet", index=False)
+    finalize_snapshot_dir(view, kind="decision_input", decision_time=f"{dates[-1][:4]}-{dates[-1][4:6]}-{dates[-1][6:]}T23:59:59+08:00")
+
+    sig_df = pd.DataFrame(
+        {
+            "trade_date": np.repeat(dates, n_names),
+            "ts_code": np.tile(codes, days),
+            "score": factor.ravel(),
+        }
+    )
+    sig_pq = tmp_path / "scores.parquet"
+    sig_df.to_parquet(sig_pq, index=False)
+
+    fr = screen.Frames(view)
+    mask_df = fr.pit_universe_mask(boards=("main", "gem"), exclude_st=True)
+    # Before 20210831, 000001.SZ is eligible; after 20210831, 000001.SZ is dynamically excluded as *ST!
+    assert bool(mask_df.loc["20210802", "000001.SZ"]) is True
+    assert bool(mask_df.loc["20210902", "000001.SZ"]) is False
+    # STAR stock 688001.SH is excluded on main,gem across all dates.
+    assert not bool(mask_df["688001.SH"].any())
+    ind_df = fr.pit_industry()
+    assert ind_df.loc["20210802", "000002.SZ"] != ind_df.loc["20210902", "000002.SZ"]
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCREENING_TOOL_SOURCE),
+            "--snapshot",
+            str(view),
+            "--signal",
+            str(sig_pq),
+            "--horizons",
+            "5,10,20",
+            "--boards",
+            "main,gem",
+            "--min-names",
+            "10",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    rep = json.loads(completed.stdout)
+    assert rep["pit_universe"]["permitted_boards"] == ["main", "gem"]
+    assert rep["pit_universe"]["exclude_st"] is True
+    assert rep["pit_universe"]["pit_st_source"] == "universe_history_pit"
+    assert rep["pit_universe"]["pit_industry_source"] == "universe_history_pit"
+    assert rep["pit_universe"]["board_filtered_scores"] == days * 10  # 10 STAR names x 70 days
+    assert rep["pit_universe"]["st_filtered_scores"] > 0  # only post-20210831 ST days filtered, not July/Aug!
+    assert [row["horizon"] for row in rep["horizons"]] == [5, 10, 20]
+    for row in rep["horizons"]:
+        assert row["ic_ind_size_neutral"] is not None
+        assert row["rebalance_turnover_est"] is not None and row["rebalance_turnover_est"] > 0
+    assert set(rep["turnover"]["rebalance_turnover_est_by_horizon"]) == {"5d", "10d", "20d"}

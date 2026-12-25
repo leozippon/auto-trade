@@ -28,6 +28,10 @@ from .contract_fingerprint import (
 from .gpu import gpu_memory_contention
 from .pretrained import PretrainedStoreError, require_pretrained_store
 from .sandbox import (
+    PORTFOLIO_SIM_TOOL_MOUNT,
+    PORTFOLIO_SIM_TOOL_SOURCE,
+    SCREENING_TOOL_MOUNT,
+    SCREENING_TOOL_SOURCE,
     SandboxConfig,
     SandboxSpec,
     remove_sandbox_tree,
@@ -351,6 +355,26 @@ class FittableStrategyExecutor(StrategyExecutor, Protocol):
     def fit(self, context: StrategyContext) -> None: ...
 
 
+def research_tool_paths(*, docker: bool = False, local_tools_dir: str | Path | None = None) -> dict[str, str]:
+    """Paths to ``screen.py`` and ``sim_portfolio.py`` in Docker or local/trusted mode."""
+
+    if docker or Path(PORTFOLIO_SIM_TOOL_MOUNT).is_file():
+        return {
+            "screen": SCREENING_TOOL_MOUNT,
+            "sim_portfolio": PORTFOLIO_SIM_TOOL_MOUNT,
+        }
+    if local_tools_dir is not None:
+        base = Path(local_tools_dir)
+        return {
+            "screen": str(base / "screen.py"),
+            "sim_portfolio": str(base / "sim_portfolio.py"),
+        }
+    return {
+        "screen": str(SCREENING_TOOL_SOURCE),
+        "sim_portfolio": str(PORTFOLIO_SIM_TOOL_SOURCE),
+    }
+
+
 def discard_strategy_state(state_dir: Path, spec: SandboxSpec | None = None) -> None:
     """Remove a strategy state directory with everything the strategy wrote.
 
@@ -397,6 +421,8 @@ class TrustedStrategyExecutor:
         self.context_models_dir = str(self.models_dir) if self.models_dir is not None else ""
         # The pretrained store reaches Docker strategies only.
         self.context_pretrained_dir = ""
+        # Host-accessible inner-loop research tools in local/trusted execution mode.
+        self.tool_paths = research_tool_paths(docker=False)
 
     @classmethod
     def from_path(

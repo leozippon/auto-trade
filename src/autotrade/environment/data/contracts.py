@@ -340,6 +340,21 @@ SELECTABLE_DATASETS: dict[str, tuple[str, ...]] = {
 # share one stamp (docs/data-reference.md §3.3).
 CLOSE_PUBLISHED_TIME = time(17, 30)
 
+# Post-auction call-auction publication clock: the SSE/SZSE/BSE 09:15-09:25
+# opening call auction clears at 09:25 and its clearing price/volume are public
+# immediately after 09:25, so a 09:26 pre-open decision clock sees same-day
+# stk_auction alongside 08:55 kpl_list and 09:07 prior-day margin/margin_detail.
+STK_AUCTION_AVAILABLE_TIME = time(9, 26)
+STK_AUCTION_PUBLISH_CLOCK = "09:26:00"
+
+# Normalized overnight announcement publication clock: historical anns_d rows
+# carried date-only 00:00:00 / conservative 23:59:59 stamps while modern rows
+# carry live rec_time (often D-1 evening or D+1 relay lag). Stamping ann_date at
+# the 23:15 cn_nightly_anns_full cutoff gives one consistent D+1 pre-open PIT
+# channel across 2015-present without a 1-2 day OOS timing jump, while
+# first_seen_at still holds back genuinely late vendor backfills.
+ANNS_OVERNIGHT_PUBLISHED_TIME = time(23, 15)
+
 
 @dataclass(frozen=True)
 class DatasetContract:
@@ -607,7 +622,7 @@ DOMAIN_REFRESH_NODES: dict[str, tuple[str, ...]] = {
     # domain-level consumer.
     "macro": (EVENING_NODE,),
     # Auction is deliberately not node-gated: each row carries the uniform
-    # official 09:29 publish stamp and Timeview advances on that timestamp.
+    # 09:26 post-auction publish stamp and Timeview advances on that timestamp.
     "auction": (),
     "fundamentals": (PIT_EVENT_NODE,),
 }
@@ -646,8 +661,17 @@ EVENT_DATASET_REFRESH_NODES: dict[str, tuple[str, ...]] = {
 # Per-dataset overrides inside the text domain (default = TEXT_NODE). No text
 # job runs before the open, so no text table gains rows between the evening
 # text jobs and the open, and cctv_news and news follow the evening node for
-# their whole history. anns_d is landed by its own job.
+# their whole history. anns_d is landed by its own job and stamped uniformly on
+# ann_date at 23:15 so historical date-only rows and modern rec_time rows share
+# the same D+1 overnight visibility channel.
 TEXT_DATASET_REFRESH_NODES: dict[str, tuple[str, ...]] = {"anns_d": ("cn_nightly_anns_full",)}
+TEXT_DATASET_CONTRACTS: dict[str, DatasetContract] = {
+    "anns_d": DatasetContract(
+        dataset="anns_d",
+        partition_key="ann_date",
+        available_time=ANNS_OVERNIGHT_PUBLISHED_TIME,
+    ),
+}
 
 # Per-dataset overrides inside the macro domain (default = cn_evening_full).
 # The global tier lands via its own natural-day job; every other macro dataset
