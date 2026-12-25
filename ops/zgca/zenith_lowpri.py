@@ -143,6 +143,22 @@ _SECRET_ASSIGNMENT_RE = re.compile(
 # Preemption & supervisor constants.
 ACTIVE_JOB_STATUSES = frozenset({"PENDING", "PROVISIONING", "RUNNING", "RECOVERING", "RESTARTING"})
 PREEMPTED_STATUSES = frozenset({"STOPPED", "PREEMPTED", "KILLED", "TERMINATED"})
+TRANSIENT_GET_MARKERS: tuple[str, ...] = (
+    "failed (124)",
+    "exit 124",
+    "did not answer",
+    "timed out",
+    "timeout",
+    "connection reset",
+    "connection refused",
+    "temporarily unavailable",
+    "502",
+    "503",
+    "504",
+)
+STATUS_POLL_MAX_RETRIES = 5
+STATUS_POLL_BASE_BACKOFF_SECONDS = 30
+STATUS_POLL_MAX_BACKOFF_SECONDS = 300
 PENDING_OP_STATES = frozenset({"CLAIMED", "RUNNING", "PENDING"})
 QUICK_STOP_THRESHOLD_SECONDS = 600
 QUICK_STOP_BACKOFF_SCHEDULE = (600, 1200, 2400, 3600)
@@ -796,13 +812,38 @@ class ZenithLowPriClient:
             idempotency_key=key,
         )
 
+    def _poll_status_with_retry(
+        self,
+        *,
+        job_id: str | None = None,
+        op_id: str | None = None,
+        max_retries: int = STATUS_POLL_MAX_RETRIES,
+        base_backoff: int = STATUS_POLL_BASE_BACKOFF_SECONDS,
+    ) -> dict[str, Any]:
+        """Poll read-only Zenith status with exponential backoff on transient GET timeouts."""
+
+        target = f"job {job_id}" if job_id else f"operation {op_id}"
+        for attempt in range(max_retries + 1):
+            try:
+                return self.job_status(job_id=job_id, op_id=op_id)
+            except LowPriError as exc:
+                if attempt >= max_retries or not _is_transient_get_error(exc):
+                    raise
+                delay = min(base_backoff * (2**attempt), STATUS_POLL_MAX_BACKOFF_SECONDS)
+                _say(
+                    f"transient status poll error for {target} "
+                    f"(retry {attempt + 1}/{max_retries} in {delay}s): {exc}"
+                )
+                self.sleep_fn(delay)
+        raise AssertionError("unreachable")
+
     def _resolve_operation_job_id(
         self, op_id: str, *, poll_interval: int = 30
     ) -> tuple[str | None, dict[str, Any]]:
         """Poll a creation operation until Zenith creates the underlying job (or fails)."""
 
         while True:
-            op = self.job_status(op_id=op_id)
+            op = self._poll_status_with_retry(op_id=op_id)
             state = str(op.get("state") or op.get("status") or "").upper()
             job_id = (
                 op.get("platform_job_id")
@@ -1030,7 +1071,7 @@ class ZenithLowPriClient:
                 while True:
                     _say(f"waiting on Zenith job {job_id} (attempt {attempts}, interval={interval}s)")
                     self.wait_job(job_id, interval=interval)
-                    info = self.job_status(job_id=job_id)
+                    info = self._poll_status_with_retry(job_id=job_id)
                     job_status = str(info.get("status") or "UNKNOWN").upper()
                     if job_status not in ACTIVE_JOB_STATUSES:
                         break
@@ -1096,6 +1137,11 @@ class ZenithLowPriClient:
             "attempts": attempts,
             "reason": f"reached max_resubmits={max_resubmits}",
         }
+
+
+def _is_transient_get_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in TRANSIENT_GET_MARKERS)
 
 
 def _offering_for_gpus(gpus: int) -> str:

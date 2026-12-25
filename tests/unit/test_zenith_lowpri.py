@@ -925,3 +925,102 @@ def test_pod_command_runner_prepends_active_python_bin_to_path(
     )
     assert res.exit_code == 0
     assert Path(res.stdout.strip()).parent.resolve() == Path(expected_bin)
+
+
+def test_supervise_retries_transient_get_timeout_and_fails_fast_on_404(
+    tmp_path: Path,
+) -> None:
+    ledger = zenith_lowpri.LowPriLedger(tmp_path / "ledger.jsonl")
+    op_calls = {"n": 0}
+    status_calls = {"n": 0}
+    waited: list[str] = []
+    sleeps: list[float] = []
+
+    def fake_api(
+        method: str,
+        path: str,
+        body: Mapping[str, object] | None,
+        key: str | None,
+    ) -> dict[str, Any]:
+        if method == "POST" and path.endswith("/jobs/precheck"):
+            return {"decision": "allowed"}
+        if method == "POST" and path.endswith("/jobs"):
+            return {"operation_id": "op_retry_1"}
+        if method == "GET" and path == "/pt/api/operations/op_retry_1":
+            op_calls["n"] += 1
+            if op_calls["n"] == 1:
+                raise zenith_lowpri.LowPriError(
+                    "zenith GET /pt/api/operations/op_retry_1 failed (124): "
+                    "ERROR: the jump did not answer within 120 s"
+                )
+            return {
+                "operation": {
+                    "operation_id": "op_retry_1",
+                    "state": "SUCCEEDED",
+                    "job_id": "t-20261225215829-m5cm8",
+                }
+            }
+        if method == "GET" and path == "/pt/api/ai/jobs/by-id/op_retry_1":
+            status_calls["n"] += 1
+            if status_calls["n"] <= 2:
+                raise zenith_lowpri.LowPriError(
+                    "zenith GET /pt/api/ai/jobs/by-id/op_retry_1 failed (124): "
+                    "ERROR: the jump did not answer within 120 s"
+                )
+            return {
+                "job": {
+                    "id": "op_retry_1",
+                    "status": "SUCCEEDED",
+                    "created_at": 1_798_207_113_768,
+                    "ended_at": 1_798_208_720_157,
+                }
+            }
+        if method == "GET" and path == "/pt/api/ai/jobs/by-id/missing_job":
+            raise zenith_lowpri.LowPriError(
+                "zenith GET /pt/api/ai/jobs/by-id/missing_job failed (1): HTTP 404 Not Found"
+            )
+        raise AssertionError(f"unexpected {method} {path}")
+
+    def fake_wait(job_id: str, interval: int) -> int:
+        waited.append(job_id)
+        return 0
+
+    client = zenith_lowpri.ZenithLowPriClient(
+        repo_root=tmp_path,
+        tools_dir=tmp_path,
+        compute_bin=tmp_path / "compute",
+        ledger=ledger,
+        api_fn=fake_api,
+        wait_fn=fake_wait,
+        sleep_fn=sleeps.append,
+    )
+    payload = zenith_lowpri.build_job_payload(
+        job_name="autotrade-exp_retry",
+        entrypoint=zenith_lowpri.build_pod_entrypoint(
+            experiment_id="exp_retry",
+            remote_request_path="/personal_fast_storage/auto-trade/.runtime/zenith_lowpri/requests/req.json",
+            remote_pit_bundle="/personal_fast_storage/auto-trade/.runtime/zenith_lowpri/bundles/pit.tar.zst",
+        ),
+    )
+
+    result = client.supervise(
+        experiment_id="exp_retry",
+        gpus=1,
+        payload=payload,
+        interval=60,
+        sync_on_finish=False,
+        check_terminal_fn=lambda _exp: True,
+    )
+    assert result["status"] == "completed"
+    assert result["attempts"] == 1
+    assert waited == ["op_retry_1"]
+    assert op_calls["n"] == 2
+    assert status_calls["n"] == 3
+    # 1 retry on operation poll (30s) + 2 retries on job_status poll (30s, 60s).
+    assert sleeps == [30, 30, 60]
+
+    # Permanent 404 must fail fast without sleeping.
+    sleeps.clear()
+    with pytest.raises(zenith_lowpri.LowPriError, match="404"):
+        client._poll_status_with_retry(job_id="missing_job")
+    assert sleeps == []
