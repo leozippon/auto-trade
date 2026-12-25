@@ -523,9 +523,12 @@ class LocalSandbox:
             self.paths.runtime, self.tools_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
+        self.tools_dir.chmod(0o755)
         for name, source in RESEARCH_TOOL_SOURCES.items():
             if source.is_file():
                 staged = self.tools_dir / name
+                if staged.exists() and staged.stat().st_nlink == 1:
+                    staged.chmod(0o644)
                 link_or_copy(source, staged)
                 if staged.stat().st_nlink == 1:
                     staged.chmod(0o444)

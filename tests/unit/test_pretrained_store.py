@@ -356,20 +356,30 @@ def test_the_validator_roots_model_directories_like_every_other_file() -> None:
 
 
 @pytest.mark.parametrize(
-    ("directory", "authors_spellings"),
+    ("directory", "allowed_spellings", "authors_spellings"),
     [
-        # Kronos's authors load it through huggingface_hub and safetensors.
-        ("Kronos-Tokenizer-base", (("from huggingface_hub import PyTorchModelHubMixin", "huggingface_hub"),
-                                   ("from safetensors.torch import load_file", "safetensors"))),
-        # Chronos-2's authors' package and the modules its model file imports.
-        ("/chronos-2", (("from chronos import Chronos2Pipeline", "chronos"),
-                        ("import copy", "copy"),
-                        ("from packaging import version", "packaging"))),
+        # Kronos's authors load it through huggingface_hub (disallowed) and safetensors (allowed).
+        (
+            "Kronos-Tokenizer-base",
+            ("from safetensors.torch import load_file",),
+            (("from huggingface_hub import PyTorchModelHubMixin", "huggingface_hub"),),
+        ),
+        # Chronos-2's authors' package imports chronos and packaging (disallowed) plus copy/contextlib (allowed).
+        (
+            "/chronos-2",
+            ("import copy", "import contextlib"),
+            (
+                ("from chronos import Chronos2Pipeline", "chronos"),
+                ("from packaging import version", "packaging"),
+            ),
+        ),
     ],
     ids=["kronos", "chronos-2"],
 )
 def test_the_contract_loads_a_model_without_a_transformers_class_only_through_libraries_a_strategy_may_import(
-    directory: str, authors_spellings: tuple[tuple[str, str], ...]
+    directory: str,
+    allowed_spellings: tuple[str, ...],
+    authors_spellings: tuple[tuple[str, str], ...],
 ) -> None:
     """Kronos and Chronos-2 have no transformers class, and their authors' code
     imports what no strategy may: the contract's block for each clears the
@@ -379,6 +389,8 @@ def test_the_contract_loads_a_model_without_a_transformers_class_only_through_li
     assert len(blocks) == 1
     package = frozenset({"lib"})
     validate_strategy_source(blocks[0], local_modules=package, entrypoints=False)
+    for spelling in allowed_spellings:
+        validate_strategy_source(f"{spelling}\n{blocks[0]}", local_modules=package, entrypoints=False)
     for spelling, module in authors_spellings:
         with pytest.raises(StrategyLoadError, match=f"unsupported module: {module}"):
             validate_strategy_source(f"{spelling}\n{blocks[0]}", local_modules=package, entrypoints=False)

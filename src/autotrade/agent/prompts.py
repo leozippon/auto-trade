@@ -65,8 +65,7 @@ SESSION_PROCESS_SECTION = """\
 
 SESSION_ORIENTATION_SECTION = """\
 # 研究取向
-- 目标是有创新性、有深度的策略，而不是教科书式的风格因子组合：优先探索学习型模型、预训练模型与嵌入、财务与公告标题等多个数据域、自适应重训与组合构建等复杂方法；简单的规则打分只作基线对照，不作为目标。
-- 充分利用 09:26 集合竞价后决策时点与高信噪比 PIT 数据域：当实验在 `09:26` 推理时，开盘前已可见当日集合竞价出清价量（`auction`）、`08:55` 涨停题材（`kpl_list`）及 `09:07` 前一日两融（`margin` / `margin_detail`），并可结合资金流与筹码微观结构（`moneyflow`、`cyq_perf`、`intraday_stats`、`intraday_flow`）、卖方一致预期修正（`report_rc`）、重要股东增减持（`stk_holdertrade`）以及隔夜对齐的公告与研报文本（`anns_d`、`news`、`research_report`）构建多域正交信号。
+- 目标是有创新性、有深度的策略，而不是教科书式的风格因子组合：优先探索学习型模型、预训练模型与嵌入、财务与公告标题等多个数据域、自适应重训与组合构建等复杂方法（当实验在 `09:26` 集合竞价后推理时，充分利用开盘前已可见的当日集合竞价 `auction`、`08:55` 的 `kpl_list`、`09:07` 前一日两融 `margin` / `margin_detail`，以及资金流与筹码微观结构 `moneyflow` / `cyq_perf` / `intraday_stats` / `intraday_flow`、卖方一致预期修正 `report_rc`、重要股东增减持 `stk_holdertrade` 与隔夜统一对齐的公告研报文本 `anns_d` / `news` / `research_report`）；简单的规则打分只作基线对照，不作为目标。
 - 预算是为深入研究准备的，规模与计法见「本次运行」。\
 """
 

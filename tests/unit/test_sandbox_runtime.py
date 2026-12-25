@@ -286,6 +286,10 @@ def test_both_containers_pin_swap_to_their_memory_cap(tmp_path: Path):
 def test_local_sandbox_runtime_contract_has_no_image_record(tmp_path: Path):
     local = LocalSandbox(tmp_path / "session")
     paths = local.prepare_layout()
+    # Resume idempotency: a second prepare_layout() re-stages tools cleanly despite 0o555 tools_dir.
+    assert local.prepare_layout() == paths
+    assert (local.tools_dir / "screen.py").is_file()
+    assert (local.tools_dir / "sim_portfolio.py").is_file()
     payload = json.loads(paths.runtime_env.read_text(encoding="utf-8"))
     assert payload["image"] == {}
     assert not list(paths.artifacts.glob("*.jsonl"))
