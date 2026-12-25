@@ -27,12 +27,17 @@ which says whether the record's steps from those bytes are one account's path.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import pairwise
 
+import numpy as np
+
 from autotrade.environment.replay.stats import (
+    TRADING_DAYS_PER_YEAR,
+    active_analysis,
     compounded_drawdown,
     compounded_return,
     series_pairs,
@@ -42,6 +47,7 @@ from autotrade.environment.replay.stats import (
 from autotrade.environment.replay.style import (
     FACTOR_SERIES,
     VERSION_3_FACTOR_SERIES,
+    factor_ols,
     stored_factor_series,
 )
 
@@ -145,6 +151,8 @@ def step_entry(
     activity = window_activity(replay["equity_curve"], replay["executions"], start=start, end=end)  # type: ignore[arg-type]
     book = compounded_return(value for _day, value in strategy)
     baseline_return = compounded_return(baseline[day] for day, _value in strategy)
+    dgtw_rows = _in_window(analysis.get("dgtw_benchmark_daily"), start, end) if "dgtw_benchmark_daily" in analysis else []
+    board_rows = _in_window(analysis.get("board_benchmark_daily"), start, end) if "board_benchmark_daily" in analysis else []
     return {
         "start": start,
         "end": end,
@@ -157,6 +165,16 @@ def step_entry(
         "baseline_return": baseline_return,
         "active_return": book - baseline_return,
         "index_return": compounded_return(benchmark) if len(benchmark) == len(strategy) else None,
+        **(
+            {"board_benchmark_return": compounded_return(val for _d, val in board_rows)}
+            if len(board_rows) == len(strategy)
+            else {}
+        ),
+        **(
+            {"dgtw_daily": [[day, val] for day, val in dgtw_rows]}
+            if len(dgtw_rows) == len(strategy)
+            else {}
+        ),
         "daily": [
             [day, value, baseline[day], *(legs[series].get(day) for _name, series in stored)]
             for day, value in strategy
@@ -177,6 +195,7 @@ def step_table(
         first, last = steps.window(step)
         entry = step_entry(replay, analysis, start=first, end=last)
         del entry["daily"]
+        entry.pop("dgtw_daily", None)
         rows.append({"step": step, **entry})
     return rows
 
@@ -240,6 +259,115 @@ def reproduction(
     }
 
 
+_HUBER_TUNING = 1.345
+_MIN_OUTLIER_STEPS = 3
+
+
+def _robust_step_metrics(
+    entries: Sequence[Mapping[str, object]],
+    series: Mapping[str, list[list[object]]],
+    reading: Mapping[str, object],
+    *,
+    alpha: float,
+) -> dict[str, object]:
+    """Huber M-estimator step-trimmed IR/t-stat and single-outlier-dropped
+    (ex-best-step) metrics across multi-step validation records (``>= 3`` steps)."""
+
+    if len(entries) < _MIN_OUTLIER_STEPS:
+        return {}
+    graded = active_analysis(series)
+    if graded is None:
+        return {}
+    stored = stored_factor_series(graded)
+    leg_maps = [dict(series_pairs(graded.get(name))) for _beta, name in stored]
+    dated_rows: list[tuple[str, tuple[float, ...]]] = []
+    for day, val in series_pairs(graded.get("strategy_daily")):
+        if all(day in leg for leg in leg_maps):
+            vec = (val, *(leg[day] for leg in leg_maps))
+            if all(math.isfinite(x) for x in vec):
+                dated_rows.append((day, vec))
+    if len(dated_rows) < 8:
+        return {}
+    dates = [d for d, _v in dated_rows]
+    mat = np.asarray([v for _d, v in dated_rows], dtype=float)
+    coefficients, residual = factor_ols(mat[:, 0], mat[:, 1:])
+    # Daily factor-adjusted active series: mean equals OLS intercept identically.
+    adj_daily = float(coefficients[0]) + residual
+    adj_by_day = dict(zip(dates, adj_daily.tolist(), strict=True))
+
+    step_stats: list[tuple[int, int, float, set[str]]] = []
+    for idx, entry in enumerate(entries, start=1):
+        entry_days = {str(row[0]) for row in (entry.get("daily") or ())}
+        vals = [adj_by_day[d] for d in entry_days if d in adj_by_day]
+        if vals:
+            step_stats.append(
+                (idx, len(vals), float(np.mean(vals)) * TRADING_DAYS_PER_YEAR, entry_days)
+            )
+    if len(step_stats) < _MIN_OUTLIER_STEPS:
+        return {}
+
+    sigma_ann = float(reading["residual_tracking_error"])
+    total_days = sum(n_k for _idx, n_k, _a_k, _days in step_stats)
+    years = total_days / TRADING_DAYS_PER_YEAR
+
+    # Day-weighted median initialization for IRLS Huber M-estimator of location.
+    ordered = sorted(step_stats, key=lambda item: item[2])
+    cum = 0
+    mu_hat = ordered[0][2]
+    for _idx, n_k, a_k, _days in ordered:
+        cum += n_k
+        if cum >= total_days / 2.0:
+            mu_hat = a_k
+            break
+    for _ in range(25):
+        num = 0.0
+        den = 0.0
+        for _idx, n_k, a_k, _days in step_stats:
+            sigma_k = sigma_ann / math.sqrt(n_k / TRADING_DAYS_PER_YEAR)
+            u_k = abs(a_k - mu_hat) / sigma_k if sigma_k > 0 else 0.0
+            w_k = 1.0 if u_k <= _HUBER_TUNING else (_HUBER_TUNING / u_k)
+            num += n_k * w_k * a_k
+            den += n_k * w_k
+        new_mu = num / den if den > 0 else mu_hat
+        if abs(new_mu - mu_hat) <= 1e-12 * max(sigma_ann, 1e-12):
+            mu_hat = new_mu
+            break
+        mu_hat = new_mu
+
+    trimmed_ir = mu_hat / sigma_ann
+    trimmed_t = trimmed_ir * math.sqrt(years)
+
+    # Single-outlier-dropped reading: drop the step with largest total residual contribution.
+    best_step, _best_n, _best_a, best_days = max(
+        step_stats, key=lambda item: (item[1] * item[2], -item[0])
+    )
+    ex_series = {
+        name: [pair for pair in pairs if str(pair[0]) not in best_days]
+        for name, pairs in series.items()
+    }
+    try:
+        ex_reading = residual_reading(ex_series, alpha=alpha)
+        ex_plain = float(graded_statistics(ex_series)["plain_excess"])  # type: ignore[arg-type]
+        ex_ir = float(ex_reading["residual_information_ratio"])  # type: ignore[arg-type]
+        ex_excess = float(ex_reading["residual_excess"])  # type: ignore[arg-type]
+        ex_ok = ex_excess > 0 and ex_plain > 0
+    except ValueError:
+        rem = [(n_k, a_k) for idx, n_k, a_k, _d in step_stats if idx != best_step]
+        rem_days = sum(n_k for n_k, _a in rem)
+        ex_excess = sum(n_k * a_k for n_k, a_k in rem) / rem_days if rem_days else 0.0
+        ex_ir = ex_excess / sigma_ann
+        ex_ok = ex_excess > 0
+
+    return {
+        "trimmed_information_ratio": trimmed_ir,
+        "trimmed_t_stat": trimmed_t,
+        "best_step": best_step,
+        "ex_best_step_information_ratio": ex_ir,
+        "ex_best_step_excess": ex_excess,
+        "_robust_ok": trimmed_ir >= float(reading["threshold"]) and ex_ok,  # type: ignore[arg-type]
+    }
+
+
 def record_significance(entries: Sequence[Mapping[str, object]], *, alpha: float) -> dict[str, object]:
     """The validation record read as one series.
 
@@ -275,6 +403,12 @@ def record_significance(entries: Sequence[Mapping[str, object]], *, alpha: float
         for name, value in zip(names, row[1:], strict=True):
             if value is not None:
                 series[name].append([day, value])
+    if entries and all(isinstance(entry.get("dgtw_daily"), list) for entry in entries):
+        series["dgtw_benchmark_daily"] = [
+            [str(pair[0]), float(pair[1])]
+            for entry in entries
+            for pair in (entry.get("dgtw_daily") or ())  # type: ignore[union-attr]
+        ]
     returns = [float(row[1]) for row in daily]
     figures: dict[str, object] = {
         "steps": len(entries),
@@ -290,12 +424,18 @@ def record_significance(entries: Sequence[Mapping[str, object]], *, alpha: float
     except ValueError as exc:
         return {**figures, "unmeasured": str(exc)}
     plain_excess = graded_statistics(series)["plain_excess"]
+    sig = significance_flag(reading, plain_excess)
+    robust = _robust_step_metrics(entries, series, reading, alpha=alpha)
+    robust_ok = robust.pop("_robust_ok", True)
+    if "significant" in sig and not robust_ok:
+        sig = {"significant": False}
     return {
         **figures,
         **reading,
+        **robust,
         "p_value": null_p_value(float(reading["residual_information_ratio"]), float(reading["years"])),  # type: ignore[arg-type]
         "plain_excess": plain_excess,
-        **significance_flag(reading, plain_excess),
+        **sig,
         "unmeasured": None,
     }
 

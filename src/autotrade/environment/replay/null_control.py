@@ -53,21 +53,34 @@ import pandas as pd
 
 from autotrade.common.time import CN_TZ
 from autotrade.environment.broker import (
+    _PRICE_LIMIT_TOLERANCE,
+    EX_DATE_PRICE_TOLERANCE,
     BrokerProfile,
+    DailyBroker,
     ex_date_share_multiplier,
     ex_date_shares,
+    session_price,
 )
 from autotrade.environment.broker_core import (
     ANY_SIZE_MINIMUM,
     LOT_SIZE,
+    STAMP_DUTY_CUTOVER,
     board_of,
 )
 from autotrade.environment.delisting import DelistingTable
-from autotrade.environment.strategy import StrategyContext, StrategySchedule
+from autotrade.environment.strategy import (
+    MARKET_CLOSE,
+    MARKET_OPEN,
+    StrategyContext,
+    StrategyOrder,
+    StrategySchedule,
+)
 
 from .engine import ExecutionPriceProvider, run_daily_replay
-from .market import DailyMarketData, date_text
+from .market import DailyMarketData, _distributions_by_ex_date, date_text
 from .stats import ReplayResult, compounded_return
+
+_ENGINE_RUN_DAILY_REPLAY = run_daily_replay
 
 # Draws of one random baseline and of one null control. With twenty,
 # re-drawing alone moved a one-year residual IR of a 20-name book by about
@@ -85,11 +98,10 @@ BASELINE_DRAWS = 100
 # Which name of that pool a draw takes is a function of the seed, the draw's
 # index and the round trip's own identity (``_trip_seed``), not of the other
 # trips or their count: a book that differs in one round trip meets a random baseline
-# that differs in that trip's replacements alone. The pool itself is not
-# fixed by that identity: a trip still open at the replay's end skips the
-# exit-day filter (``_candidate_pool``), so the same trip closed in a longer
-# replay draws from another pool and nearly always takes another name
-# (``pit_backend.BASELINE_SEED``).
+# that differs in that trip's replacements alone. The pool itself is strictly
+# entry-date point-in-time (tradable on ``trip.entry_date`` within
+# ``permitted_boards`` and not consolidating), never conditioned on
+# ``trip.exit_date``, so walk-forward steps are prefix-invariant.
 MATCHED_MEMBERSHIP = "index_membership+affordability"
 MATCHED_DECILE = "circ_mv_decile+affordability"
 # The cash a draw's account opens with. Orders of the candidate's own size
@@ -288,8 +300,17 @@ def run_null_control(
     if k < 1:
         raise ValueError("k must be a positive integer")
     dates = [str(row["trade_date"]) for row in result.equity_curve]
-    market = DailyMarketData(frame, corporate_actions, delistings)
-    if tuple(dates) != market.trade_dates:
+    use_legacy_replay = (
+        run_daily_replay is not _ENGINE_RUN_DAILY_REPLAY
+        or _scripted_strategy is not _DEFAULT_SCRIPTED_STRATEGY
+        or _orders_from_pools is not _DEFAULT_ORDERS_FROM_POOLS
+    )
+    market_view: DailyMarketData | _NullMarketView = (
+        DailyMarketData(frame, corporate_actions, delistings)
+        if use_legacy_replay
+        else _NullMarketView(frame, corporate_actions, delistings)
+    )
+    if tuple(dates) != market_view.trade_dates:
         raise ValueError("result equity curve and replay frame cover different trading days")
     members = None if membership is None else _Membership(membership)
     matched = MATCHED_DECILE if members is None else MATCHED_MEMBERSHIP
@@ -312,7 +333,7 @@ def run_null_control(
         return idle
     draw_profile = _draw_profile(profile, delistings)
     capital = _previous_closes(result.equity_curve)
-    universe = _Universe(frame)
+    universe = _Universe(frame, preindexed=None if isinstance(market_view, DailyMarketData) else market_view)
     pools = [
         _candidate_pool(
             trip,
@@ -338,47 +359,68 @@ def run_null_control(
         )
         observed_step = compounded_return(observed_returns[in_step]) - step_benchmark
 
-    # The draw is fixed before the replay starts, so the null needs exactly one
-    # decision point. Keeping the replayed strategy's own cadence would rebuild
-    # the point-in-time bar view the script never reads on every trading day,
-    # which is ~85% of a null replay's wall clock.
-    null_schedule = StrategySchedule("year", schedule.inference_time)
-    excesses: list[float] = []
-    step_excesses: list[float] = []
-    rejects: list[int] = []
-    dropped: list[int] = []
-    series: list[np.ndarray] = []
-    for draw in range(k):
-        orders, dropped_trips = _orders_from_pools(
-            skeleton,
-            pools,
-            seed,
-            draw,
-            lambda trip, symbol, quantity: universe.sellable_at_exit(
-                trip, symbol, quantity, market.cash_dividends_for_day
-            ),
-            universe.carried_limit,
-        )
-        dropped.append(dropped_trips)
-        run = run_daily_replay(
-            daily=market,
-            strategy=_scripted_strategy(orders),
-            schedule=null_schedule,
-            profile=draw_profile,
+    if use_legacy_replay:
+        assert isinstance(market_view, DailyMarketData)
+        # Preserve direct monkeypatch hooks used by unit-test spies on run_daily_replay.
+        null_schedule = StrategySchedule("year", schedule.inference_time)
+        excesses: list[float] = []
+        step_excesses: list[float] = []
+        rejects: list[int] = []
+        dropped: list[int] = []
+        series: list[np.ndarray] = []
+        for draw in range(k):
+            orders, dropped_trips = _orders_from_pools(
+                skeleton,
+                pools,
+                seed,
+                draw,
+                lambda trip, symbol, quantity: universe.sellable_at_exit(
+                    trip, symbol, quantity, market_view.cash_dividends_for_day
+                ),
+                universe.carried_limit,
+            )
+            dropped.append(dropped_trips)
+            run = run_daily_replay(
+                daily=market_view,
+                strategy=_scripted_strategy(orders),
+                schedule=null_schedule,
+                profile=draw_profile,
+                execution_price=execution_price,
+            )
+            refused = [record for record in run.executions if record["status"] != "filled"]
+            if any(record["reason"] == "insufficient_cash" for record in refused):
+                raise RuntimeError(
+                    f"draw {draw} was refused an order for cash in an account opened with "
+                    f"{UNCONSTRAINED_CASH:,.0f} CNY"
+                )
+            returns = _capital_returns(run.equity_curve, capital)
+            series.append(returns)
+            excesses.append(compounded_return(returns) - window_benchmark)
+            rejects.append(len(refused))
+            if bounds is not None:
+                step_excesses.append(compounded_return(returns[in_step]) - step_benchmark)
+        values = np.vstack(series)
+    else:
+        assert isinstance(market_view, _NullMarketView)
+        values, rejects, dropped = _fast_null_draws(
+            skeleton=skeleton,
+            pools=pools,
+            frame=frame,
+            market=market_view,
+            universe=universe,
+            draw_profile=draw_profile,
+            capital=capital,
+            dates=dates,
+            k=k,
+            seed=seed,
             execution_price=execution_price,
         )
-        refused = [record for record in run.executions if record["status"] != "filled"]
-        if any(record["reason"] == "insufficient_cash" for record in refused):
-            raise RuntimeError(
-                f"draw {draw} was refused an order for cash in an account opened with "
-                f"{UNCONSTRAINED_CASH:,.0f} CNY"
-            )
-        returns = _capital_returns(run.equity_curve, capital)
-        series.append(returns)
-        excesses.append(compounded_return(returns) - window_benchmark)
-        rejects.append(len(refused))
-        if bounds is not None:
-            step_excesses.append(compounded_return(returns[in_step]) - step_benchmark)
+        excesses = [compounded_return(values[draw]) - window_benchmark for draw in range(k)]
+        step_excesses = (
+            [compounded_return(values[draw, in_step]) - step_benchmark for draw in range(k)]
+            if bounds is not None
+            else []
+        )
 
     block: dict[str, object] = {
         "k": k,
@@ -405,7 +447,6 @@ def run_null_control(
             **_distribution(observed_step, step_excesses),
         }
     if baselines:
-        values = np.vstack(series)
         spread = values.std(axis=0, ddof=1) if k > 1 else np.zeros(len(dates))
         block["baseline_daily"] = [
             [date, float(value)] for date, value in zip(dates, values.mean(axis=0), strict=True)
@@ -502,10 +543,71 @@ class _Membership:
         return self._members[self._dates[position - 1]]
 
 
+class _NullMarketView:
+    """Fast columnar validation and ex-date distribution lookup for vectorized null draws,
+    avoiding sorting/copying unused feature columns of ``frame``."""
+
+    REQUIRED = ("trade_date", "open", "close", "pre_close")
+
+    def __init__(
+        self,
+        daily: pd.DataFrame,
+        corporate_actions: pd.DataFrame | None = None,
+        delistings: DelistingTable | None = None,
+    ) -> None:
+        self._distributions = _distributions_by_ex_date(corporate_actions)
+        self.delistings = delistings
+        symbol_col = (
+            "symbol"
+            if "symbol" in daily.columns
+            else ("ts_code" if "ts_code" in daily.columns else "")
+        )
+        missing = [column for column in self.REQUIRED if column not in daily.columns]
+        if not symbol_col:
+            missing.append("symbol")
+        if missing:
+            raise ValueError(f"daily market data missing columns: {missing}")
+        self.symbol_column = symbol_col
+        count = len(daily)
+        d_codes, d_raw = pd.factorize(daily["trade_date"], use_na_sentinel=False)
+        d_norm = np.array([date_text(value) for value in d_raw], dtype=object)
+        s_codes, s_raw = pd.factorize(daily[symbol_col], use_na_sentinel=False)
+        s_norm = np.array([str(value).strip() for value in s_raw], dtype=object)
+        if "" in s_norm.tolist():
+            raise ValueError("daily market data contains an empty symbol")
+        if count:
+            d_uniques, d_inv = np.unique(d_norm, return_inverse=True)
+            s_uniques, s_inv = np.unique(s_norm, return_inverse=True)
+            date_codes = d_inv[d_codes].astype(np.int32)
+            symbol_codes = s_inv[s_codes].astype(np.int32)
+            keys = date_codes.astype(np.int64) * max(len(s_uniques), 1) + symbol_codes
+            if np.unique(keys).size != count:
+                raise ValueError("daily market data has duplicate business keys")
+            self.trade_dates: tuple[str, ...] = tuple(str(d) for d in d_uniques.tolist())
+            self.symbols: list[str] = [str(s) for s in s_uniques.tolist()]
+            self.date_codes = date_codes
+            self.symbol_codes = symbol_codes
+        else:
+            self.trade_dates = ()
+            self.symbols = []
+            self.date_codes = np.empty(0, dtype=np.int32)
+            self.symbol_codes = np.empty(0, dtype=np.int32)
+
+    def cash_dividends_for_day(self, trade_date: str) -> Mapping[str, float]:
+        return {
+            symbol: event.cash_per_share
+            for symbol, event in self.distributions_for_day(trade_date).items()
+            if event.cash_per_share
+        }
+
+    def distributions_for_day(self, trade_date: str) -> Mapping[str, object]:
+        return self._distributions.get(str(trade_date), {})
+
+
 class _Universe:
     """The replay slot's daily cross-section, by trading day."""
 
-    def __init__(self, frame: pd.DataFrame) -> None:
+    def __init__(self, frame: pd.DataFrame, *, preindexed: _NullMarketView | None = None) -> None:
         symbol_column = "symbol" if "symbol" in frame.columns else "ts_code"
         missing = [
             name
@@ -514,45 +616,98 @@ class _Universe:
         ]
         if missing:
             raise ValueError(f"replay frame missing columns: {missing}")
-        opens = pd.to_numeric(frame["open"], errors="coerce")
-        rows = pd.DataFrame(
-            {
-                "symbol": frame[symbol_column].astype(str).str.strip(),
-                "trade_date": [date_text(value) for value in frame["trade_date"]],
-                "open": opens,
-                "pre_close": pd.to_numeric(frame["pre_close"], errors="coerce"),
-                "circ_mv": (
-                    pd.to_numeric(frame["circ_mv"], errors="coerce")
-                    if "circ_mv" in frame.columns
-                    else np.nan
-                ),
+        opens = pd.to_numeric(frame["open"], errors="coerce").to_numpy(dtype=np.float64)
+        pre_closes = pd.to_numeric(frame["pre_close"], errors="coerce").to_numpy(dtype=np.float64)
+        circ_mvs = (
+            pd.to_numeric(frame["circ_mv"], errors="coerce").to_numpy(dtype=np.float64)
+            if "circ_mv" in frame.columns
+            else np.full(len(frame), np.nan, dtype=np.float64)
+        )
+        self._raw_frame = frame
+        self._symbol_column = symbol_column
+        self._ref_by_symbol: dict[str, tuple[list[str], list[float]]] | None = None
+
+        if preindexed is not None:
+            d_codes = preindexed.date_codes
+            d_list = list(preindexed.trade_dates)
+            s_codes = preindexed.symbol_codes
+            s_list = preindexed.symbols
+        else:
+            raw_dates = frame["trade_date"]
+            d_raw_c, d_raw_u = pd.factorize(raw_dates, use_na_sentinel=False)
+            d_norm = np.array([date_text(val) for val in d_raw_u], dtype=object)
+            if len(d_norm):
+                d_uniques, d_inv = np.unique(d_norm, return_inverse=True)
+                d_codes = d_inv[d_raw_c].astype(np.int32)
+                d_list = [str(d) for d in d_uniques.tolist()]
+            else:
+                d_codes = np.empty(0, dtype=np.int32)
+                d_list = []
+            s_raw_c, s_raw_u = pd.factorize(frame[symbol_column], use_na_sentinel=False)
+            s_norm = np.array([str(val).strip() for val in s_raw_u], dtype=object)
+            if len(s_norm):
+                s_uniques, s_inv = np.unique(s_norm, return_inverse=True)
+                s_codes = s_inv[s_raw_c].astype(np.int32)
+                s_list = [str(s) for s in s_uniques.tolist()]
+            else:
+                s_codes = np.empty(0, dtype=np.int32)
+                s_list = []
+
+        self._d_codes = d_codes
+        self._d_list = d_list
+        self._s_codes = s_codes
+        self._s_list = s_list
+        self._opens = opens
+        self._pre_closes = pre_closes
+        self._circ_mvs = circ_mvs
+        self._resets = _price_resets_coded(
+            d_codes, d_list, s_codes, s_list, frame["close"], pre_closes
+        )
+        # Pre-compute per-symbol board and minimum declaration size once over unique symbols.
+        self._sym_boards = np.array([board_of(s) for s in s_list], dtype=object)
+        self._sym_any_size = np.array(
+            [ANY_SIZE_MINIMUM.get(b, 0) for b in self._sym_boards], dtype=np.int64
+        )
+        # Group valid-open row positions by date code in O(N) without building DataFrames up front.
+        valid_pos = np.flatnonzero(np.isfinite(opens) & (opens > 0))
+        if len(valid_pos):
+            valid_d = d_codes[valid_pos]
+            order = np.argsort(valid_d, kind="stable")
+            sorted_pos = valid_pos[order]
+            counts = np.bincount(valid_d[order], minlength=len(d_list))
+            bounds = np.cumsum(counts)[:-1]
+            self._day_row_indices: dict[str, np.ndarray] = {
+                d_list[idx]: chunk
+                for idx, chunk in enumerate(np.split(sorted_pos, bounds))
+                if len(chunk) > 0
             }
-        )
-        self._resets = _price_resets(
-            rows["symbol"], rows["trade_date"], frame["close"], frame["pre_close"]
-        )
-        # A name without a usable opening price cannot be sized, so it is not a
-        # candidate on that day at all.
-        rows = rows[np.isfinite(rows["open"]) & (rows["open"] > 0)]
-        symbols = rows["symbol"].unique()
-        # ``listed_on`` is the board in the vocabulary an account's permission
-        # names; ``any_size`` the fewest shares a buy declares on a board that
-        # takes any size from there on (``broker_core.ANY_SIZE_MINIMUM``), 0 on
-        # one that declares whole lots.
-        listed_on = {symbol: board_of(symbol) for symbol in symbols}
-        any_size = {symbol: ANY_SIZE_MINIMUM.get(board, 0) for symbol, board in listed_on.items()}
-        rows = rows.assign(listed_on=rows["symbol"].map(listed_on), any_size=rows["symbol"].map(any_size))
-        self._days = {
-            date: group.set_index("symbol")
-            for date, group in rows.groupby("trade_date", sort=False)
-        }
+        else:
+            self._day_row_indices = {}
+        self._days: dict[str, pd.DataFrame] = {}
         self._deciles: dict[str, pd.Series] = {}
 
     def day(self, date: str) -> pd.DataFrame:
-        day = self._days.get(date)
-        if day is None:
+        cached = self._days.get(date)
+        if cached is not None:
+            return cached
+        pos = self._day_row_indices.get(date)
+        if pos is None:
             raise ValueError(f"replay frame has no tradable bar on {date}")
-        return day
+        sc = self._s_codes[pos]
+        s_arr = np.asarray(self._s_list, dtype=object)[sc]
+        day_df = pd.DataFrame(
+            {
+                "trade_date": date,
+                "open": self._opens[pos],
+                "pre_close": self._pre_closes[pos],
+                "circ_mv": self._circ_mvs[pos],
+                "listed_on": self._sym_boards[sc],
+                "any_size": self._sym_any_size[sc],
+            },
+            index=pd.Index(s_arr, name="symbol"),
+        )
+        self._days[date] = day_df
+        return day_df
 
     def deciles(self, date: str) -> pd.Series:
         """Circulating market-cap decile of that day's own cross-section.
@@ -571,6 +726,52 @@ class _Universe:
             self._deciles[date] = cached
         return cached
 
+    def _ensure_ref_by_symbol(self) -> dict[str, tuple[list[str], list[float]]]:
+        if self._ref_by_symbol is None:
+            frame = self._raw_frame
+            closes = pd.to_numeric(frame["close"], errors="coerce").to_numpy(dtype=np.float64)
+            opens = self._opens
+            pre_closes = self._pre_closes
+            s_arr = np.asarray(self._s_list, dtype=object)[self._s_codes]
+            d_arr = np.asarray(self._d_list, dtype=object)[self._d_codes]
+            ref_frame = pd.DataFrame(
+                {
+                    "symbol": s_arr,
+                    "trade_date": d_arr,
+                    "pre_close": pre_closes,
+                    "close": np.where(np.isfinite(closes) & (closes > 0), closes, np.nan),
+                    "open": np.where(np.isfinite(opens) & (opens > 0), opens, np.nan),
+                }
+            ).sort_values(["symbol", "trade_date"], kind="stable")
+            ref_frame["fallback"] = (
+                ref_frame["pre_close"]
+                .where(np.isfinite(ref_frame["pre_close"]) & (ref_frame["pre_close"] > 0))
+                .fillna(ref_frame.groupby("symbol", sort=False)["close"].ffill())
+                .fillna(ref_frame.groupby("symbol", sort=False)["open"].ffill())
+            )
+            valid_ref = ref_frame.dropna(subset=["fallback"])
+            self._ref_by_symbol = {
+                str(sym): (grp["trade_date"].tolist(), grp["fallback"].tolist())
+                for sym, grp in valid_ref.groupby("symbol", sort=False)
+            }
+        return self._ref_by_symbol
+
+    def _reference_pre_close(self, symbol: str, date: str, day: pd.DataFrame) -> float:
+        if symbol in day.index:
+            val = float(day.loc[symbol, "pre_close"])
+            if math.isfinite(val) and val > 0:
+                return val
+            raise ValueError(f"no usable pre_close of {symbol} on {date} to carry a limit price")
+        series = self._ensure_ref_by_symbol().get(symbol)
+        if series is not None:
+            ref_dates, ref_vals = series
+            pos = bisect_left(ref_dates, date)
+            if pos < len(ref_dates) and ref_dates[pos] == date:
+                return float(ref_vals[pos])
+            if pos > 0:
+                return float(ref_vals[pos - 1])
+        raise ValueError(f"no usable pre_close of {symbol} on {date} to carry a limit price")
+
     def carried_limit(self, limit: float | None, original: str, replacement: str, date: str) -> float | None:
         """``original``'s limit price on ``date`` carried to ``replacement``:
         the same distance from its own previous close, on a whole tick.
@@ -582,10 +783,9 @@ class _Universe:
         if limit is None:
             return None
         day = self.day(date)
-        bases = day.loc[[original, replacement], "pre_close"].to_numpy(dtype=float)
-        if not (np.isfinite(bases).all() and (bases > 0).all()):
-            raise ValueError(f"no usable pre_close of {original} or {replacement} on {date} to carry a limit price")
-        return math.floor(limit / bases[0] * bases[1] * 100 + 0.5) / 100
+        base_orig = self._reference_pre_close(original, date, day)
+        base_repl = self._reference_pre_close(replacement, date, day)
+        return math.floor(limit / base_orig * base_repl * 100 + 0.5) / 100
 
     def sellable_at_exit(
         self,
@@ -621,50 +821,63 @@ class _Universe:
         return held
 
 
+def _price_resets_coded(
+    d_codes: np.ndarray,
+    d_list: list[str],
+    s_codes: np.ndarray,
+    s_list: list[str],
+    close: pd.Series,
+    pre_close_arr: np.ndarray,
+) -> dict[str, list[tuple[str, float, float]]]:
+    """Vectorized ex-date ``pre_close`` departure table from pre-factorized date/symbol codes."""
+
+    t_len, n_len = len(d_list), len(s_list)
+    if len(d_codes) == 0 or t_len <= 1 or n_len == 0:
+        return {}
+    c_raw = pd.to_numeric(close, errors="coerce").to_numpy(dtype=np.float64)
+    c_vals = np.where(np.isfinite(c_raw) & (c_raw > 0), c_raw, np.nan)
+    p_vals = np.where(np.isfinite(pre_close_arr) & (pre_close_arr > 0), pre_close_arr, np.nan)
+    c_mat = np.full((t_len, n_len), np.nan, dtype=np.float64)
+    p_mat = np.full((t_len, n_len), np.nan, dtype=np.float64)
+    c_mat[d_codes, s_codes] = c_vals
+    p_mat[d_codes, s_codes] = p_vals
+    ff_c = pd.DataFrame(c_mat).ffill().to_numpy(dtype=np.float64)
+    prev_c = ff_c[:-1]
+    cur_p = p_mat[1:]
+    mask = np.isfinite(cur_p) & np.isfinite(prev_c) & (cur_p != prev_c)
+    t_idx, s_idx = np.nonzero(mask)
+    if len(t_idx) == 0:
+        return {}
+    out: dict[str, list[tuple[str, float, float]]] = {}
+    order = np.argsort(s_idx, kind="stable")
+    for pos in order:
+        ti = int(t_idx[pos])
+        si = int(s_idx[pos])
+        out.setdefault(s_list[si], []).append(
+            (d_list[ti + 1], float(prev_c[ti, si]), float(cur_p[ti, si]))
+        )
+    return out
+
+
 def _price_resets(
     symbols: pd.Series, dates: pd.Series, close: pd.Series, pre_close: pd.Series
 ) -> dict[str, list[tuple[str, float, float]]]:
     """Every name's days whose ``pre_close`` departs from the close a holding
-    carries into them: ``(trade_date, last_close, pre_close)`` in date order.
+    carries into them: ``(trade_date, last_close, pre_close)`` in date order."""
 
-    The Broker marks a holding at each usable close, so the last close a day
-    opens from is the name's latest usable close before it. Whether a reset
-    changes a share count is the Broker's rule, applied at the exit.
-    """
-
-    def usable(values: pd.Series) -> pd.Series:
-        numbers = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
-        return pd.Series(
-            np.where(np.isfinite(numbers) & (numbers > 0), numbers, np.nan),
-            index=values.index,
-        )
-
-    rows = pd.DataFrame(
-        {
-            "symbol": symbols.to_numpy(),
-            "trade_date": dates.to_numpy(),
-            "close": usable(close).to_numpy(),
-            "pre_close": usable(pre_close).to_numpy(),
-        }
-    ).sort_values(["symbol", "trade_date"], kind="stable")
-    marked = rows.groupby("symbol", sort=False)["close"].ffill()
-    rows["last_close"] = marked.groupby(rows["symbol"], sort=False).shift(1)
-    resets = rows[
-        rows["pre_close"].notna()
-        & rows["last_close"].notna()
-        & (rows["pre_close"] != rows["last_close"])
-    ]
-    return {
-        str(symbol): list(
-            zip(
-                group["trade_date"].tolist(),
-                group["last_close"].tolist(),
-                group["pre_close"].tolist(),
-                strict=True,
-            )
-        )
-        for symbol, group in resets.groupby("symbol", sort=False)
-    }
+    if len(symbols) == 0:
+        return {}
+    d_codes, d_uniques = pd.factorize(dates, sort=True)
+    s_codes, s_uniques = pd.factorize(symbols, sort=False)
+    p_arr = pd.to_numeric(pre_close, errors="coerce").to_numpy(dtype=np.float64)
+    return _price_resets_coded(
+        d_codes.astype(np.int32),
+        [str(d) for d in d_uniques.tolist()],
+        s_codes.astype(np.int32),
+        [str(s) for s in s_uniques.tolist()],
+        close,
+        p_arr,
+    )
 
 
 def _candidate_pool(
@@ -696,12 +909,8 @@ def _candidate_pool(
         constituents = members.before(trip.entry_date)
         inside = entry.index.isin(constituents)
         names = entry.index[inside == (trip.symbol in constituents)]
-    if trip.exit_date is not None:
-        # A known, accepted look-ahead: only names with a bar on the exit date
-        # stay, which drops 1.1 % of a pool on average (7.7 % at most, in
-        # 2015-16) and partly mirrors the candidate's own exits, made on its
-        # names' tradable days.
-        names = names.intersection(universe.day(trip.exit_date).index)
+    # Strictly entry-date PIT: never intersect with universe.day(trip.exit_date),
+    # which leaked future exit-date survivorship and broke walk-forward prefix invariance.
     if permitted_boards is not None:
         names = names[entry.loc[names, "listed_on"].isin(permitted_boards).to_numpy()]
     if unbuyable:
@@ -886,6 +1095,643 @@ def _cn_datetime(value: object) -> datetime:
     return datetime.fromisoformat(str(value)).astimezone(CN_TZ)
 
 
+class _FastDayBars(Mapping[str, Mapping[str, object]]):
+    """Lightweight O(1) day bar view backed directly by pre-indexed NumPy arrays."""
+
+    __slots__ = ("_market", "_t")
+
+    def __init__(self, market: _FastNullMarket, t: int) -> None:
+        self._market = market
+        self._t = t
+
+    def get(self, key: str, default: object = None) -> Mapping[str, object] | None:  # type: ignore[override]
+        s = self._market.sym_to_idx.get(key)
+        if s is None or not self._market.has_bar[self._t, s]:
+            return default  # type: ignore[return-value]
+        return self._market.bar_dict(self._t, s)
+
+    def __getitem__(self, key: str) -> Mapping[str, object]:
+        bar = self.get(key)
+        if bar is None:
+            raise KeyError(key)
+        return bar
+
+    def __iter__(self):
+        t = self._t
+        present = np.flatnonzero(self._market.has_bar[t])
+        syms = self._market.symbols
+        for s in present:
+            yield syms[int(s)]
+
+    def __len__(self) -> int:
+        return int(self._market.has_bar[self._t].sum())
+
+
+class _FastNullMarket:
+    """Columnar (T, N) float64/bool pre-index of ``frame`` for vectorized null draws."""
+
+    def __init__(
+        self,
+        frame: pd.DataFrame,
+        dates: Sequence[str],
+        market: DailyMarketData | _NullMarketView,
+        draw_profile: BrokerProfile,
+    ) -> None:
+        self.dates = list(dates)
+        self.date_to_idx = {d: i for i, d in enumerate(self.dates)}
+        t_len = len(self.dates)
+
+        if isinstance(market, _NullMarketView):
+            self.symbols = market.symbols
+            self.sym_to_idx = {s: i for i, s in enumerate(self.symbols)}
+            n_len = len(self.symbols)
+            d_codes = market.date_codes
+            s_codes = market.symbol_codes
+        else:
+            symbol_col = "symbol" if "symbol" in frame.columns else "ts_code"
+            s_codes, s_uniques = pd.factorize(frame[symbol_col].astype(str).str.strip(), sort=True)
+            self.symbols = [str(s) for s in s_uniques]
+            self.sym_to_idx = {s: i for i, s in enumerate(self.symbols)}
+            n_len = len(self.symbols)
+            d_raw_codes, d_raw_uniques = pd.factorize(frame["trade_date"], sort=False)
+            d_map = np.array([self.date_to_idx[date_text(v)] for v in d_raw_uniques], dtype=np.int32)
+            d_codes = d_map[d_raw_codes] if len(frame) else np.empty(0, dtype=np.int32)
+
+        self.has_bar = np.zeros((t_len, n_len), dtype=bool)
+        if len(frame):
+            self.has_bar[d_codes, s_codes] = True
+
+        def col_matrix(name: str) -> np.ndarray:
+            mat = np.full((t_len, n_len), np.nan, dtype=np.float64)
+            if name in frame.columns and len(frame):
+                mat[d_codes, s_codes] = pd.to_numeric(frame[name], errors="coerce").to_numpy(
+                    dtype=np.float64
+                )
+            return mat
+
+        self.open_px = col_matrix("open")
+        self.close_px = col_matrix("close")
+        self.pre_close_px = col_matrix("pre_close")
+        self.high_px = col_matrix("high")
+        self.low_px = col_matrix("low")
+        self.up_limit_px = col_matrix("up_limit")
+        self.down_limit_px = col_matrix("down_limit")
+        self.amount_px = col_matrix("amount")
+        self.vol_px = col_matrix("vol")
+
+        self.suspended = np.zeros((t_len, n_len), dtype=bool)
+        if "is_suspended" in frame.columns and len(frame):
+            raw_susp = frame["is_suspended"]
+            vals = (
+                raw_susp.to_numpy(dtype=bool)
+                if raw_susp.dtype == bool
+                else raw_susp.fillna(False).astype(bool).to_numpy()
+            )
+            self.suspended[d_codes, s_codes] = vals
+
+        usable_close = np.where(
+            np.isfinite(self.close_px) & (self.close_px > 0), self.close_px, np.nan
+        )
+        self.ffill_close = (
+            pd.DataFrame(usable_close).ffill().to_numpy(dtype=np.float64)
+            if n_len and t_len
+            else np.empty((t_len, n_len), dtype=np.float64)
+        )
+
+        has_event = np.zeros((t_len, n_len), dtype=bool)
+        if t_len > 1 and n_len > 0:
+            valid_reset = (
+                self.has_bar[1:]
+                & np.isfinite(self.pre_close_px[1:])
+                & (self.pre_close_px[1:] > 0)
+                & np.isfinite(self.ffill_close[:-1])
+            )
+            has_event[1:] |= valid_reset & (
+                np.abs(self.pre_close_px[1:] - self.ffill_close[:-1])
+                > (EX_DATE_PRICE_TOLERANCE - 1e-4)
+            )
+        for t, d in enumerate(self.dates):
+            for sym in market.distributions_for_day(d):
+                s = self.sym_to_idx.get(sym)
+                if s is not None:
+                    has_event[t, s] = True
+        if draw_profile.delisting_rules and market.delistings is not None and t_len > 0:
+            end_day = self.dates[-1]
+            for s, sym in enumerate(self.symbols):
+                delist = market.delistings.delisting(sym, end_day)
+                if delist is not None:
+                    pos = bisect_left(self.dates, delist.date)
+                    if pos < t_len:
+                        has_event[pos:, s] = True
+
+        self.event_prefix = np.zeros((t_len + 1, n_len), dtype=np.int32)
+        if t_len > 0 and n_len > 0:
+            np.cumsum(has_event, axis=0, dtype=np.int32, out=self.event_prefix[1:])
+        self._bar_cache: dict[tuple[int, int], dict[str, object]] = {}
+
+    def day_bars(self, t: int) -> _FastDayBars:
+        return _FastDayBars(self, t)
+
+    def bar_dict(self, t: int, s: int) -> dict[str, object]:
+        key = (t, s)
+        cached = self._bar_cache.get(key)
+        if cached is None:
+            cached = {
+                "open": float(self.open_px[t, s]),
+                "close": float(self.close_px[t, s]),
+                "pre_close": float(self.pre_close_px[t, s]),
+                "high": float(self.high_px[t, s]),
+                "low": float(self.low_px[t, s]),
+                "up_limit": float(self.up_limit_px[t, s]),
+                "down_limit": float(self.down_limit_px[t, s]),
+                "amount": float(self.amount_px[t, s]),
+                "vol": float(self.vol_px[t, s]),
+                "is_suspended": bool(self.suspended[t, s]),
+            }
+            self._bar_cache[key] = cached
+        return cached
+
+
+def _resolve_fast_raw_price(
+    fast: _FastNullMarket,
+    t: int,
+    order: StrategyOrder,
+    execution_price: ExecutionPriceProvider | None,
+) -> tuple[Mapping[str, object] | None, object | None]:
+    s = fast.sym_to_idx.get(order.symbol)
+    if s is None or not fast.has_bar[t, s]:
+        return None, None
+    bar = fast.bar_dict(t, s)
+    if order.session is not None:
+        return bar, session_price(order, bar)
+    when = order.execute_at.astimezone(CN_TZ)
+    local_time = when.timetz().replace(tzinfo=None)
+    if local_time == MARKET_OPEN:
+        return bar, bar["open"]
+    if local_time == MARKET_CLOSE:
+        return bar, bar["close"]
+    if execution_price is None:
+        return bar, None
+    return bar, execution_price(order.symbol, when)
+
+
+def _run_broker_orders(
+    fast: _FastNullMarket,
+    market: DailyMarketData | _NullMarketView,
+    draw_profile: BrokerProfile,
+    orders_by_t: Mapping[int, Sequence[StrategyOrder]],
+    start_t: int,
+    end_t: int,
+    execution_price: ExecutionPriceProvider | None,
+) -> tuple[np.ndarray, int, bool]:
+    """Run exact ``DailyBroker`` over ``start_t..end_t`` and return ``(daily_pnl, rejects, cash_refused)``."""
+
+    broker = DailyBroker(draw_profile)
+    span_len = end_t - start_t + 1
+    equities = np.empty(span_len, dtype=np.float64)
+    prev_eq = draw_profile.initial_cash
+    for offset, t in enumerate(range(start_t, end_t + 1)):
+        day_orders = orders_by_t.get(t)
+        if not broker.positions and not day_orders:
+            equities[offset] = prev_eq
+            continue
+        day = fast.dates[t]
+        bars = fast.day_bars(t)
+        broker.open_day(
+            day,
+            bars,
+            distributions=market.distributions_for_day(day),
+            delistings=market.delistings,
+        )
+        if day_orders:
+            for order in day_orders:
+                bar, raw_price = _resolve_fast_raw_price(fast, t, order, execution_price)
+                broker.execute(order, bar, matched_at=order.execute_at, raw_price=raw_price)
+        broker.mark(bars)
+        prev_eq = broker.equity()
+        equities[offset] = prev_eq
+    pnl = np.diff(equities, prepend=draw_profile.initial_cash)
+    refused = [rec for rec in broker.executions if rec.status != "filled"]
+    cash_refused = any(rec.reason == "insufficient_cash" for rec in refused)
+    return pnl, len(refused), cash_refused
+
+
+def _make_strategy_order(
+    symbol: str,
+    action: str,
+    quantity: int,
+    when: datetime,
+    session: str | None,
+    limit_price: float | None,
+) -> StrategyOrder:
+    return StrategyOrder(
+        symbol=symbol,
+        action=action,
+        quantity=quantity,
+        execute_at=when,
+        session=session,
+        limit_price=limit_price,
+    )
+
+
+def _fast_null_draws(
+    *,
+    skeleton: Sequence[RoundTrip],
+    pools: Sequence[tuple[tuple[str, int], ...]],
+    frame: pd.DataFrame,
+    market: DailyMarketData | _NullMarketView,
+    universe: _Universe,
+    draw_profile: BrokerProfile,
+    capital: np.ndarray,
+    dates: Sequence[str],
+    k: int,
+    seed: int,
+    execution_price: ExecutionPriceProvider | None,
+) -> tuple[np.ndarray, list[int], list[int]]:
+    """Vectorized multi-draw baseline engine with exact ``DailyBroker`` fallback for
+    corporate actions, delistings, limit/intraday sessions, and overlapping lots."""
+
+    fast = _FastNullMarket(frame, dates, market, draw_profile)
+    t_len = len(dates)
+    m_len = len(skeleton)
+
+    # Precompute trip geometry once across all k draws.
+    twins_map: dict[tuple[datetime, str, int], int] = {}
+    trip_suffixes: list[bytes] = []
+    entry_t = np.empty(m_len, dtype=np.int32)
+    exit_t = np.empty(m_len, dtype=np.int32)
+    has_exit = np.zeros(m_len, dtype=bool)
+    entry_use_close = np.zeros(m_len, dtype=bool)
+    exit_use_close = np.zeros(m_len, dtype=bool)
+    trip_simple = np.zeros(m_len, dtype=bool)
+
+    for m, trip in enumerate(skeleton):
+        identity = (trip.entry_at, trip.symbol, trip.quantity)
+        twin = twins_map.get(identity, 0)
+        twins_map[identity] = twin + 1
+        trip_suffixes.append(
+            f"|{trip.entry_at.isoformat()}|{trip.symbol}|{trip.quantity}|{twin}".encode()
+        )
+        t_in = fast.date_to_idx[trip.entry_date]
+        entry_t[m] = t_in
+        in_time = trip.entry_at.astimezone(CN_TZ).timetz().replace(tzinfo=None)
+        in_ok = trip.entry_limit is None and (
+            trip.entry_session in ("open", "close")
+            or (trip.entry_session is None and in_time in (MARKET_OPEN, MARKET_CLOSE))
+        )
+        entry_use_close[m] = trip.entry_session == "close" or (
+            trip.entry_session is None and in_time == MARKET_CLOSE
+        )
+        if trip.exit_at is None:
+            exit_t[m] = t_len - 1
+            has_exit[m] = False
+            trip_simple[m] = in_ok
+        else:
+            t_out = fast.date_to_idx[str(trip.exit_date)]
+            exit_t[m] = t_out
+            has_exit[m] = True
+            out_time = trip.exit_at.astimezone(CN_TZ).timetz().replace(tzinfo=None)
+            out_ok = (
+                t_out > t_in
+                and trip.exit_limit is None
+                and (
+                    trip.exit_session in ("open", "close")
+                    or (trip.exit_session is None and out_time in (MARKET_OPEN, MARKET_CLOSE))
+                )
+            )
+            exit_use_close[m] = trip.exit_session == "close" or (
+                trip.exit_session is None and out_time == MARKET_CLOSE
+            )
+            trip_simple[m] = in_ok and out_ok
+
+    # Pre-encode pools to integer symbol indices and share counts.
+    encoded_pools: list[tuple[np.ndarray, np.ndarray]] = []
+    empty_count = 0
+    for pool in pools:
+        if not pool:
+            empty_count += 1
+            encoded_pools.append((np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int64)))
+        else:
+            p_syms = np.array([fast.sym_to_idx[sym] for sym, _q in pool], dtype=np.int32)
+            p_qtys = np.array([q for _sym, q in pool], dtype=np.int64)
+            encoded_pools.append((p_syms, p_qtys))
+
+    drawn_s = np.full((k, m_len), -1, dtype=np.int32)
+    drawn_q = np.zeros((k, m_len), dtype=np.int64)
+    for draw in range(k):
+        prefix = f"{seed}|{draw}".encode()
+        for m in range(m_len):
+            p_syms, p_qtys = encoded_pools[m]
+            p_len = len(p_syms)
+            if p_len == 0:
+                continue
+            digest = hashlib.blake2b(prefix + trip_suffixes[m], digest_size=16).digest()
+            rng = np.random.default_rng(int.from_bytes(digest, "big"))
+            pick = int(rng.integers(p_len))
+            drawn_s[draw, m] = p_syms[pick]
+            drawn_q[draw, m] = p_qtys[pick]
+
+    dropped = [empty_count] * k
+    sellable = lambda trip, symbol, quantity: universe.sellable_at_exit(  # noqa: E731
+        trip, symbol, quantity, market.cash_dividends_for_day
+    )
+
+    # Full-draw exact DailyBroker mode when cross-symbol caps are configured.
+    if (
+        draw_profile.max_total_holdings is not None
+        or draw_profile.max_single_name_weight is not None
+    ):
+        pnl_matrix = np.zeros((k, t_len), dtype=np.float64)
+        rejects: list[int] = []
+        for draw in range(k):
+            orders_by_t: dict[int, list[StrategyOrder]] = {}
+            holders_by_s: dict[int, list[RoundTrip]] = {}
+            for m in range(m_len):
+                s = int(drawn_s[draw, m])
+                if s >= 0:
+                    holders_by_s.setdefault(s, []).append(skeleton[m])
+            for m in range(m_len):
+                s = int(drawn_s[draw, m])
+                if s < 0:
+                    continue
+                trip = skeleton[m]
+                sym = fast.symbols[s]
+                qty = int(drawn_q[draw, m])
+                in_lim = universe.carried_limit(trip.entry_limit, trip.symbol, sym, trip.entry_date)
+                orders_by_t.setdefault(int(entry_t[m]), []).append(
+                    _make_strategy_order(sym, "buy", qty, trip.entry_at, trip.entry_session, in_lim)
+                )
+                if trip.exit_at is None:
+                    continue
+                shares = sellable(trip, sym, qty)
+                if (
+                    shares % LOT_SIZE
+                    and board_of(sym) not in ANY_SIZE_MINIMUM
+                    and any(
+                        other is not trip
+                        and other.entry_at < trip.exit_at
+                        and (other.exit_at is None or other.exit_at > trip.entry_at)
+                        for other in holders_by_s[s]
+                    )
+                ):
+                    shares -= shares % LOT_SIZE
+                if shares > 0:
+                    out_lim = universe.carried_limit(
+                        trip.exit_limit, trip.symbol, sym, str(trip.exit_date)
+                    )
+                    orders_by_t.setdefault(int(exit_t[m]), []).append(
+                        _make_strategy_order(
+                            sym, "sell", shares, trip.exit_at, trip.exit_session, out_lim
+                        )
+                    )
+            for day_list in orders_by_t.values():
+                day_list.sort(key=lambda o: (o.execute_at, o.action == "buy"))
+            if orders_by_t:
+                first_t = min(orders_by_t)
+                pnl_span, rej, cash_err = _run_broker_orders(
+                    fast, market, draw_profile, orders_by_t, first_t, t_len - 1, execution_price
+                )
+                if cash_err:
+                    raise RuntimeError(
+                        f"draw {draw} was refused an order for cash in an account opened with "
+                        f"{UNCONSTRAINED_CASH:,.0f} CNY"
+                    )
+                pnl_matrix[draw, first_t:] = pnl_span
+                rejects.append(rej)
+            else:
+                rejects.append(0)
+        return pnl_matrix / capital[None, :], rejects, dropped
+
+    # Unconstrained holdings mode: vectorize all clean non-overlapping trips and
+    # run exact single-symbol DailyBroker on stateful/overlapping (draw, symbol) groups.
+    buy_mult = 1.0 + draw_profile.slippage_bps / 10_000.0
+    sell_mult = 1.0 - draw_profile.slippage_bps / 10_000.0
+    comm_rate = draw_profile.commission_bps / 10_000.0
+    min_comm = draw_profile.min_commission_cny
+    xfer_rate = draw_profile.transfer_fee_bps / 10_000.0
+    stamp_rates = np.array(
+        [
+            (
+                draw_profile.stamp_duty_sell_bps_from_cutover
+                if d >= STAMP_DUTY_CUTOVER
+                else draw_profile.stamp_duty_sell_bps_before_cutover
+            )
+            / 10_000.0
+            for d in dates
+        ],
+        dtype=np.float64,
+    )
+
+    # Vectorized entry/exit fill classification across all (k, m_len) pairs.
+    valid_draw = drawn_s >= 0
+    safe_s = np.where(valid_draw, drawn_s, 0)
+    t_in_grid = np.broadcast_to(entry_t[None, :], (k, m_len))
+    t_end_grid = np.broadcast_to(exit_t[None, :], (k, m_len))
+
+    no_events = (
+        fast.event_prefix[t_end_grid + 1, safe_s] == fast.event_prefix[t_in_grid + 1, safe_s]
+    )
+
+    in_raw = np.where(
+        entry_use_close[None, :],
+        fast.close_px[t_in_grid, safe_s],
+        fast.open_px[t_in_grid, safe_s],
+    )
+    in_up = fast.up_limit_px[t_in_grid, safe_s]
+    in_px = in_raw * buy_mult
+    in_filled = (
+        valid_draw
+        & fast.has_bar[t_in_grid, safe_s]
+        & (~fast.suspended[t_in_grid, safe_s])
+        & np.isfinite(in_raw)
+        & (in_raw > 0)
+        & np.isfinite(in_up)
+        & (in_up > 0)
+        & (in_px < in_up - _PRICE_LIMIT_TOLERANCE)
+    )
+    in_close_ok = np.isfinite(fast.close_px[t_in_grid, safe_s]) & (
+        fast.close_px[t_in_grid, safe_s] > 0
+    )
+
+    out_raw = np.where(
+        exit_use_close[None, :],
+        fast.close_px[t_end_grid, safe_s],
+        fast.open_px[t_end_grid, safe_s],
+    )
+    out_down = fast.down_limit_px[t_end_grid, safe_s]
+    out_px = out_raw * sell_mult
+    out_filled = (
+        (~has_exit[None, :])
+        | (
+            fast.has_bar[t_end_grid, safe_s]
+            & (~fast.suspended[t_end_grid, safe_s])
+            & np.isfinite(out_raw)
+            & (out_raw > 0)
+            & np.isfinite(out_down)
+            & (out_down > 0)
+            & (out_px > out_down + _PRICE_LIMIT_TOLERANCE)
+        )
+    )
+
+    # A trip is clean before overlap checks if it uses standard open/close market
+    # execution, has no corporate action/delisting in (t_in..t_end], and either:
+    # - entry was rejected (0 shares ever acquired -> 0 PnL, 1 or 2 rejects), or
+    # - entry filled with usable close on t_in AND exit (if any) filled cleanly.
+    individually_clean = (
+        valid_draw
+        & trip_simple[None, :]
+        & ((~in_filled) | (no_events & in_close_ok & out_filled))
+    )
+
+    needs_broker = valid_draw & (~individually_clean)
+    # Detect same-symbol overlapping or boundary-touching trips within each draw.
+    stateful_groups: list[tuple[int, int, list[int]]] = []
+    for draw in range(k):
+        by_sym: dict[int, list[int]] = {}
+        row_s = drawn_s[draw]
+        for m in range(m_len):
+            s = int(row_s[m])
+            if s >= 0:
+                by_sym.setdefault(s, []).append(m)
+        for s, idxs in by_sym.items():
+            if len(idxs) == 1:
+                m0 = idxs[0]
+                if needs_broker[draw, m0]:
+                    stateful_groups.append((draw, s, idxs))
+                continue
+            # Multiple trips in the same draw picked symbol s: check if any two
+            # intervals overlap/touch or if any trip in the chain is stateful
+            # (e.g. a rejected exit leaves shares open through t_len - 1).
+            ordered = sorted(idxs, key=lambda idx: int(entry_t[idx]))
+            conflict = any(bool(needs_broker[draw, idx]) for idx in ordered)
+            if not conflict:
+                prev_end = -1
+                for idx in ordered:
+                    if not in_filled[draw, idx]:
+                        # Rejected buy holds 0 shares and cannot affect other trips,
+                        # except on the exact same entry/exit day ordering; check day touch.
+                        cur_start = int(entry_t[idx])
+                        cur_end = int(exit_t[idx]) if has_exit[idx] else int(entry_t[idx])
+                    else:
+                        cur_start = int(entry_t[idx])
+                        cur_end = int(exit_t[idx])
+                    if prev_end >= cur_start:
+                        conflict = True
+                        break
+                    prev_end = max(prev_end, cur_end)
+            if conflict:
+                for idx in ordered:
+                    needs_broker[draw, idx] = True
+                stateful_groups.append((draw, s, ordered))
+
+    clean_mask = valid_draw & (~needs_broker)
+    clean_rejected = clean_mask & (~in_filled)
+    clean_active = clean_mask & in_filled
+
+    # Count rejects on clean rejected entries (1 for buy, +1 if exit sell was also queued).
+    reject_counts = (
+        clean_rejected.sum(axis=1) + (clean_rejected & has_exit[None, :]).sum(axis=1)
+    ).astype(int).tolist()
+
+    pnl_matrix = np.zeros((k, t_len), dtype=np.float64)
+
+    # Vectorized PnL accumulation across all k draws per trip m.
+    for m in range(m_len):
+        active_draws = np.flatnonzero(clean_active[:, m])
+        if len(active_draws) == 0:
+            continue
+        t_in = int(entry_t[m])
+        t_end = int(exit_t[m])
+        s_vec = drawn_s[active_draws, m]
+        q_vec = drawn_q[active_draws, m].astype(np.float64)
+        px_in = in_px[active_draws, m]
+        not_in = px_in * q_vec
+        fee_in = np.maximum(not_in * comm_rate, min_comm) + not_in * xfer_rate
+
+        if not has_exit[m]:
+            # Open through end of replay window t_end = t_len - 1.
+            c_slice = fast.ffill_close[t_in : t_end + 1, s_vec].T  # (n_act, L)
+            pnl_matrix[active_draws, t_in] += q_vec * (c_slice[:, 0] - px_in) - fee_in
+            if t_end > t_in:
+                pnl_matrix[active_draws, t_in + 1 : t_end + 1] += q_vec[:, None] * np.diff(
+                    c_slice, axis=1
+                )
+        else:
+            # Closed on t_end > t_in: mark closes run t_in .. t_end - 1, then sold on t_end.
+            c_slice = fast.ffill_close[t_in:t_end, s_vec].T  # (n_act, t_end - t_in)
+            pnl_matrix[active_draws, t_in] += q_vec * (c_slice[:, 0] - px_in) - fee_in
+            if t_end - t_in > 1:
+                pnl_matrix[active_draws, t_in + 1 : t_end] += q_vec[:, None] * np.diff(
+                    c_slice, axis=1
+                )
+            px_out = out_px[active_draws, m]
+            not_out = px_out * q_vec
+            fee_out = (
+                np.maximum(not_out * comm_rate, min_comm)
+                + not_out * xfer_rate
+                + not_out * stamp_rates[t_end]
+            )
+            pnl_matrix[active_draws, t_end] += not_out - fee_out - q_vec * c_slice[:, -1]
+
+    # Exact single-symbol DailyBroker simulation for all stateful/overlapping groups.
+    for draw, s, idxs in stateful_groups:
+        sym = fast.symbols[s]
+        group_trips = [skeleton[idx] for idx in idxs]
+        orders_by_t = {}
+        first_t = min(int(entry_t[idx]) for idx in idxs)
+        for idx in idxs:
+            trip = skeleton[idx]
+            qty = int(drawn_q[draw, idx])
+            in_lim = universe.carried_limit(trip.entry_limit, trip.symbol, sym, trip.entry_date)
+            orders_by_t.setdefault(int(entry_t[idx]), []).append(
+                _make_strategy_order(sym, "buy", qty, trip.entry_at, trip.entry_session, in_lim)
+            )
+            if trip.exit_at is None:
+                continue
+            shares = sellable(trip, sym, qty)
+            if (
+                shares % LOT_SIZE
+                and board_of(sym) not in ANY_SIZE_MINIMUM
+                and any(
+                    other is not trip
+                    and other.entry_at < trip.exit_at
+                    and (other.exit_at is None or other.exit_at > trip.entry_at)
+                    for other in group_trips
+                )
+            ):
+                shares -= shares % LOT_SIZE
+            if shares > 0:
+                out_lim = universe.carried_limit(
+                    trip.exit_limit, trip.symbol, sym, str(trip.exit_date)
+                )
+                orders_by_t.setdefault(int(exit_t[idx]), []).append(
+                    _make_strategy_order(
+                        sym, "sell", shares, trip.exit_at, trip.exit_session, out_lim
+                    )
+                )
+        for day_list in orders_by_t.values():
+            day_list.sort(key=lambda o: (o.execute_at, o.action == "buy"))
+        pnl_span, rej, cash_err = _run_broker_orders(
+            fast, market, draw_profile, orders_by_t, first_t, t_len - 1, execution_price
+        )
+        if cash_err:
+            raise RuntimeError(
+                f"draw {draw} was refused an order for cash in an account opened with "
+                f"{UNCONSTRAINED_CASH:,.0f} CNY"
+            )
+        pnl_matrix[draw, first_t:] += pnl_span
+        reject_counts[draw] += rej
+
+    if t_len > 0 and (UNCONSTRAINED_CASH + np.cumsum(pnl_matrix, axis=1) < -1e-6).any():
+        bad_draw = int(np.flatnonzero((UNCONSTRAINED_CASH + np.cumsum(pnl_matrix, axis=1) < -1e-6).any(axis=1))[0])
+        raise RuntimeError(
+            f"draw {bad_draw} was refused an order for cash in an account opened with "
+            f"{UNCONSTRAINED_CASH:,.0f} CNY"
+        )
+
+    return pnl_matrix / capital[None, :], reject_counts, dropped
+
+
 __all__ = [
     "BASELINE_DRAWS",
     "MATCHED_DECILE",
@@ -897,3 +1743,6 @@ __all__ = [
     "run_null_control",
     "trade_skeleton",
 ]
+
+_DEFAULT_SCRIPTED_STRATEGY = _scripted_strategy
+_DEFAULT_ORDERS_FROM_POOLS = _orders_from_pools

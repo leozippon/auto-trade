@@ -2503,3 +2503,146 @@ def test_a_test_replay_needs_the_seeds_prebuilt_asof_state(tmp_path: Path) -> No
         host_dir=tmp_path / "stash_build",
     )
     backend.require_prebuilt_asof_state(request)
+
+
+def test_incremental_step_checkpoint_replay_matches_cold_replay_and_skips_prior_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Consecutive walk-forward horizons using ``StepCheckpoint`` (``(DailyBroker,
+    state_dir)``) replay ONLY newly revealed days while producing bit-for-bit
+    identical ``equity_curve``, ``executions``, ``baseline_daily`` and
+    ``strategy_daily`` as a cold full-window replay."""
+
+    snapshot, slots = _write_span_release(tmp_path)
+    stateful_source = """import numpy as np
+
+REFIT_PERIOD = "month"
+
+
+def fit(context):
+    day = int(context.inference_at.strftime("%Y%m%d"))
+    np.save(context.state_dir + "/fit_day.npy", np.array([day]))
+    np.save(context.state_dir + "/steps.npy", np.array([0]))
+
+
+def generate_orders(context):
+    steps = int(np.load(context.state_dir + "/steps.npy")[0]) + 1
+    np.save(context.state_dir + "/steps.npy", np.array([steps]))
+    if steps == 1:
+        return [{
+            "symbol": "000001.SZ",
+            "action": "buy",
+            "quantity": 100,
+            "execute_at": context.inference_at.replace(hour=15, minute=0).isoformat(),
+        }]
+    if steps == 3 and context.account.positions.get("000001.SZ"):
+        return [{
+            "symbol": "000001.SZ",
+            "action": "sell",
+            "quantity": 100,
+            "execute_at": context.inference_at.replace(hour=15, minute=0).isoformat(),
+        }]
+    return []
+"""
+    revision = _span_revision(tmp_path, stateful_source)
+    request = _span_request(snapshot, slots["a"], slots["b"], revision=revision)
+    backend = PITDailyEvaluationBackend(
+        tmp_path / "results", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX
+    )
+
+    calls: list[tuple[str, str]] = []
+    orig_fit = pit_backend.TrustedStrategyExecutor.fit
+    orig_exec = pit_backend.TrustedStrategyExecutor.execute
+
+    def spy_fit(self, context):
+        calls.append(("fit", context.inference_at.strftime("%Y%m%d")))
+        return orig_fit(self, context)
+
+    def spy_exec(self, context):
+        calls.append(("gen", context.inference_at.strftime("%Y%m%d")))
+        return orig_exec(self, context)
+
+    monkeypatch.setattr(pit_backend.TrustedStrategyExecutor, "fit", spy_fit)
+    monkeypatch.setattr(pit_backend.TrustedStrategyExecutor, "execute", spy_exec)
+
+    # Step 1: replay through 20240103 and save checkpoint.
+    ckpt_box_1: list[pit_backend.StepCheckpoint] = []
+    backend.evaluate(
+        request,
+        end_day="20240103",
+        checkpoint_out_dir=tmp_path / "ckpts" / "step1",
+        checkpoint_out=ckpt_box_1,
+    )
+    assert len(ckpt_box_1) == 1
+    assert calls == [
+        ("fit", "20240102"),
+        ("gen", "20240102"),
+        ("gen", "20240103"),
+    ]
+
+    # Step 2: incremental replay through 20240105 from step 1's checkpoint!
+    calls.clear()
+    ckpt_box_2: list[pit_backend.StepCheckpoint] = []
+    inc_eval = backend.evaluate(
+        request,
+        end_day="20240105",
+        checkpoint_in=ckpt_box_1[0],
+        checkpoint_out_dir=tmp_path / "ckpts" / "step2",
+        checkpoint_out=ckpt_box_2,
+    )
+    # ONLY the newly revealed slot-b days (20240104, 20240105) invoked the strategy!
+    assert calls == [
+        ("gen", "20240104"),
+        ("gen", "20240105"),
+    ]
+
+    # Cold replay through 20240105 from scratch.
+    cold_eval = backend.evaluate(request, end_day="20240105")
+    inc_rec = json.loads(Path(inc_eval.result_ref).read_text(encoding="utf-8"))
+    cold_rec = json.loads(Path(cold_eval.result_ref).read_text(encoding="utf-8"))
+    assert inc_rec["equity_curve"] == cold_rec["equity_curve"]
+    assert inc_rec["executions"] == cold_rec["executions"]
+    assert inc_rec["inference_dates"] == cold_rec["inference_dates"]
+    assert inc_rec["pit"]["refresh_calls"] == cold_rec["pit"]["refresh_calls"]
+
+    inc_style = json.loads((Path(inc_eval.result_ref).parent / "style_analysis.json").read_text(encoding="utf-8"))
+    cold_style = json.loads((Path(cold_eval.result_ref).parent / "style_analysis.json").read_text(encoding="utf-8"))
+    assert inc_style["strategy_daily"] == cold_style["strategy_daily"]
+    assert inc_style["baseline_daily"] == cold_style["baseline_daily"]
+
+
+def test_verify_determinism_accepts_seeded_strategy_and_rejects_nondeterministic_strategy(
+    tmp_path: Path,
+) -> None:
+    """``PITDailyEvaluationBackend.verify_determinism`` accepts deterministic
+    strategies and detects unseeded / nondeterministic order generation."""
+
+    snapshot, slots = _write_span_release(tmp_path)
+    backend = PITDailyEvaluationBackend(
+        tmp_path / "results", execution_mode="trusted", benchmark_index=DEFAULT_BENCHMARK_INDEX
+    )
+
+    det_rev = _span_revision(tmp_path)
+    det_req = _span_request(snapshot, slots["a"], slots["b"], revision=det_rev)
+    det_res = backend.evaluate(det_req)
+    assert backend.verify_determinism(det_req, det_res.result_ref) == (True, "")
+
+    nondet_source = """import numpy as np
+
+
+def generate_orders(context):
+    lots = int(np.random.default_rng().integers(1, 50))
+    return [{
+        "symbol": "000001.SZ",
+        "action": "buy",
+        "quantity": 100 * lots,
+        "execute_at": context.inference_at.replace(hour=15, minute=0).isoformat(),
+    }]
+"""
+    nondet_dir = tmp_path / "nondet_rev"
+    nondet_dir.mkdir()
+    (nondet_dir / "main.py").write_text(nondet_source, encoding="utf-8")
+    nondet_req = _span_request(snapshot, slots["a"], slots["b"], revision=nondet_dir)
+    nondet_res = backend.evaluate(nondet_req)
+    ok, reason = backend.verify_determinism(nondet_req, nondet_res.result_ref)
+    assert ok is False and "diverged" in reason

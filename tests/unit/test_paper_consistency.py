@@ -493,9 +493,9 @@ STATELESS = """def generate_orders(context):
     return [{"symbol": "000001.SZ", "action": "buy", "quantity": 100, "execute_at": day + "T09:30:00+08:00"}]
 """
 
-# Counts its calls in its state directory and buys on every third. Paper
-# re-issues a book's earlier calls each morning on the published state, so the
-# count runs ahead of a replay's from the second decision on.
+# Counts its calls in its state directory and buys on every third. Morning
+# re-issues stage state_dir cleanly without re-mutating day t-1's published
+# state, so STATE_COUNTER stays 100% consistent with a continuous replay.
 STATE_COUNTER = """import numpy as np
 
 
@@ -507,6 +507,26 @@ def generate_orders(context):
         calls = 1
     np.save(path, np.array([calls]))
     if calls % 3:
+        return []
+    day = context.inference_at.strftime("%Y-%m-%d")
+    return [{"symbol": "000001.SZ", "action": "buy", "quantity": 100, "execute_at": day + "T09:30:00+08:00"}]
+"""
+
+# Sets an in-process module flag inside fit() (which runs once per replay
+# window, and on Paper only on the morning fit is due) without persisting it to
+# state_dir: a continuous replay worker keeps _FITTED_IN_PROCESS=True, whereas
+# Paper's fresh morning worker on day 2 sees False, exercising the check's
+# paper_decision_path diagnosis.
+PROCESS_FIT_FLAG = """_FITTED_IN_PROCESS = False
+
+
+def fit(context):
+    global _FITTED_IN_PROCESS
+    _FITTED_IN_PROCESS = True
+
+
+def generate_orders(context):
+    if _FITTED_IN_PROCESS:
         return []
     day = context.inference_at.strftime("%Y-%m-%d")
     return [{"symbol": "000001.SZ", "action": "buy", "quantity": 100, "execute_at": day + "T09:30:00+08:00"}]
@@ -688,7 +708,18 @@ def test_a_book_whose_state_runs_ahead_on_paper_is_caught_where_it_first_orders(
     # One clean commit for Paper and the check, whatever state this tree is in.
     for module in (engine, consistency):
         monkeypatch.setattr(module, "code_revision", lambda: CODE)
-    book = _book(tmp_path / "paper" / "book", _lake(tmp_path), STATE_COUNTER)
+
+    # Clean state_dir staging keeps STATE_COUNTER in exact parity with replay.
+    clean_book = _book(tmp_path / "paper" / "clean_book", _lake(tmp_path / "clean_lake"), STATE_COUNTER)
+    _trade(clean_book)
+    clean_check = check_book(
+        clean_book, work_dir=tmp_path / "clean_work", execution_mode="trusted", updater_schedule=UPDATER
+    )
+    assert clean_check["status"] == "consistent", clean_check.get("first_difference") or clean_check.get("reason")
+
+    # An unpersisted in-process fit global diverges between one replay worker
+    # and Paper's fresh morning worker, exercising paper_decision_path diagnosis.
+    book = _book(tmp_path / "paper" / "book", _lake(tmp_path), PROCESS_FIT_FLAG)
     _trade(book)
     plain = check_book(book, work_dir=tmp_path / "work", execution_mode="trusted", updater_schedule=UPDATER)
     first = plain["first_difference"]

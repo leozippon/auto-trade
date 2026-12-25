@@ -556,9 +556,9 @@ def test_a_draws_daily_return_is_its_pnl_over_the_candidates_previous_close():
 def test_the_same_trips_meet_the_same_names_in_a_shorter_replay():
     """A replay cut short of another meets, on every day the two share, the
     same draws: the same names, fills and composite, read on the same
-    capital, so both replays grade the round trips they share alike. (A trip
-    still open at the shorter replay's end is the exception: its pool skips
-    the exit-day filter, so it may draw another name.)"""
+    capital, so both replays grade the round trips they share alike --
+    including a position still open at the shorter replay's end that closes in
+    the longer replay."""
 
     script = {
         DAYS[1]: (("000001.SZ", "buy", 1000, "09:30"),),
@@ -1051,3 +1051,69 @@ def test_the_draws_meet_an_order_at_any_minute_through_the_results_own_price_sou
     assert run_null_control(*arguments, k=3, seed=5, execution_price=minute_price)["rejects_mean"] == 0.0
     # Without it each draw's buy finds no price and its exit nothing to sell.
     assert run_null_control(*arguments, k=3, seed=5)["rejects_mean"] == 2.0
+
+
+def test_open_trip_closing_in_later_step_is_strictly_prefix_invariant_and_fast_matches_legacy():
+    """Prefix invariance regression test: a trip entered on DAYS[2] that is
+    still open at DAYS[7] (step 1) and closes on DAYS[12] (step 2) where one
+    candidate replacement has no tradable bar on DAYS[12] MUST draw from the
+    exact same entry-date PIT pool in both replays, making ``baseline_daily``
+    100% prefix-invariant, and vectorized ``_fast_null_draws`` must match
+    full ``run_daily_replay`` draws."""
+
+    base = _frame()
+    # Drop 000002.SZ on DAYS[12] (the exit day of 000001.SZ): under the old
+    # exit-date intersection look-ahead, step 2 excluded 000002.SZ retroactively
+    # on DAYS[2] while step 1 included it, mutating step 1's historical baseline!
+    full_frame = base[~((base["ts_code"] == "000002.SZ") & (base["trade_date"] == DAYS[12]))].reset_index(
+        drop=True
+    )
+    script = {
+        DAYS[2]: (("000001.SZ", "buy", 1000, "09:30"),),
+        DAYS[12]: (("000001.SZ", "sell", 1000, "15:00"),),
+    }
+    schedule = StrategySchedule("day", "08:30")
+
+    short_frame = full_frame[full_frame["trade_date"].isin(DAYS[:8])].reset_index(drop=True)
+    short_res = run_daily_replay(
+        daily=short_frame, strategy=_script_strategy(script), schedule=schedule, profile=PROFILE
+    )
+    long_res = run_daily_replay(
+        daily=full_frame, strategy=_script_strategy(script), schedule=schedule, profile=PROFILE
+    )
+
+    short_skel, _ = trade_skeleton(short_res.executions)
+    long_skel, _ = trade_skeleton(long_res.executions)
+    # Strict entry-date PIT pool: identical candidate pool whether open or closed!
+    assert _pools(short_skel, short_frame) == _pools(long_skel, full_frame)
+
+    short_block = run_null_control(
+        short_res, short_frame, BENCHMARK, PROFILE, schedule, k=40, seed=23, baselines=True
+    )
+    long_block = run_null_control(
+        long_res, full_frame, BENCHMARK, PROFILE, schedule, k=40, seed=23, baselines=True
+    )
+    # 100% prefix invariance across every shared day of step 1 (within 1e12 account float64 ULP).
+    for (d_s, v_s), (d_l, v_l) in zip(
+        short_block["baseline_daily"], long_block["baseline_daily"][:8], strict=True
+    ):
+        assert d_s == d_l
+        assert v_s == pytest.approx(v_l, abs=1e-9)
+    for (d_s, sd_s), (d_l, sd_l) in zip(
+        short_block["baseline_draw_sd"], long_block["baseline_draw_sd"][:8], strict=True
+    ):
+        assert d_s == d_l
+        assert sd_s == pytest.approx(sd_l, abs=1e-9)
+
+    # Verify vectorized _fast_null_draws matches legacy run_daily_replay loop.
+    with pytest.MonkeyPatch.context() as patch:
+        _spy_draws(patch)
+        legacy_block = run_null_control(
+            long_res, full_frame, BENCHMARK, PROFILE, schedule, k=40, seed=23, baselines=True
+        )
+    assert long_block["excess_percentile"] == legacy_block["excess_percentile"]
+    assert long_block["rejects_mean"] == legacy_block["rejects_mean"]
+    for (_d1, fast_v), (_d2, leg_v) in zip(
+        long_block["baseline_daily"], legacy_block["baseline_daily"], strict=True
+    ):
+        assert fast_v == pytest.approx(leg_v, abs=1e-9)

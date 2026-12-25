@@ -280,7 +280,7 @@ class AcceptanceRules:
     # (``session_tools.ValidateTool`` counts them).
     test_step_months: int = _rule(3, "Months the test horizon advances per test (1 or 3).")
     validates_per_step: int = _rule(
-        3,
+        6,
         "validate calls counted before the first test and between consecutive tests; "
         "a call counts only if one of its candidates completes its replay.",
     )

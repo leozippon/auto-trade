@@ -72,8 +72,13 @@ ADDED_KEYS = frozenset(
     {
         "forward.residual_reading.significant",
         "heldout.residual_reading.significant",
+        "record.best_step",
+        "record.ex_best_step_excess",
+        "record.ex_best_step_information_ratio",
         "record.plain_excess",
         "record.significant",
+        "record.trimmed_information_ratio",
+        "record.trimmed_t_stat",
     }
 )
 

@@ -980,3 +980,132 @@ def test_membership_is_read_from_the_decision_view_and_every_slot(tmp_path: Path
     # lets the random baseline fall back to the float-cap decile.
     assert slot_membership([plain], benchmark_index=DEFAULT_BENCHMARK_INDEX) is None
     assert slot_membership([plain, other], benchmark_index=DEFAULT_BENCHMARK_INDEX) == {}
+
+
+def test_long_only_dgtw_characteristic_benchmark_and_board_eligible_benchmark(tmp_path: Path):
+    """DGTW forms nested 3x3x3 equal-weight cells across permitted_boards using
+    strictly prior-day PIT characteristics (size x book-to-price x 20d turnover)
+    and weights by pre-return book holdings (cash earning 0.0). Board-eligible
+    benchmark filters index_weight constituents to permitted_boards when STAR/BJ
+    are excluded."""
+
+    days = [stamp.strftime("%Y%m%d") for stamp in pd.bdate_range("2024-01-02", periods=15)]
+    replay_dir = tmp_path / "replay"
+    decision_dir = tmp_path / "decision"
+    replay_dir.mkdir()
+    decision_dir.mkdir()
+
+    # 27 permitted main/gem names (3x3x3 distinct prior-day cells) + 3 STAR names.
+    codes = [f"{i:06d}.SZ" for i in range(1, 20)] + [f"300{i:03d}.SZ" for i in range(1, 9)]
+    star_codes = ["688001.SH", "688002.SH", "688003.SH"]
+    assert len(codes) == 27
+
+    rows = []
+    for t_idx, day in enumerate(days):
+        for s_idx, _code in enumerate(codes):
+            cap_tier = s_idx // 9  # 0, 1, 2
+            val_tier = (s_idx % 9) // 3  # 0, 1, 2
+            turn_tier = s_idx % 3  # 0, 1, 2
+            # Strictly distinct characteristics within each tier; cell (0, 2, 0) is s_idx == 6.
+            # On day t_idx, s_idx == 6 outperforms its cell if we shift or test cell mean:
+            # add 3 names per cell? With 27 names and 3x3x3=27 cells, each cell has 1 name;
+            # double to 54 permitted names so each 3x3x3 cell has 2 peers!
+            for copy_id in (0, 1):
+                sym = f"{s_idx * 2 + copy_id + 1:06d}.SZ" if s_idx < 19 else f"300{(s_idx - 19) * 2 + copy_id + 1:03d}.SZ"
+                base_cell_ret = 0.001 * (cap_tier - 1) + 0.0005 * (val_tier - 1) + 0.0003 * (turn_tier - 1)
+                # Copy 0 in cell (0, 2, 0) (sym == "000013.SZ") beats peer "000014.SZ" by +0.4%/day!
+                alpha = 0.004 if (s_idx == 6 and copy_id == 0) else (-0.002 if (s_idx == 6 and copy_id == 1) else 0.0)
+                ret = base_cell_ret + alpha + 0.0002 * ((t_idx % 3) - 1)
+                rows.append(
+                    {
+                        "trade_date": day,
+                        "ts_code": sym,
+                        "close": 10.0 * (1.0 + ret),
+                        "pre_close": 10.0,
+                        "circ_mv": 1000.0 * (cap_tier + 1) + copy_id,
+                        "pb": 1.0 / (val_tier + 1.0),
+                        "turnover_rate": 1.0 * (turn_tier + 1) + 0.01 * copy_id,
+                        "pct_chg": ret,
+                    }
+                )
+        for star in star_codes:
+            # STAR stocks surge +5%/day, inflating the raw index return when unbuyable!
+            rows.append(
+                {
+                    "trade_date": day,
+                    "ts_code": star,
+                    "close": 50.0 * 1.05,
+                    "pre_close": 50.0,
+                    "circ_mv": 500.0,
+                    "pb": 5.0,
+                    "turnover_rate": 8.0,
+                    "pct_chg": 0.05,
+                }
+            )
+    daily = pd.DataFrame(rows)
+
+    # Prior PIT index_weight dated 20231229 holds 000001.SZ (weight 50%) and 688001.SH (weight 50%).
+    pd.DataFrame(
+        [
+            {"dataset": "index_weight", "index_code": "000852.SH", "trade_date": "20231229", "con_code": "000001.SZ", "weight": 50.0},
+            {"dataset": "index_weight", "index_code": "000852.SH", "trade_date": "20231229", "con_code": "688001.SH", "weight": 50.0},
+        ]
+    ).to_parquet(decision_dir / "macro.parquet", index=False)
+    # Raw index_daily includes the +5%/day STAR constituent (~ +2.4%/day).
+    pd.DataFrame(
+        [
+            {"dataset": "index_daily", "ts_code": "000852.SH", "trade_date": day, "pct_chg": 2.4}
+            for day in days
+        ]
+    ).to_parquet(replay_dir / "macro.parquet", index=False)
+
+    # Strategy holds 80% weight in winner "000013.SZ" (cell s_idx=6, copy_id=0) and 20% cash.
+    equity = 100_000.0
+    curve = []
+    ret_lookup = daily.set_index(["trade_date", "ts_code"])["pct_chg"].to_dict()
+    for day in days:
+        r_hold = float(ret_lookup[(day, "000013.SZ")])
+        prev_eq = equity
+        equity = prev_eq * (1.0 + 0.8 * r_hold)
+        curve.append(
+            {
+                "trade_date": day,
+                "initial_equity": 100_000.0,
+                "equity": equity,
+                "cash": equity * 0.2,
+                "positions": {"000013.SZ": (prev_eq * 0.8) / 10.0},
+            }
+        )
+    replay = ReplayResult(tuple(curve), (), (), ())
+
+    analysis = replay_style_analysis(
+        replay,
+        daily,
+        replay_dir=replay_dir,
+        universes=(),
+        mode="valid",
+        benchmark_index="000852.SH",
+        permitted_boards=("main", "gem"),
+        constituent_slots=(decision_dir, replay_dir),
+    )
+
+    # 1. Board-eligible benchmark filters out 688001.SH and matches 000001.SZ alone!
+    board_daily = dict(analysis["board_benchmark_daily"])
+    assert len(board_daily) == len(days)
+    for day in days:
+        assert board_daily[day] == pytest.approx(float(ret_lookup[(day, "000001.SZ")]), abs=1e-12)
+    assert analysis["compact"]["board_benchmark_return"] < analysis["compact"]["benchmark_return"]
+    assert analysis["compact"]["board_benchmark_excess"] > analysis["compact"]["excess_return"]
+
+    # 2. DGTW benchmark starts on day 1 (strictly prior-day characteristics; day 0 has none without warmup)
+    # and equals 0.8 * mean(ret("000013.SZ"), ret("000014.SZ")) on every day t >= 1!
+    dgtw_daily = dict(analysis["dgtw_benchmark_daily"])
+    assert days[0] not in dgtw_daily
+    for day in days[1:]:
+        expected_cell_mean = 0.5 * (
+            float(ret_lookup[(day, "000013.SZ")]) + float(ret_lookup[(day, "000014.SZ")])
+        )
+        assert dgtw_daily[day] == pytest.approx(0.8 * expected_cell_mean, abs=1e-12)
+    # Strategy earned 0.8 * (cell_mean + 0.003) vs DGTW 0.8 * cell_mean => +0.24%/day positive DGTW excess!
+    assert analysis["compact"]["dgtw_excess_annualized"] > 0.5
+    assert analysis["compact"]["dgtw_ir"] > 5.0

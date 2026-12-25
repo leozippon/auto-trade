@@ -328,10 +328,16 @@ def _forward_record(
         (_forward_record(), []),
         # A drawdown exactly at its limit is inside it.
         (_forward_record(forward={"drawdown": 0.55}, heldout={"active_drawdown": 0.30}), []),
-        # Each condition failing alone, in one period; an account level with
-        # zero or with the index is no profit and no lead.
-        (_forward_record(forward={"account": -0.02, "index": -0.05}), [("forward", "profit")]),
-        (_forward_record(heldout={"account": 0.0, "index": -0.13}), [("heldout", "profit")]),
+        # Each condition failing alone or in stress-regime parity:
+        # When benchmark >= 0, raw account > 0 is required; when benchmark < 0,
+        # beating the benchmark inside drawdown limits passes iff combined
+        # (Forward + Held-out) net return > 0.
+        (_forward_record(forward={"account": -0.02, "index": 0.0}), [("forward", "profit"), ("forward", "beats_index")]),
+        (_forward_record(forward={"account": -0.02, "index": -0.05}), []),
+        (_forward_record(forward={"account": -0.08, "index": -0.15}), [("forward", "profit")]),
+        (_forward_record(heldout={"account": -0.048, "index": -0.1292}), []),
+        (_forward_record(forward={"account": 0.02, "index": 0.01}, heldout={"account": -0.048, "index": -0.1292}), [("heldout", "profit")]),
+        (_forward_record(heldout={"account": 0.0, "index": 0.0}), [("heldout", "profit"), ("heldout", "beats_index")]),
         (_forward_record(forward={"account": 0.047}), [("forward", "beats_index")]),
         (_forward_record(heldout={"index": 0.065}), [("heldout", "beats_index")]),
         (_forward_record(forward={"drawdown": 0.5501}), [("forward", "drawdown")]),
@@ -421,7 +427,7 @@ def test_a_registered_experiment_passes_on_its_unseen_periods_alone_and_keeps_it
         row["slices"]["heldout"]["residual_reading"]["residual_information_ratio"] = -1.0
         row["readout"]["forward"]["lower_bound"] = -0.05
 
-    _restate_readout(root / "loss", lambda row: figures(row, account=-0.048, index=-0.129))
+    _restate_readout(root / "loss", lambda row: figures(row, account=-0.08, index=-0.129))
     _restate_readout(root / "passing", below_every_threshold)
     restated = _records(root / "passing")[-1]
 
@@ -431,7 +437,7 @@ def test_a_registered_experiment_passes_on_its_unseen_periods_alone_and_keeps_it
     assert loss["periods"]["heldout"]["conditions"] == {
         "profit": False, "beats_index": True, "drawdown": True, "active_drawdown": True,
     }
-    assert loss["periods"]["heldout"]["account_return"] == -0.048
+    assert loss["periods"]["heldout"]["account_return"] == -0.08
     assert loss["periods"]["heldout"]["max_drawdown_limit"] == 0.9
     assert listed["passing"]["forward"]["pass_reading"]["passed"] is True
     assert listed["replaying"]["forward"] is None and listed["replaying"]["ending"] is None
@@ -1419,9 +1425,37 @@ def _restate_bound(directory: Path, bound: float | None) -> None:
 
 
 def _fail_heldout(row: dict[str, object]) -> None:
-    """Make the stored record fail the label: a Held-out loss."""
+    """Make the stored record fail the label: a Held-out loss that leaves
+    combined (Forward + Held-out) net return negative."""
 
+    row["slices"]["forward"]["raw_readings"].update(strategy_return=0.02, benchmark_return=0.01)
     row["slices"]["heldout"]["raw_readings"].update(strategy_return=-0.048, benchmark_return=-0.129)
+
+
+def test_pass_reading_prefers_board_eligible_benchmark_and_falls_back_for_legacy_records() -> None:
+    """When ``board_benchmark_return`` is recorded (excluding unbuyable STAR/BJ
+    constituents), ``pass_reading`` compares against it; legacy records without
+    it fall back cleanly to ``benchmark_return``."""
+
+    rec = _forward_record(
+        forward={"account": 0.05, "index": 0.08},
+        heldout={"account": -0.02, "index": 0.01},
+    )
+    # Against raw index (+8% and +1%), both periods fail beats_index and heldout fails profit.
+    legacy = registry.pass_reading(rec)
+    assert legacy["passed"] is False
+    # When board-eligible benchmark is +3% in Forward and -5% in Held-out,
+    # Forward beats +3% (+5% > +3%), Held-out beats -5% (-2% > -5%) inside a
+    # negative-benchmark crash, and combined return (1.05 * 0.98 - 1 = +2.9%) > 0.
+    rec["slices"]["forward"]["raw_readings"]["board_benchmark_return"] = 0.03
+    rec["slices"]["heldout"]["raw_readings"]["board_benchmark_return"] = -0.05
+    board_judged = registry.pass_reading(rec)
+    assert board_judged["passed"] is True
+    assert board_judged["periods"]["forward"]["index_return"] == 0.03
+    assert board_judged["periods"]["heldout"]["index_return"] == -0.05
+    assert board_judged["periods"]["heldout"]["combined_account_return"] == pytest.approx(
+        1.05 * 0.98 - 1.0
+    )
 
 
 def test_the_best_experiment_is_the_passed_strategy_with_the_highest_forward_lower_bound(
